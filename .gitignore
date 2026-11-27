@@ -1,0 +1,18 @@
+# dependencies
+node_modules/
+
+# build output (compiled CLI + bundled single-file UI)
+dist/
+
+# runtime state of the daemon (pid file, log file)
+.wagvobot/
+
+# logs and local environment
+*.log
+.env
+.env.*
+.DS_Store
+
+# local tool settings (per-user, not shared)
+.claude/settings.local.json
+.qoder/settings.local.json
