@@ -4,6 +4,9 @@ node_modules/
 # build output (compiled CLI + bundled single-file UI)
 dist/
 
+# test coverage report (produced by `npm run test:coverage`)
+coverage/
+
 # runtime state of the daemon (pid file, log file)
 .wagvobot/
 
@@ -16,3 +19,6 @@ dist/
 # local tool settings (per-user, not shared)
 .claude/settings.local.json
 .qoder/settings.local.json
+
+# permission rules written by `/permissions`; not shared
+.claude/settings.json

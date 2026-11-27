@@ -45,7 +45,11 @@ npm run stop       # stop the background service
 The server listens on the loopback address only by default. To connect an MCP host, add this to its configuration:
 
 ```json
-{ "mcpServers": { "wagvobot": { "type": "http", "url": "http://127.0.0.1:3001/mcp" } } }
+{
+  "mcpServers": {
+    "wagvobot": { "type": "http", "url": "http://127.0.0.1:3001/mcp" }
+  }
+}
 ```
 
 ## Open questions
@@ -58,6 +62,24 @@ How to build it has not been decided. Questions on the table include:
 - Which layer WagvobBot is in the overall system: the team runtime itself, or the conversation entry point.
 - Whether the current MCP App stays in the final shape of the project.
 
+## Quality gates
+
+The repository ships with automated quality gates: formatting, lint and comment
+style, documentation comments, complexity limits, dependency direction, types,
+unit tests with a coverage threshold of 90 %, and the build.
+
+```bash
+npm run gate   # run every gate
+npm test       # run the unit tests only
+```
+
+`npm install` also installs a `pre-commit` hook in your clone (with
+[husky](https://typicode.github.io/husky/)), so a commit that breaks a gate is
+rejected before it reaches the history. See the
+[quality gates guide](docs/quality-gates.md) for the rules, the thresholds and
+how to bypass the hook.
+
 ## More documentation
 
 - [Scaffold guide](docs/scaffold.md) (in Chinese): build, daemon, configuration, connecting MCP hosts, adding tools or resources.
+- [Quality gates](docs/quality-gates.md): the gates, the rule sets and the thresholds.

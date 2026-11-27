@@ -4,6 +4,8 @@
  * The daemon is spawned fully detached (its own session and process group, no
  * controlling terminal, stdio redirected to a log file), so that it survives
  * the exit of the shell that started it and never keeps that shell open.
+ *
+ * @file The daemon lifecycle of the wagvobot MCP server.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -11,6 +13,9 @@ import net from "node:net";
 import path from "node:path";
 import { projectRoot, type WagvobotConfig } from "./config.js";
 
+/**
+ * What the pid file of a running daemon records.
+ */
 export interface DaemonInfo {
   /** PID of the detached process-group leader. */
   pid: number;
@@ -24,19 +29,37 @@ export interface DaemonInfo {
   projectRoot: string;
 }
 
-/** Pid file of the daemon that serves the given port. */
+/**
+ * Pid file of the daemon that serves the given port.
+ *
+ * @param config - The configuration the daemon runs with.
+ * @returns Where the daemon records the process id of its group leader.
+ */
 export function pidFilePath(config: WagvobotConfig): string {
   return path.join(config.stateDir, `wagvobot-${config.port}.pid`);
 }
 
-/** Log file of the daemon that serves the given port. */
+/**
+ * Log file of the daemon that serves the given port.
+ *
+ * @param config - The configuration the daemon runs with.
+ * @returns Where the daemon writes its log output.
+ */
 export function logFilePath(config: WagvobotConfig): string {
   return path.join(config.stateDir, `wagvobot-${config.port}.log`);
 }
 
+/**
+ * Reads the pid file of the daemon.
+ *
+ * @param config - The configuration the daemon runs with.
+ * @returns What the pid file records, or null when it is missing or malformed.
+ */
 export function readDaemonInfo(config: WagvobotConfig): DaemonInfo | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(pidFilePath(config), "utf-8")) as DaemonInfo;
+    const parsed = JSON.parse(
+      fs.readFileSync(pidFilePath(config), "utf-8"),
+    ) as DaemonInfo;
     if (!parsed || typeof parsed.pid !== "number") return null;
     return parsed;
   } catch {
@@ -49,7 +72,12 @@ function writeDaemonInfo(config: WagvobotConfig, info: DaemonInfo): void {
   fs.writeFileSync(pidFilePath(config), `${JSON.stringify(info, null, 2)}\n`);
 }
 
-/** True when a process with that PID exists. */
+/**
+ * True when a process with that PID exists.
+ *
+ * @param pid - The process id to look for.
+ * @returns Whether the process exists, also when it belongs to another user.
+ */
 export function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -60,16 +88,31 @@ export function isAlive(pid: number): boolean {
   }
 }
 
-/** Command line of a process, or null when it cannot be read. */
+/**
+ * Command line of a process.
+ *
+ * @param pid - The process id to read the command line of.
+ * @returns The command line, or null when it cannot be read.
+ */
 export function readCmdline(pid: number): string | null {
   try {
-    return fs.readFileSync(`/proc/${pid}/cmdline`, "utf-8").replace(/\0/g, " ").trim();
+    return fs
+      .readFileSync(`/proc/${pid}/cmdline`, "utf-8")
+      .split("\0")
+      .join(" ")
+      .trim();
   } catch {
     return null;
   }
 }
 
-/** True when something is listening on the given TCP port. */
+/**
+ * True when something is listening on the given TCP port.
+ *
+ * @param host - The interface to connect to.
+ * @param port - The TCP port to connect to.
+ * @returns Whether the connection was accepted.
+ */
 export function canConnect(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = net.createConnection({ host, port });
@@ -84,7 +127,10 @@ export function canConnect(host: string, port: number): Promise<boolean> {
   });
 }
 
-async function waitForEndpoint(config: WagvobotConfig, timeoutMs: number): Promise<boolean> {
+async function waitForEndpoint(
+  config: WagvobotConfig,
+  timeoutMs: number,
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await canConnect(config.host, config.port)) return true;
@@ -107,6 +153,9 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
  *
  * The daemon is the leader of its own process group, so the group signal also
  * reaches the worker process that `tsx` spawns for the TypeScript entry point.
+ *
+ * @param pid - The process id of the group leader.
+ * @param signal - The signal to send.
  */
 export function signalDaemon(pid: number, signal: NodeJS.Signals): void {
   try {
@@ -123,10 +172,55 @@ export function signalDaemon(pid: number, signal: NodeJS.Signals): void {
 }
 
 /**
- * Starts the MCP server as a background daemon and returns once the endpoint
- * accepts connections.
+ * The command and the arguments that start the MCP server.
+ *
+ * The TypeScript sources are preferred, because they are what the daemon
+ * development uses; the compiled server is the fallback for a checkout without
+ * the development dependencies.
  */
-export async function startDaemon(config: WagvobotConfig): Promise<void> {
+interface ServerEntry {
+  command: string;
+  args: string[];
+}
+
+/**
+ * Picks the entry point the daemon runs.
+ *
+ * @param root - The root of the project.
+ * @returns The command and the arguments that start the server.
+ * @throws Error when neither the TypeScript sources nor the compiled server
+ *   can be found.
+ */
+function resolveServerEntry(root: string): ServerEntry {
+  const tsxBin = path.join(root, "node_modules", ".bin", "tsx");
+  const tsxBinCmd = path.join(root, "node_modules", ".bin", "tsx.cmd");
+  const sourceEntry = path.join(root, "src", "main.ts");
+  const compiledEntry = path.join(root, "dist", "main.js");
+
+  if (fs.existsSync(tsxBin)) {
+    // Preferred: run the TypeScript server with tsx.
+    return { command: tsxBin, args: [sourceEntry] };
+  }
+  if (fs.existsSync(tsxBinCmd)) {
+    return { command: tsxBinCmd, args: [sourceEntry] };
+  }
+  if (fs.existsSync(compiledEntry)) {
+    // Fallback: the compiled server (no development dependencies needed).
+    return { command: process.execPath, args: [compiledEntry] };
+  }
+  throw new Error(
+    "Cannot start the daemon: neither node_modules/.bin/tsx nor dist/main.js was found. " +
+      'Run "npm install" and "npm run build" first.',
+  );
+}
+
+/**
+ * Makes sure that no daemon runs for the port, and clears a stale pid file.
+ *
+ * @param config - The configuration the daemon runs with.
+ * @throws Error when a daemon already runs for the port.
+ */
+function clearStalePidFile(config: WagvobotConfig): void {
   const existing = readDaemonInfo(config);
   if (existing && isAlive(existing.pid)) {
     throw new Error(
@@ -137,32 +231,22 @@ export async function startDaemon(config: WagvobotConfig): Promise<void> {
   if (existing) {
     fs.rmSync(pidFilePath(config), { force: true });
   }
+}
+
+/**
+ * Starts the MCP server as a background daemon and returns once the endpoint
+ * accepts connections.
+ *
+ * @param config - The configuration the daemon runs with.
+ * @returns Nothing; the daemon is running when the call returns.
+ * @throws Error when a daemon already runs for the port, when no server entry
+ *   point can be found, or when the daemon does not become reachable.
+ */
+export async function startDaemon(config: WagvobotConfig): Promise<void> {
+  clearStalePidFile(config);
 
   const root = projectRoot();
-  const tsxBin = path.join(root, "node_modules", ".bin", "tsx");
-  const tsxBinCmd = path.join(root, "node_modules", ".bin", "tsx.cmd");
-  const sourceEntry = path.join(root, "src", "main.ts");
-  const compiledEntry = path.join(root, "dist", "main.js");
-
-  let command: string;
-  let args: string[];
-  if (fs.existsSync(tsxBin)) {
-    // Preferred: run the TypeScript server with tsx.
-    command = tsxBin;
-    args = [sourceEntry];
-  } else if (fs.existsSync(tsxBinCmd)) {
-    command = tsxBinCmd;
-    args = [sourceEntry];
-  } else if (fs.existsSync(compiledEntry)) {
-    // Fallback: the compiled server (no development dependencies needed).
-    command = process.execPath;
-    args = [compiledEntry];
-  } else {
-    throw new Error(
-      "Cannot start the daemon: neither node_modules/.bin/tsx nor dist/main.js was found. " +
-        'Run "npm install" and "npm run build" first.',
-    );
-  }
+  const { command, args } = resolveServerEntry(root);
 
   fs.mkdirSync(config.stateDir, { recursive: true });
   const logFile = logFilePath(config);
@@ -174,7 +258,7 @@ export async function startDaemon(config: WagvobotConfig): Promise<void> {
     // Own session + own process group: the daemon is independent of the
     // launching shell and of the terminal.
     detached: true,
-    // stdin is closed, stdout/stderr go to the log file, so the daemon never
+    // Stdin is closed, stdout/stderr go to the log file, so the daemon never
     // holds the launching terminal open.
     stdio: ["ignore", logFd, logFd],
     env: {
@@ -192,7 +276,9 @@ export async function startDaemon(config: WagvobotConfig): Promise<void> {
   fs.closeSync(logFd);
 
   if (typeof child.pid !== "number") {
-    throw new Error(`Failed to spawn the daemon: ${spawnError?.message ?? "unknown error"}`);
+    throw new Error(
+      `Failed to spawn the daemon: ${spawnError?.message ?? "unknown error"}`,
+    );
   }
 
   const info: DaemonInfo = {
@@ -227,21 +313,34 @@ export async function startDaemon(config: WagvobotConfig): Promise<void> {
 /**
  * Stops a running daemon: the process group is terminated, the pid file is
  * removed and the port is released.
+ *
+ * @param config - The configuration the daemon runs with.
+ * @returns Nothing; the daemon is stopped when the call returns.
+ * @throws Error when the process does not look like the wagvobot server, or
+ *   when it does not stop.
  */
 export async function stopDaemon(config: WagvobotConfig): Promise<void> {
   const info = readDaemonInfo(config);
   if (!info) {
-    console.log(`[wagvobot] no daemon is running for port ${config.port} (no pid file at ${pidFilePath(config)})`);
+    console.log(
+      `[wagvobot] no daemon is running for port ${config.port} (no pid file at ${pidFilePath(config)})`,
+    );
     return;
   }
   if (!isAlive(info.pid)) {
     fs.rmSync(pidFilePath(config), { force: true });
-    console.log(`[wagvobot] the daemon was not running any more; removed the stale pid file ${pidFilePath(config)}`);
+    console.log(
+      `[wagvobot] the daemon was not running any more; removed the stale pid file ${pidFilePath(config)}`,
+    );
     return;
   }
 
   const cmdline = readCmdline(info.pid);
-  if (cmdline !== null && !cmdline.includes("main.ts") && !cmdline.includes("main.js")) {
+  if (
+    cmdline !== null &&
+    !cmdline.includes("main.ts") &&
+    !cmdline.includes("main.js")
+  ) {
     throw new Error(
       `Refusing to stop pid ${info.pid}: the process does not look like the wagvobot server ("${cmdline}").`,
     );
@@ -257,19 +356,29 @@ export async function stopDaemon(config: WagvobotConfig): Promise<void> {
   fs.rmSync(pidFilePath(config), { force: true });
 
   if (!stopped) {
-    throw new Error(`The daemon (pid ${info.pid}) did not stop. Check ${info.logFile}.`);
+    throw new Error(
+      `The daemon (pid ${info.pid}) did not stop. Check ${info.logFile}.`,
+    );
   }
 
   // Give the operating system a moment to release the socket.
   const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline && (await canConnect(config.host, config.port))) {
+  while (
+    Date.now() < deadline &&
+    (await canConnect(config.host, config.port))
+  ) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
   console.log(`[wagvobot] daemon stopped (pid ${info.pid})`);
 }
 
-/** Prints the status of the daemon. */
+/**
+ * Prints the status of the daemon.
+ *
+ * @param config - The configuration the daemon runs with.
+ * @returns Nothing; the status is printed on the console.
+ */
 export async function statusDaemon(config: WagvobotConfig): Promise<void> {
   const info = readDaemonInfo(config);
   if (!info) {

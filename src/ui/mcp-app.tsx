@@ -5,6 +5,8 @@
  * `useApp` hook: the page talks to the host through the MCP App bridge and
  * calls the demo tool on the server. It is bundled into a single HTML file by
  * `vite-plugin-singlefile`, so nothing here may reference an external asset.
+ *
+ * @file The demo MCP App of the wagvobot scaffold.
  */
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -14,11 +16,7 @@ import {
   useDocumentTheme,
   useHostStyles,
 } from "@modelcontextprotocol/ext-apps/react";
-import {
-  CircleAlertIcon,
-  InfoIcon,
-  SendIcon,
-} from "lucide-react";
+import { CircleAlertIcon, InfoIcon, SendIcon } from "lucide-react";
 
 import "@/index.css";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -44,16 +42,14 @@ const TOOL_NAME = "wagvobot-demo";
 const DEFAULT_MESSAGE = "hello from the wagvobot scaffold";
 
 type Phase =
-  | "connecting"
-  | "connected"
-  | "calling"
-  | "done"
-  | "error"
-  | "cancelled";
+  "connecting" | "connected" | "calling" | "done" | "error" | "cancelled";
 
 const PHASE_META: Record<
   Phase,
-  { label: string; variant: "default" | "secondary" | "destructive" | "outline" }
+  {
+    label: string;
+    variant: "default" | "secondary" | "destructive" | "outline";
+  }
 > = {
   connecting: { label: "connecting…", variant: "secondary" },
   connected: { label: "connected", variant: "outline" },
@@ -63,23 +59,38 @@ const PHASE_META: Record<
   cancelled: { label: "cancelled", variant: "outline" },
 };
 
-function describeResult(result: CallToolResult): string {
+/**
+ * Renders a tool result as the plain text the UI shows.
+ *
+ * @param result - The result the host delivered.
+ * @returns The text parts of the result, or its structured content.
+ */
+export function describeResult(result: CallToolResult): string {
   const text = (result.content ?? [])
     .map((item) => (item.type === "text" ? item.text : `[${item.type}]`))
     .join("\n");
   return text || JSON.stringify(result.structuredContent ?? {}, null, 2);
 }
 
-function WagvobotApp() {
+/**
+ * The demo MCP App.
+ *
+ * @returns The React element of the demo page.
+ */
+export function WagvobotApp() {
   const [message, setMessage] = useState(DEFAULT_MESSAGE);
   const [output, setOutput] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>("connecting");
   const [error, setError] = useState<string | null>(null);
 
-  // `useApp` creates and connects the MCP App. Handlers registered in
+  // The `useApp` hook creates and connects the MCP App. Handlers registered in
   // `onAppCreated` are in place before the initialization handshake, which the
   // MCP App protocol requires.
-  const { app, isConnected, error: connectionError } = useApp({
+  const {
+    app,
+    isConnected,
+    error: connectionError,
+  } = useApp({
     appInfo: { name: "WagvobBot Demo", version: "1.0.0" },
     capabilities: {},
     onAppCreated: (app) => {
@@ -109,7 +120,7 @@ function WagvobotApp() {
   // Applies the host style variables and fonts (and `data-theme`) to the page.
   useHostStyles(app, app?.getHostContext());
 
-  // shadcn/ui switches themes with a `.dark` class; keep it in sync with the
+  // The shadcn/ui theme switch uses a `.dark` class; keep it in sync with the
   // theme the host exposes.
   const theme = useDocumentTheme();
   useEffect(() => {
@@ -190,7 +201,9 @@ function WagvobotApp() {
         <Alert variant="destructive">
           <CircleAlertIcon />
           <AlertTitle>
-            {phase === "cancelled" ? "Tool call cancelled" : "Something went wrong"}
+            {phase === "cancelled"
+              ? "Tool call cancelled"
+              : "Something went wrong"}
           </AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
@@ -200,8 +213,8 @@ function WagvobotApp() {
         <CardHeader>
           <CardTitle>Call a tool</CardTitle>
           <CardDescription>
-            Invokes <code className="font-mono text-xs">{TOOL_NAME}</code> on the
-            server through the host bridge.
+            Invokes <code className="font-mono text-xs">{TOOL_NAME}</code> on
+            the server through the host bridge.
           </CardDescription>
         </CardHeader>
         <CardContent>

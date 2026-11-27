@@ -8,19 +8,28 @@
  * An MCP App is always two linked parts:
  *   1. a tool, whose `_meta.ui.resourceUri` points at
  *   2. a resource that serves the bundled single-file HTML UI.
+ *
+ * @file The MCP server definition of the wagvobot scaffold.
  */
 import {
   registerAppResource,
   registerAppTool,
   RESOURCE_MIME_TYPE,
 } from "@modelcontextprotocol/ext-apps/server";
-import { McpServer, type CallToolResult, type ReadResourceResult } from "@modelcontextprotocol/server";
+import {
+  McpServer,
+  type CallToolResult,
+  type ReadResourceResult,
+} from "@modelcontextprotocol/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { projectRoot } from "./config.js";
 
+/** Name under which the MCP server registers itself. */
 export const SERVER_NAME = "wagvobot";
+
+/** Version of the MCP server. */
 export const SERVER_VERSION = "1.0.0";
 
 /** URI of the UI resource served to the host. */
@@ -34,6 +43,8 @@ export const UI_HTML_PATH = path.join(projectRoot(), "dist", "mcp-app.html");
  *
  * A fresh instance is created for every HTTP request, because the daemon
  * serves MCP Streamable HTTP in stateless mode.
+ *
+ * @returns A server with the demo tool and the UI resource registered.
  */
 export function createServer(): McpServer {
   const server = new McpServer({
@@ -97,7 +108,7 @@ export function createServer(): McpServer {
             uri: UI_RESOURCE_URI,
             mimeType: RESOURCE_MIME_TYPE,
             text: html,
-            // `_meta.ui.csp` belongs to the CONTENT item, not to the
+            // The `_meta.ui.csp` field belongs to the CONTENT item, not to the
             // registration config above. The demo makes no network requests,
             // so no origin is allowed.
             _meta: {

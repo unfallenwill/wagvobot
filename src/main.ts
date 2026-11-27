@@ -1,14 +1,17 @@
 /**
  * Entry point of the wagvobot MCP server.
  *
- * `tsx src/main.ts`      -> MCP Streamable HTTP server on the configured endpoint
- * `tsx src/main.ts --stdio` -> MCP server over stdio (for hosts that spawn it)
+ * `tsx src/main.ts` - MCP Streamable HTTP server on the configured endpoint
+ * `tsx src/main.ts --stdio` - MCP server over stdio (for hosts that spawn it)
  *
  * The HTTP server runs in STATELESS mode: every request gets its own MCP
  * server instance and its own transport, and no `Mcp-Session-Id` is required.
  * That keeps the server trivially restartable and lets any MCP host connect
  * with a plain HTTP client.
+ *
+ * @file The entry point of the wagvobot MCP server.
  */
+import type { Server } from "node:http";
 import { createMcpExpressApp } from "@modelcontextprotocol/express";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
@@ -20,10 +23,16 @@ import { isEntryModule, resolveConfig, type WagvobotConfig } from "./config.js";
 
 /**
  * Starts the MCP server with the Streamable HTTP transport, in stateless mode.
+ *
+ * Returns the HTTP server it created, so that a caller (or a test) can read
+ * the port it was assigned and close it again.
+ *
+ * @param config - The configuration the server runs with.
+ * @returns The HTTP server that listens on the configured endpoint.
  */
-export async function startHttpServer(config: WagvobotConfig): Promise<void> {
-  // `createMcpExpressApp` adds the JSON body parser and, for loopback binds,
-  // DNS-rebinding protection (Host / Origin validation).
+export async function startHttpServer(config: WagvobotConfig): Promise<Server> {
+  // The `createMcpExpressApp` helper adds the JSON body parser and, for
+  // loopback binds, DNS-rebinding protection (Host / Origin validation).
   const app = createMcpExpressApp({ host: config.host });
   app.use(cors());
 
@@ -72,22 +81,33 @@ export async function startHttpServer(config: WagvobotConfig): Promise<void> {
 
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+
+  return httpServer;
 }
 
 /**
  * Starts the MCP server over stdio.
+ *
+ * @returns Nothing; the server runs until the transport closes.
  */
 export async function startStdioServer(): Promise<void> {
   await createServer().connect(new StdioServerTransport());
 }
 
-export async function main(): Promise<void> {
+/**
+ * Entry point of the server: serves over stdio or over Streamable HTTP.
+ *
+ * Returns the HTTP server when it starts one, so that a caller can close it.
+ *
+ * @returns The HTTP server, or undefined when the server runs over stdio.
+ */
+export async function main(): Promise<Server | undefined> {
   const config = resolveConfig();
   if (process.argv.includes("--stdio")) {
     await startStdioServer();
-    return;
+    return undefined;
   }
-  await startHttpServer(config);
+  return startHttpServer(config);
 }
 
 if (isEntryModule(import.meta.url)) {

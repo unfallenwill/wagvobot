@@ -5,6 +5,8 @@
  * The defaults are deliberately conservative: the server binds to the loopback
  * interface only, and the runtime state (pid file / log file) lives inside the
  * project directory.
+ *
+ * @file Runtime configuration of the wagvobot MCP server.
  */
 import os from "node:os";
 import path from "node:path";
@@ -12,11 +14,17 @@ import { fileURLToPath } from "node:url";
 
 /** Loopback only. Exposure on other interfaces is not authorised by default. */
 export const DEFAULT_HOST = "127.0.0.1";
+
+/** Default TCP port of the MCP endpoint. */
 export const DEFAULT_PORT = 3001;
+
+/** Default HTTP path of the MCP endpoint. */
 export const DEFAULT_PATH = "/mcp";
+
 /** Runtime state directory, relative to the project root. */
 export const DEFAULT_STATE_DIR_NAME = ".wagvobot";
 
+/** Effective runtime configuration of the wagvobot server. */
 export interface WagvobotConfig {
   /** Interface the HTTP server binds to. */
   host: string;
@@ -30,6 +38,7 @@ export interface WagvobotConfig {
   url: string;
 }
 
+/** Overrides that take precedence over the environment and the defaults. */
 export interface ConfigOverrides {
   host?: string;
   port?: string | number;
@@ -44,39 +53,123 @@ export interface ConfigOverrides {
  * (`<root>/src/config.ts`) and when they are compiled to JavaScript
  * (`<root>/dist/config.js`): in both cases the module lives one level below
  * the project root.
+ *
+ * @returns The absolute path of the project root.
  */
 export function projectRoot(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 }
 
-/** Default runtime state directory: `<project root>/.wagvobot`. */
+/**
+ * Default runtime state directory: `<project root>/.wagvobot`.
+ *
+ * @returns The absolute path of the default state directory.
+ */
 export function defaultStateDir(): string {
   return path.join(projectRoot(), DEFAULT_STATE_DIR_NAME);
 }
 
-/** Builds the public URL of the MCP endpoint. */
-export function endpointUrl(host: string, port: number, urlPath: string): string {
+/**
+ * Builds the public URL of the MCP endpoint.
+ *
+ * @param host - The interface the server binds to. An IPv6 host is wrapped in
+ *   brackets, so that the URL stays valid.
+ * @param port - The TCP port of the endpoint.
+ * @param urlPath - The HTTP path of the endpoint.
+ * @returns The URL of the MCP endpoint.
+ */
+export function endpointUrl(
+  host: string,
+  port: number,
+  urlPath: string,
+): string {
   const displayHost = host.includes(":") ? `[${host}]` : host;
   return `http://${displayHost}:${port}${urlPath}`;
 }
 
 /**
- * Resolves the effective configuration.
+ * The first candidate that is defined, or the fallback.
  *
- * Precedence: CLI flag > environment variable > built-in default.
+ * The candidates are given in the order of their precedence, so the first one
+ * that is defined wins.
+ *
+ * @param fallback - The value that is used when no candidate is defined.
+ * @param candidates - The values, most specific first.
+ * @returns The first candidate that is defined, or the fallback.
+ * @template T - The type of the value that is picked.
  */
-export function resolveConfig(overrides: ConfigOverrides = {}): WagvobotConfig {
-  const host = overrides.host ?? process.env.WAGVOBOT_HOST ?? DEFAULT_HOST;
-  const rawPort = overrides.port ?? process.env.WAGVOBOT_PORT ?? DEFAULT_PORT;
+function firstDefined<T>(fallback: T, ...candidates: Array<T | undefined>): T {
+  for (const candidate of candidates) {
+    if (candidate !== undefined) {
+      return candidate;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Turns a raw port value into a TCP port number.
+ *
+ * @param rawPort - The port as it was configured, as a string or a number.
+ * @returns The port number.
+ * @throws Error when the value is not an integer between 1 and 65535.
+ */
+function parsePort(rawPort: string | number): number {
   const port = Number(rawPort);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error(`Invalid port: ${String(rawPort)} (expected an integer between 1 and 65535)`);
+    throw new Error(
+      `Invalid port: ${String(rawPort)} (expected an integer between 1 and 65535)`,
+    );
   }
-  const urlPath = overrides.path ?? process.env.WAGVOBOT_PATH ?? DEFAULT_PATH;
+  return port;
+}
+
+/**
+ * Checks that the HTTP path of the endpoint is usable.
+ *
+ * @param urlPath - The path the endpoint is served under.
+ * @throws Error when the path does not start with a slash.
+ */
+function assertPath(urlPath: string): void {
   if (!urlPath.startsWith("/")) {
     throw new Error(`Invalid path: ${urlPath} (must start with "/")`);
   }
-  const stateDir = overrides.stateDir ?? process.env.WAGVOBOT_STATE_DIR ?? defaultStateDir();
+}
+
+/**
+ * Resolves the effective configuration.
+ *
+ * The precedence is CLI flag, then environment variable, then built-in
+ * default.
+ *
+ * @param overrides - The values that come from the command line.
+ * @returns The configuration the server and the daemon work with.
+ * @throws Error when the port is not an integer between 1 and 65535, or when
+ *   the HTTP path does not start with a slash.
+ */
+export function resolveConfig(overrides: ConfigOverrides = {}): WagvobotConfig {
+  const host = firstDefined(
+    DEFAULT_HOST,
+    overrides.host,
+    process.env.WAGVOBOT_HOST,
+  );
+  const rawPort = firstDefined<string | number>(
+    DEFAULT_PORT,
+    overrides.port,
+    process.env.WAGVOBOT_PORT,
+  );
+  const port = parsePort(rawPort);
+  const urlPath = firstDefined(
+    DEFAULT_PATH,
+    overrides.path,
+    process.env.WAGVOBOT_PATH,
+  );
+  assertPath(urlPath);
+  const stateDir = firstDefined(
+    defaultStateDir(),
+    overrides.stateDir,
+    process.env.WAGVOBOT_STATE_DIR,
+  );
 
   return {
     host,
@@ -92,6 +185,9 @@ export function resolveConfig(overrides: ConfigOverrides = {}): WagvobotConfig {
  *
  * Used to let `src/main.ts` be both a library (imported by the CLI) and a
  * runnable entry point (`tsx src/main.ts`).
+ *
+ * @param metaUrl - The module URL of the caller, usually `import.meta.url`.
+ * @returns Whether the module is the one the process was started with.
  */
 export function isEntryModule(metaUrl: string): boolean {
   const entry = process.argv[1];
@@ -103,7 +199,11 @@ export function isEntryModule(metaUrl: string): boolean {
   }
 }
 
-/** Temporary directory of the current OS, used as a fallback log location. */
+/**
+ * Temporary directory of the current OS, used as a fallback log location.
+ *
+ * @returns The path of the temporary directory.
+ */
 export function osTempDir(): string {
   return os.tmpdir();
 }

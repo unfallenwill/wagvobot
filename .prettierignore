@@ -1,0 +1,23 @@
+# dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# the user's own permission settings, not project source
+.claude/
+
+# the git hooks and husky's own generated shims
+.husky/
+
+# shadcn-generated components: re-running `shadcn add` must not produce a diff
+src/components/ui/
+
+# machine-generated lock file
+package-lock.json
+
+# shadcn component registry configuration
+components.json
+
+# the Chinese scaffold guide: hand-written, and Prettier would re-align the
+# tables of its East Asian text
+docs/scaffold.md

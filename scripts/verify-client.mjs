@@ -10,9 +10,15 @@
  * The endpoint defaults to http://127.0.0.1:3001/mcp and can be overridden
  * with the WAGVOBOT_MCP_URL environment variable.
  */
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
 
-const endpoint = process.argv[2] ?? process.env.WAGVOBOT_MCP_URL ?? "http://127.0.0.1:3001/mcp";
+const endpoint =
+  process.argv[2] ??
+  process.env.WAGVOBOT_MCP_URL ??
+  "http://127.0.0.1:3001/mcp";
 const client = new Client({ name: "wagvobot-verify-client", version: "1.0.0" });
 
 let failed = false;
@@ -23,7 +29,9 @@ try {
   // --- 1. initialize -----------------------------------------------------
   const transport = new StreamableHTTPClientTransport(new URL(endpoint));
   await client.connect(transport);
-  console.log(`[verify] initialize OK -> serverInfo = ${JSON.stringify(client.getServerVersion?.() ?? null)}`);
+  console.log(
+    `[verify] initialize OK -> serverInfo = ${JSON.stringify(client.getServerVersion?.() ?? null)}`,
+  );
 
   // --- 2. tools/list -----------------------------------------------------
   const listed = await client.listTools();
@@ -35,10 +43,15 @@ try {
     throw new Error("no tool with _meta.ui.resourceUri was listed");
   }
   const resourceUri = appTool._meta.ui.resourceUri;
-  console.log(`[verify] app tool = ${appTool.name}, resourceUri = ${resourceUri}`);
+  console.log(
+    `[verify] app tool = ${appTool.name}, resourceUri = ${resourceUri}`,
+  );
 
   // --- 3. tools/call -----------------------------------------------------
-  const callResult = await client.callTool({ name: appTool.name, arguments: {} });
+  const callResult = await client.callTool({
+    name: appTool.name,
+    arguments: {},
+  });
   console.log("[verify] tools/call OK ->");
   console.log(JSON.stringify(callResult, null, 2));
   if (!callResult.content?.some((item) => item.type === "text")) {
@@ -47,7 +60,9 @@ try {
 
   // --- 4. resources/read -------------------------------------------------
   const readResult = await client.readResource({ uri: resourceUri });
-  const html = (readResult.contents ?? []).map((item) => item.text ?? "").join("\n");
+  const html = (readResult.contents ?? [])
+    .map((item) => item.text ?? "")
+    .join("\n");
   console.log("[verify] resources/read OK ->");
   console.log(
     JSON.stringify(
@@ -59,7 +74,8 @@ try {
         htmlStartsWith: html.slice(0, 120),
         looksLikeHtml: /<html/i.test(html) || /<!doctype html/i.test(html),
         singleFile:
-          !/<script[^>]+src=["'](?!data:)/i.test(html) && !/<link[^>]+href=["'](?!data:)/i.test(html),
+          !/<script[^>]+src=["'](?!data:)/i.test(html) &&
+          !/<link[^>]+href=["'](?!data:)/i.test(html),
       },
       null,
       2,
@@ -77,7 +93,7 @@ try {
   try {
     await client.close();
   } catch {
-    /* ignore */
+    // The client was already closed.
   }
 }
 

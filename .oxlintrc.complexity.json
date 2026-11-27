@@ -1,0 +1,34 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+
+  // Dedicated configuration for the cyclomatic-complexity gate, so that the
+  // gate reports one thing with one message:
+  //   npm run complexity -> biome lint (cognitive) + oxlint -c this file
+  //
+  // The "correctness" category is switched off here so that this config
+  // reports complexity only; the general lint rules live in .oxlintrc.json.
+  "categories": {
+    "correctness": "off"
+  },
+
+  // Same exclusions as .oxlintrc.json:
+  //   - node_modules/, dist/, coverage/: dependencies and build output.
+  //   - .claude/: the user's own permission settings, not agent output.
+  //   - .husky/**: the git hooks and husky's own generated shims.
+  //   - src/components/ui/: shadcn-generated components are exempt from the
+  //     complexity gate.
+  "ignorePatterns": [
+    "node_modules/**",
+    "dist/**",
+    "coverage/**",
+    ".claude/**",
+    ".husky/**",
+    "src/components/ui/**"
+  ],
+
+  "rules": {
+    // Cyclomatic complexity: at most 10 per function, first-party code only.
+    // "classic" is McCabe's cyclomatic complexity with ESLint's semantics.
+    "eslint/complexity": ["error", { "max": 10, "variant": "classic" }]
+  }
+}

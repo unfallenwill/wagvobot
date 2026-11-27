@@ -1,0 +1,105 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+
+  // The server side runs on Node, the UI side runs in the browser. Both
+  // global sets are declared so that neither side is reported for using a
+  // global that belongs to it.
+  // oxlint's base plugin set is eslint + unicorn + typescript + oxc. Setting
+  // this option overwrites the base set, so it lists exactly the base set plus
+  // the jsdoc plugin, which carries the documentation-comment rules below.
+  // ("eslint" is not a real plugin for oxlint; it is the empty default.)
+  "plugins": ["eslint", "unicorn", "typescript", "oxc", "jsdoc"],
+  "env": {
+    "node": true,
+    "browser": true
+  },
+
+  // oxlint's own "correctness" category: rules that are almost always bugs.
+  // This is the default category set of oxlint, stated explicitly so that the
+  // lint gate is reproducible.
+  //
+  // Deliberately NOT enabled here:
+  //   - "no-console": the CLI and the daemon print their status to stdout on
+  //     purpose; that is their output channel.
+  //   - "restriction" and "style" categories: they contain opinionated rules
+  //     that do not match the conventions of this repository.
+  "categories": {
+    "correctness": "error"
+  },
+
+  // Paths that are never linted:
+  //   - node_modules/, dist/, coverage/: dependencies and build output.
+  //   - .claude/: the user's own permission settings, not agent output and not
+  //     project source. No gate may rewrite or fail on it.
+  //   - .husky/**: the git hooks and husky's own generated shims.
+  //   - src/components/ui/: shadcn-generated components. They stay subject to
+  //     typecheck and to the dependency-direction rules, but the comment-style
+  //     and complexity gates do not apply to generated code.
+  "ignorePatterns": [
+    "node_modules/**",
+    "dist/**",
+    "coverage/**",
+    ".claude/**",
+    ".husky/**",
+    "src/components/ui/**"
+  ],
+
+  "rules": {
+    // Comment style, rule 1 and 2: a comment starts with a capital letter.
+    // "ignoreConsecutiveComments" exempts the continuation lines of a
+    // multi-line comment block, which are a continuation of the same
+    // sentence and are not expected to be capitalised.
+    // "ignorePattern" exempts the repository's own section separators
+    // (// --- 1. the tool ----), which are not prose.
+    "eslint/capitalized-comments": [
+      "error",
+      "always",
+      {
+        "ignoreConsecutiveComments": true,
+        "ignorePattern": "-{3,}"
+      }
+    ],
+
+    // Comment style, rule 3: no trailing comments at the end of a code line.
+    "eslint/no-inline-comments": "error",
+
+    // Comment style, rule 5: no TODO / FIXME / XXX comments.
+    "eslint/no-warning-comments": [
+      "error",
+      {
+        "terms": ["todo", "fixme", "xxx"],
+        "location": "start"
+      }
+    ],
+
+    // Documentation comments. These five rules of the documentation-comment
+    // set are enforced here, by oxlint's jsdoc plugin; the other twelve are
+    // enforced by ESLint (see eslint.config.mjs). No rule is enforced twice.
+    //
+    //   jsdoc/require-param: every parameter of a documented function is named
+    //   jsdoc/require-param-description: and each of them is described
+    //   jsdoc/require-returns: a function that returns something says so
+    //   jsdoc/require-returns-description: and says what it returns
+    //   jsdoc/no-blank-blocks: a JSDoc block is never empty
+    "jsdoc/require-param": "error",
+    "jsdoc/require-param-description": "error",
+    "jsdoc/require-returns": "error",
+    "jsdoc/require-returns-description": "error",
+    "jsdoc/no-blank-blocks": "error"
+  },
+
+  // Test files and configuration files do not need documentation of their own:
+  // the rules that ask for documentation do not apply to them. The rules that
+  // check the content of a comment stay in force.
+  "overrides": [
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx", "*.config.ts"],
+      "rules": {
+        "jsdoc/require-param": "off",
+        "jsdoc/require-param-description": "off",
+        "jsdoc/require-returns": "off",
+        "jsdoc/require-returns-description": "off"
+      }
+    }
+  ]
+}
