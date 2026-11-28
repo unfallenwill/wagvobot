@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readAgentRecords, writeAgentRecords } from "./agent-record.js";
 import { matchPermissionOptions } from "./acp/adapter.js";
+import { SNAPSHOT_NAME } from "./events.js";
 import { projectRoot } from "../config.js";
 import { createProbeCache, writeProbeCache } from "./probe/cache.js";
 import { recoverState, cmdlineMatches } from "./recovery.js";
@@ -377,6 +378,32 @@ describe("continuing a session (FR-S-5, FR-L-8)", () => {
     await vi.waitFor(() => {
       expect(created.tree.get(child.path)?.status).toBe("completed");
     });
+    created.log.append("message.user", "/root", {
+      target: "/root",
+      text: "please fix the bug",
+      from: "user",
+    });
+    created.log.append("agent.message", "/root", {
+      content: [{ type: "text", text: "I fixed the bug." }],
+    });
+    created.postToBoard({
+      author: "/root",
+      body: "the build is green",
+      channel: "general",
+    });
+    created.log.append("message.user", "/root/child", {
+      target: "/root/child",
+      text: "a note for the child",
+      from: "user",
+    });
+    created.log.append("message.user", "/root", {
+      target: "/root",
+      text: "",
+      from: "user",
+    });
+    created.log.append("agent.message", "/root/child", {
+      content: [{ type: "text", text: "child done" }],
+    });
     await first.sessions.shutdownAll({ timeoutMs: 5000 });
 
     const second = stateWithFake(directory, { trace });
@@ -392,6 +419,12 @@ describe("continuing a session (FR-S-5, FR-L-8)", () => {
       const text = JSON.stringify(prompt?.params);
       expect(text).toContain("Restart digest");
       expect(text).toContain("/root/child");
+      expect(text).toContain("Recent conversation");
+      expect(text).toContain("please fix the bug");
+      expect(text).toContain("I fixed the bug.");
+      expect(text).toContain("Message board highlights");
+      expect(text).toContain("the build is green");
+      expect(text).toContain("a note for the child");
     });
     await second.sessions.shutdownAll({ timeoutMs: 5000 });
   });
@@ -767,6 +800,15 @@ describe("the edges of continuing a session", () => {
     const answer = await new RuntimeFacade(second).sessionResume(created.id);
 
     expect(answer.structured.mode).toBe("fresh");
+    await vi.waitFor(() => {
+      const prompt = readTrace(trace).find(
+        (entry) => entry.method === "session/prompt",
+      );
+      expect(prompt).toBeDefined();
+      const text = JSON.stringify(prompt?.params);
+      expect(text).toContain("No message was recorded.");
+      expect(text).toContain("No post was recorded.");
+    });
     await second.sessions.shutdownAll({ timeoutMs: 5000 });
   });
 
@@ -946,5 +988,117 @@ describe("the edges of the load route", () => {
 
     expect(answer.isError).toBe(true);
     expect(answer.structured.code).toBe("resume_failed");
+  });
+});
+
+describe("the accounting across a restart (FR-R-3, FR-R-4)", () => {
+  it("restores the usage and the active time and enforces the budget", async () => {
+    const directory = scratch();
+    let now = 1_000;
+    const first = createRuntimeState({ configDir: directory, now: () => now });
+    const created = await first.sessions.create({
+      agentKind: "codex",
+      workspace: directory,
+      limits: { maxTokens: 100 },
+    });
+    created.log.append("agent.usage", "/root", {
+      used: 60,
+      size: 200,
+      cost: { amount: 0.5 },
+    });
+    created.recordUsage("/root", { used: 60, size: 200, cost: 0.5 });
+    created.log.append("agent.usage", "/root", {
+      used: 80,
+      size: 200,
+      cost: { amount: 0.75 },
+    });
+    created.recordUsage("/root", { used: 80, size: 200, cost: 0.75 });
+    created.tracker.beginTurn("/root");
+    now += 5_000;
+    created.tracker.endTurn("/root");
+    created.writeSnapshot();
+    expect(created.tracker.totals).toEqual({
+      tokens: 80,
+      cost: 0.75,
+      reported: true,
+    });
+
+    const second = createRuntimeState({ configDir: directory, now: () => now });
+    recoverState(second);
+    const restored = second.sessions.get(created.id);
+    if (!restored) throw new Error("the session was not restored");
+    expect(restored.tracker.totals).toEqual({
+      tokens: 80,
+      cost: 0.75,
+      reported: true,
+    });
+    expect(restored.tracker.usageOf("/root")).toEqual({
+      tokens: 80,
+      cost: 0.75,
+      reported: true,
+    });
+    expect(restored.tracker.contextOf("/root")).toEqual({
+      used: 80,
+      size: 200,
+    });
+    expect(restored.tracker.activeTimeMs).toBe(5_000);
+    expect(restored.tracker.exhaustedBy()).toBeNull();
+
+    const paused = restored.recordUsage("/root", {
+      used: 120,
+      size: 200,
+      cost: 0.75,
+    });
+    expect(paused).toBe(true);
+    expect(restored.metadata.state).toBe("paused");
+    expect(restored.tracker.totals.tokens).toBe(120);
+  });
+
+  it("falls back to the usage in the snapshot when the log has none", async () => {
+    const directory = scratch();
+    const first = createRuntimeState({ configDir: directory });
+    const created = await first.sessions.create({
+      agentKind: "codex",
+      workspace: directory,
+    });
+    created.recordUsage("/root", { used: 30, size: 100, cost: 0.1 });
+    created.writeSnapshot();
+
+    const second = createRuntimeState({ configDir: directory });
+    recoverState(second);
+    const restored = second.sessions.get(created.id);
+    expect(restored?.tracker.totals).toEqual({
+      tokens: 30,
+      cost: 0.1,
+      reported: true,
+    });
+  });
+
+  it("restores a snapshot that carries no usage", async () => {
+    const directory = scratch();
+    const first = createRuntimeState({ configDir: directory });
+    const created = await first.sessions.create({
+      agentKind: "codex",
+      workspace: directory,
+    });
+    created.writeSnapshot();
+    const file = path.join(created.directory, SNAPSHOT_NAME);
+    const metadata = JSON.parse(readFileSync(file, "utf-8")) as Record<
+      string,
+      unknown
+    >;
+    delete metadata.usage;
+    delete metadata.activeTimeMs;
+    writeFileSync(file, JSON.stringify(metadata));
+
+    const second = createRuntimeState({ configDir: directory });
+    recoverState(second);
+    const restored = second.sessions.get(created.id);
+    expect(restored?.tracker.totals).toEqual({
+      tokens: 0,
+      cost: 0,
+      reported: false,
+    });
+    expect(restored?.tracker.activeTimeMs).toBe(0);
   });
 });

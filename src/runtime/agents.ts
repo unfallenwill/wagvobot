@@ -36,7 +36,6 @@ import {
   type ElicitationRequest,
   type PermissionDecision,
   type PermissionRequest,
-  type ReportedUsage,
 } from "./types.js";
 import type {
   AgentHandle,
@@ -45,6 +44,7 @@ import type {
   Session,
 } from "./session.js";
 import { judgePermission, type PermissionOutcome } from "./permissions.js";
+import { readReportedUsage } from "./limits.js";
 import {
   pendingOptions,
   type PendingAnswer,
@@ -913,6 +913,9 @@ export class AgentRuntime {
     });
     await this.#finishTurn(session, path, status, normal, ended);
     session.checkBudget();
+    // The usage and the active time are part of the snapshot, so a turn
+    // boundary is where they become durable (FR-R-3, FR-R-4, FR-L-8).
+    session.writeSnapshot();
   }
 
   /**
@@ -1288,24 +1291,6 @@ export class AgentRuntime {
       isInstalled: () => false,
     };
   }
-}
-
-/**
- * Reads the usage an agent reported (FR-R-3).
- *
- * The fields are read defensively: an agent that sends no numbers reports a
- * zero-size context rather than breaking the accounting.
- *
- * @param update - The usage update the agent sent.
- * @returns The usage in the shape the tracker takes.
- */
-function readReportedUsage(update: Record<string, unknown>): ReportedUsage {
-  const cost = update.cost as { amount?: unknown } | undefined;
-  return {
-    used: typeof update.used === "number" ? update.used : 0,
-    size: typeof update.size === "number" ? update.size : 0,
-    ...(typeof cost?.amount === "number" ? { cost: cost.amount } : {}),
-  };
 }
 
 /**

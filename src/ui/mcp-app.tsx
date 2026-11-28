@@ -41,6 +41,7 @@ import {
   resolveLocale,
   useMessages,
 } from "./i18n.js";
+import { PausedSessionBanner } from "./budget-panel.js";
 import {
   asRecord,
   buildActivities,
@@ -736,6 +737,9 @@ export function WagvobotApp(props: WagvobotAppProps = {}) {
           message={errorOf(error, eventsState.error, connectionError)}
           onDismiss={() => setError(null)}
         />
+        {snapshot ? (
+          <PausedSessionBanner snapshot={snapshot} actions={actions} />
+        ) : null}
         <MobileNav pane={pane} onChange={setPane} />
         <div className="grid gap-4 lg:grid-cols-[minmax(180px,240px)_minmax(0,1fr)_minmax(220px,320px)]">
           <aside className={paneClass(pane, "sessions")}>

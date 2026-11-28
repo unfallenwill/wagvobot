@@ -15,7 +15,7 @@ import { BoardError } from "./board.js";
 import type { Session } from "./session.js";
 import { isValidTaskName, type AgentNode } from "./tree.js";
 import type { TokenIdentity } from "./tokens.js";
-import type { PermissionMatcher } from "./types.js";
+import type { AgentToolErrorCode, PermissionMatcher } from "./types.js";
 
 /**
  * What a tool answers.
@@ -62,10 +62,15 @@ export interface AgentToolDefinition {
  * The answer of a tool that failed.
  *
  * @param text - What went wrong.
+ * @param code - The error code the agent may branch on, when there is one.
  * @returns The answer.
  */
-function failure(text: string): AgentToolResult {
-  return { text, isError: true };
+function failure(text: string, code?: AgentToolErrorCode): AgentToolResult {
+  return {
+    text,
+    isError: true,
+    ...(code === undefined ? {} : { structured: { code } }),
+  };
 }
 
 /**
@@ -555,6 +560,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       if (context.session.metadata.state === "paused") {
         return failure(
           "The session is paused because its budget is spent; no agent may be spawned (budget_exhausted).",
+          "budget_exhausted",
         );
       }
       const name = String(args.task_name ?? "");
@@ -601,6 +607,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       if (context.session.metadata.state === "paused") {
         return failure(
           "The session is paused because its budget is spent; no message may be sent (budget_exhausted).",
+          "budget_exhausted",
         );
       }
       const target = String(args.target ?? "");
@@ -633,6 +640,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       if (context.session.metadata.state === "paused") {
         return failure(
           "The session is paused because its budget is spent; no task may be added (budget_exhausted).",
+          "budget_exhausted",
         );
       }
       const target = String(args.target ?? "");

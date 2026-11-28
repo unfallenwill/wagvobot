@@ -23,11 +23,17 @@ import {
 } from "./agent-record.js";
 import { rebuildBoard } from "./board.js";
 import { EventLog, readSnapshot, type EventRecord } from "./events.js";
+import { readReportedUsage } from "./limits.js";
 import type { MailKind } from "./mailbox.js";
 import type { Session } from "./session.js";
 import type { RuntimeState } from "./state.js";
 import { ALIVE_STATUSES, ROOT_PATH } from "./tree.js";
-import { DEFAULT_LIMITS, type AgentKind, type AgentStatus } from "./types.js";
+import {
+  DEFAULT_LIMITS,
+  type AgentKind,
+  type AgentStatus,
+  type SessionMetadata,
+} from "./types.js";
 
 /**
  * What the recovery did, for the log and the tests.
@@ -182,6 +188,7 @@ export function recoverState(
     );
     rebuildTree(session, events);
     rebuildBoard(session, events);
+    restoreAccounting(session, events, metadata);
     let restoredMail = 0;
     if (active) {
       restoredMail = restoreUnread(session, events);
@@ -206,6 +213,55 @@ export function recoverState(
     log.close();
   }
   return report;
+}
+
+/**
+ * Restores the accounting of a session from its log and its snapshot.
+ *
+ * The usage comes from the event log when it holds usage reports, because the
+ * log is the durable record of what the agents did; a snapshot that carries
+ * usage but a log that does not is the fallback. The active time is only in
+ * the snapshot (FR-R-3, FR-R-4, FR-L-8).
+ *
+ * @param session - The session to restore.
+ * @param events - The events of the session.
+ * @param metadata - The metadata the snapshot carried.
+ */
+function restoreAccounting(
+  session: Session,
+  events: readonly EventRecord[],
+  metadata: SessionMetadata,
+): void {
+  if (!rebuildUsage(session, events) && metadata.usage) {
+    session.tracker.restoreUsage(metadata.usage);
+  }
+  session.tracker.restoreActiveTime(metadata.activeTimeMs ?? 0);
+}
+
+/**
+ * Replays the usage reports of the event log (FR-R-3, FR-L-8).
+ *
+ * The reports are cumulative, so replaying them in order rebuilds the totals
+ * of every agent and leaves the tracker ready for the delta of the next
+ * report. The session is not paused here; the restored totals make the next
+ * check, or the next report, pause it at the same point it would have paused
+ * before the restart.
+ *
+ * @param session - The session to restore.
+ * @param events - The events of the session.
+ * @returns Whether the log carried a usage report.
+ */
+export function rebuildUsage(
+  session: Session,
+  events: readonly EventRecord[],
+): boolean {
+  let replayed = false;
+  for (const event of events) {
+    if (event.type !== "agent.usage" || event.agent === undefined) continue;
+    session.tracker.recordUsage(event.agent, readReportedUsage(event.data));
+    replayed = true;
+  }
+  return replayed;
 }
 
 /**

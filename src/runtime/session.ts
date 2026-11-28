@@ -21,7 +21,9 @@ import {
   readSnapshot,
   truncateText,
   writeSnapshot,
+  type EventRecord,
 } from "./events.js";
+import { messageTextOf } from "./acp/events.js";
 import {
   readAgentRecords,
   rootRecord,
@@ -47,6 +49,38 @@ import {
 } from "./tree.js";
 import { runGitSync } from "./git-environment.js";
 import { WorktreeManager, type WorktreeInfo } from "./worktree.js";
+
+/**
+ * The shape of a session id (FR-S-1).
+ *
+ * An id is `s-`, a base-36 timestamp, another dash and the alphanumeric noise
+ * of the id. The pattern is anchored, so an id that holds a path separator,
+ * `..`, an absolute path or nothing at all cannot pass.
+ */
+export const SESSION_ID_PATTERN = /^s-[0-9a-z]+-[0-9a-z]+$/;
+
+/**
+ * Whether a value has the shape of a session id.
+ *
+ * @param id - The value a caller handed in.
+ * @returns Whether the value may be used as a session id.
+ */
+export function isValidSessionId(id: string): boolean {
+  return SESSION_ID_PATTERN.test(id);
+}
+
+/**
+ * Refuses an id that could address a path outside the session directory.
+ *
+ * @param id - The id a caller handed in.
+ * @throws Error when the id does not have the shape of a session id.
+ */
+function assertValidSessionId(id: string): void {
+  if (isValidSessionId(id)) return;
+  throw new Error(
+    `The session id "${id}" is not valid: a session id looks like s-<time>-<noise> and holds no path.`,
+  );
+}
 
 /**
  * The git state of a working directory, as the session records it.
@@ -1103,10 +1137,10 @@ export class SessionManager {
    * @returns What the interface shows about it, or null when there is none.
    */
   snapshot(id: string): SessionMetadata | null {
-    return (
-      this.#sessions.get(id)?.metadata ??
-      readSnapshot(path.join(this.directory, id))
-    );
+    const live = this.#sessions.get(id);
+    if (live) return live.metadata;
+    if (!isValidSessionId(id)) return null;
+    return readSnapshot(path.join(this.directory, id));
   }
 
   /**
@@ -1475,12 +1509,12 @@ export class SessionManager {
    * @returns The opening material, cut short to a bounded size.
    */
   #digest(session: Session): string {
+    const events = session.log.readAll();
     const tree = session.tree
       .list()
       .map((node) => `${node.path} (${node.status})`)
       .join(", ");
-    const recent = session.log
-      .readAll()
+    const recent = events
       .filter((event) => event.agent !== undefined)
       .slice(-20)
       .map((event) => `${event.seq} ${event.type} ${event.agent ?? ""}`.trim());
@@ -1493,7 +1527,14 @@ export class SessionManager {
         `- Agent kind: ${session.metadata.agentKind}`,
         `- Tree: ${tree}`,
         `- Recent activity: ${recent.join("; ")}`,
-        "- Message board: no highlights are available yet.",
+        "",
+        "## Recent conversation",
+        "",
+        ...conversationDigestLines(events),
+        "",
+        "## Message board highlights",
+        "",
+        ...boardDigestLines(events),
       ].join("\n"),
     ) as string;
   }
@@ -1620,6 +1661,7 @@ export class SessionManager {
    * @throws Error when the session may not be deleted.
    */
   async delete(id: string, force = false): Promise<boolean> {
+    assertValidSessionId(id);
     const session = this.#sessions.get(id);
     const metadata =
       session?.metadata ?? readSnapshot(path.join(this.directory, id));
@@ -1672,4 +1714,68 @@ export class SessionManager {
     }
     return changed;
   }
+}
+
+/**
+ * The recent conversation of a session, for the opening material (FR-L-8).
+ *
+ * The user's messages and the root's final answers are the durable record of
+ * the conversation (FR-L-2); the streamed fragments are not repeated.
+ *
+ * @param events - The events of the session.
+ * @returns The lines of the conversation, the last ten at most.
+ */
+function conversationDigestLines(events: readonly EventRecord[]): string[] {
+  const lines: string[] = [];
+  for (const event of events) {
+    const line = conversationLineOf(event);
+    if (line !== null) lines.push(line);
+  }
+  return lines.length === 0 ? ["No message was recorded."] : lines.slice(-10);
+}
+
+/**
+ * One line of the recent conversation, when an event is part of it (FR-L-2).
+ *
+ * @param event - The event of the session.
+ * @returns The line, or null when the event is not a message of the record.
+ */
+function conversationLineOf(event: EventRecord): string | null {
+  if (event.type === "message.user") {
+    const text = event.data.text as string;
+    if (text.length === 0) return null;
+    const target = event.data.target as string;
+    return target === ROOT_PATH
+      ? `User: ${text}`
+      : `User -> ${target}: ${text}`;
+  }
+  if (event.type === "agent.message" && event.agent === ROOT_PATH) {
+    const text = messageTextOf(event.data);
+    return text.length > 0 ? `Root: ${text}` : null;
+  }
+  return null;
+}
+
+/**
+ * The highlights of the message board, for the opening material (FR-L-8).
+ *
+ * The runtime channel and the system posts are summaries of the runtime, not
+ * a conversation, so they are left out (FR-B-3).
+ *
+ * @param events - The events of the session.
+ * @returns The lines of the last posts, three at most.
+ */
+function boardDigestLines(events: readonly EventRecord[]): string[] {
+  const lines: string[] = [];
+  for (const event of events) {
+    if (event.type !== "board.post_created") continue;
+    if (event.data.system === true) continue;
+    const post = event.data as {
+      author: string;
+      channel: string;
+      body: string;
+    };
+    lines.push(`- ${post.channel} (${post.author}): ${previewOf(post.body)}`);
+  }
+  return lines.length === 0 ? ["No post was recorded."] : lines.slice(-3);
 }

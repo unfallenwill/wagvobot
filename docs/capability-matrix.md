@@ -2,7 +2,7 @@
 
 本文件由探测结果生成，不要手工改写表格；改写探测结果再重新生成。
 
-探测命令：`npm run probe -- codex`。各次探测的报告：`/var/tmp/wagvobot-v1-20261128/probe/reports`。
+探测命令：`npm run probe -- codex`。各次探测的报告保存在仓库之外、运行探测的那台机器上。
 
 ## 表格
 
@@ -97,4 +97,4 @@ npm install
 npm run probe -- codex
 ```
 
-各次探测的报告写在 `/var/tmp/wagvobot-v1-20261128/probe/reports`，缓存写在配置目录的 `probes/` 下。
+各次探测的报告保存在仓库之外、运行探测的那台机器上，缓存写在配置目录的 `probes/` 下。

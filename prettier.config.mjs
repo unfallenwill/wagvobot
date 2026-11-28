@@ -7,7 +7,7 @@
  * The scope of the formatter is deliberately narrow (see the `format` and
  * `format:check` scripts in package.json and .prettierignore):
  *   - `src/**` except `src/components/ui/**` (shadcn-generated)
- *   - `scripts/verify-client.mjs`
+ *   - `scripts/**` (the standalone manual scripts)
  *   - the Markdown files and the root configuration files
  *
  * `src/components/ui/` is excluded so that re-running `shadcn add` produces no

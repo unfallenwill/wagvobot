@@ -10,6 +10,14 @@
     "outDir": "./dist",
     "rootDir": "./src"
   },
-  "include": ["src/**/*.ts"],
-  "exclude": ["**/*.test.ts", "**/*.test.tsx"]
+  "include": [
+    "src/cli.ts",
+    "src/main.ts",
+    "src/daemon.ts",
+    "src/server.ts",
+    "src/config.ts",
+    "src/runtime/**/*.ts",
+    "src/server/**/*.ts"
+  ],
+  "exclude": ["**/*.test.ts", "**/*.test.tsx", "src/runtime/testing/**"]
 }

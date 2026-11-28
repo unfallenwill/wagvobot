@@ -411,6 +411,14 @@ export type SpawnErrorCode =
   | "budget_exhausted";
 
 /**
+ * The error codes an agent tool puts in its structured answer (FR-R-5).
+ *
+ * The sentence of the answer stays; the code lets the agent branch on the
+ * reason without reading the prose.
+ */
+export type AgentToolErrorCode = "budget_exhausted";
+
+/**
  * The limits of a session (FR-R-1, A-1).
  *
  * The values can be changed while the session runs, so they are not frozen.

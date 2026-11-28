@@ -46,6 +46,21 @@ export const RECORDED_VERSIONS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The notes the recorded probe runs carry that their reports do not.
+ *
+ * The reports of the Codex runs have an empty `notes` array: the reason V-7
+ * could not be measured was read from the agent's own log at the time, and
+ * the note that explains it was later written into the matrix. It is kept
+ * here, keyed by the `probedAt` of the run it describes, so that the committed
+ * matrix is reproduced by the generator from the recorded evidence instead of
+ * being hand-edited.
+ */
+const RECORDED_NOTES: Readonly<Record<string, string>> = {
+  "2026-11-28T09:40:33.417Z":
+    "V-7 在两次授权的重试后仍未测得：run-3（HTTP）与 run-4（stdio）里，Codex 都在约 4–5 ms 后返回「user cancelled MCP tool call」，probe_block 从未到达探测服务器，因此无法计时。V-1 的「支持」来自 stdio 变体真的调用了 probe_echo；run-3/run-4 的 HTTP 变体只完成了 tools/list，其工具调用被 Codex 取消，所以运行时改用 stdio 桥接。",
+};
+
+/**
  * What the matrix is built from.
  */
 export interface MatrixOptions {
@@ -53,13 +68,6 @@ export interface MatrixOptions {
   readonly report: ProbeReport | null;
   /** The agents that were not probed. */
   readonly others: readonly RecordedAgent[];
-  /**
-   * The directory the reports of the runs are in.
-   *
-   * The document is generated from the report files of the runs, not from one
-   * raw output, so the pointer names the directory they live in.
-   */
-  readonly evidenceDir: string;
   /** The command that runs the probe. */
   readonly probeCommand: string;
   /** The runs the matrix was built from. */
@@ -115,15 +123,27 @@ function codexSection(options: MatrixOptions): string[] {
     lines.push(`- 合并的探测次数：${runs.join("、")}`);
   }
   lines.push(...findingLines(report.findings));
-  const remarks = [...report.notes];
-  if (options.note) remarks.unshift(options.note);
-  if (remarks.length > 0) {
-    lines.push("");
-    lines.push("### 备注");
-    lines.push("");
-    for (const remark of remarks) lines.push(`- ${remark}`);
-  }
+  lines.push(...remarkLines(report, options));
   return lines;
+}
+
+/**
+ * The remarks that belong to a probe report.
+ *
+ * The recorded note of a run is added when the caller passed none, so that
+ * the committed matrix is reproduced from the recorded inputs.
+ *
+ * @param report - The report of the probe.
+ * @param options - What the matrix is built from.
+ * @returns The lines of the remarks, empty when there is none.
+ */
+function remarkLines(report: ProbeReport, options: MatrixOptions): string[] {
+  const remarks = [...report.notes];
+  const recorded = RECORDED_NOTES[report.probedAt];
+  if (options.note) remarks.unshift(options.note);
+  else if (recorded) remarks.unshift(recorded);
+  if (remarks.length === 0) return [];
+  return ["", "### 备注", "", ...remarks.map((remark) => `- ${remark}`)];
 }
 
 /**
@@ -170,7 +190,7 @@ export async function renderCapabilityMatrix(
   );
   lines.push("");
   lines.push(
-    `探测命令：\`${options.probeCommand}\`。各次探测的报告：\`${options.evidenceDir}\`。`,
+    `探测命令：\`${options.probeCommand}\`。各次探测的报告保存在仓库之外、运行探测的那台机器上。`,
   );
   lines.push("");
   lines.push("## 表格");
@@ -228,7 +248,7 @@ export async function renderCapabilityMatrix(
   lines.push("```");
   lines.push("");
   lines.push(
-    `各次探测的报告写在 \`${options.evidenceDir}\`，缓存写在配置目录的 \`probes/\` 下。`,
+    "各次探测的报告保存在仓库之外、运行探测的那台机器上，缓存写在配置目录的 `probes/` 下。",
   );
   lines.push("");
   return formatMatrix(lines.join("\n"));

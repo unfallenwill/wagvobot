@@ -39,6 +39,12 @@ npm run format:check && npm run lint && npm run docs:lint && \
 The order is cheapest first, so that a formatting mistake is reported before
 the slower gates run.
 
+`tsconfig.build.json` compiles only what the daemon and the CLI need: the
+top-level server files, `src/config.ts`, `src/runtime/**` and `src/server/**`.
+The UI tier (`src/ui/**`, `src/components/**` and `src/lib/**`) is bundled by
+Vite into `dist/mcp-app.html` instead, and the test-only
+`src/runtime/testing/**` is not part of the build.
+
 ### Fixing things instead of only reporting them
 
 - `npm run format` rewrites the files in the format scope.
@@ -65,7 +71,7 @@ The formatter is Prettier, configured in `prettier.config.mjs`:
 ### What is formatted
 
 - `src/**` except `src/components/ui/**`
-- `scripts/verify-client.mjs`
+- `scripts/**/*.mjs`
 - `docs/**/*.md` and `README.md`
 - the root configuration files (`*.ts`, `*.json`, `*.mjs`, `.oxlintrc*.json`,
   `.dependency-cruiser.cjs`)
@@ -267,12 +273,12 @@ denominator cannot silently shrink.
 
 Excluded, and why:
 
-| Excluded                        | Why                                                                                      |
-| ------------------------------- | ---------------------------------------------------------------------------------------- |
-| `src/components/ui/**`          | shadcn-generated components                                                              |
-| `src/index.css`                 | CSS                                                                                      |
-| `scripts/verify-client.mjs`     | A manual end-to-end script that needs a live daemon; it is exercised by `npm run verify` |
-| `**/*.test.ts`, `**/*.test.tsx` | The tests themselves                                                                     |
+| Excluded                        | Why                                                                                    |
+| ------------------------------- | -------------------------------------------------------------------------------------- |
+| `src/components/ui/**`          | shadcn-generated components                                                            |
+| `src/index.css`                 | CSS                                                                                    |
+| `scripts/**`                    | Standalone manual scripts that need a live daemon; they are not part of the unit suite |
+| `**/*.test.ts`, `**/*.test.tsx` | The tests themselves                                                                   |
 
 ### Thresholds
 

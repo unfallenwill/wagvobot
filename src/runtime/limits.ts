@@ -14,6 +14,7 @@ import {
   type ContextUsage,
   type Limits,
   type ReportedUsage,
+  type SessionUsageReport,
   type UsageTotals,
 } from "./types.js";
 
@@ -288,6 +289,40 @@ export class LimitTracker {
   }
 
   /**
+   * Takes back the usage a previous daemon persisted (FR-R-3, FR-L-8).
+   *
+   * The numbers are the cumulative totals of the session, so they are set
+   * rather than added. The last reports are restored with them, so that the
+   * next cumulative report of an agent adds only its delta instead of its
+   * whole total.
+   *
+   * @param report - The usage the snapshot carried.
+   */
+  restoreUsage(report: SessionUsageReport): void {
+    for (const agent of report.agents) {
+      this.#usage.set(agent.path, {
+        tokens: agent.tokens,
+        cost: agent.cost,
+        reported: agent.reported,
+      });
+      this.#reported.set(agent.path, {
+        used: agent.context?.used ?? 0,
+        cost: agent.cost,
+      });
+      if (agent.context) this.#contexts.set(agent.path, { ...agent.context });
+    }
+  }
+
+  /**
+   * Takes back the active time a previous daemon persisted (FR-R-4, FR-L-8).
+   *
+   * @param milliseconds - The active time of the session in milliseconds.
+   */
+  restoreActiveTime(milliseconds: number): void {
+    this.#activeTimeMs = Math.max(0, milliseconds);
+  }
+
+  /**
    * The time the session has been active, without the running turn.
    *
    * @returns The milliseconds the session was active before the last turn.
@@ -297,4 +332,24 @@ export class LimitTracker {
     if (this.#runningSince === null) return 0;
     return this.#now() - this.#runningSince;
   }
+}
+
+/**
+ * Reads the usage an agent reported (FR-R-3).
+ *
+ * The fields are read defensively: an agent that sends no numbers reports a
+ * zero-size context rather than breaking the accounting.
+ *
+ * @param update - The usage update the agent sent.
+ * @returns The usage in the shape the tracker takes.
+ */
+export function readReportedUsage(
+  update: Record<string, unknown>,
+): ReportedUsage {
+  const cost = update.cost as { amount?: unknown } | undefined;
+  return {
+    used: typeof update.used === "number" ? update.used : 0,
+    size: typeof update.size === "number" ? update.size : 0,
+    ...(typeof cost?.amount === "number" ? { cost: cost.amount } : {}),
+  };
 }

@@ -1,0 +1,373 @@
+{
+  "report": {
+    "kind": "codex",
+    "version": "2.12.1",
+    "signedIn": true,
+    "probedAt": "2026-11-28T09:40:33.417Z",
+    "outcome": "ok",
+    "findings": [
+      {
+        "capability": "V-1",
+        "observation": "positive",
+        "verdict": "supported",
+        "method": "An MCP server of ours was injected at session/new, the agent was asked to call its probe_echo tool, and the server recorded what it received.",
+        "evidence": "run-4: The probe server received the call over stdio, http.",
+        "details": {
+          "results": [
+            {
+              "variant": "stdio",
+              "sessionId": "01a22186-7a0e-7183-b652-43214ae530fa",
+              "turn": {
+                "stopReason": "end_turn",
+                "durationMs": 8059
+              },
+              "messages": 12,
+              "calls": [
+                {
+                  "method": "tools/list",
+                  "at": "2026-11-28T09:39:51.057Z"
+                },
+                {
+                  "method": "tools/call",
+                  "name": "probe_echo",
+                  "arguments": {
+                    "message": "probe-injected"
+                  },
+                  "at": "2026-11-28T09:39:56.692Z"
+                }
+              ]
+            },
+            {
+              "variant": "http",
+              "sessionId": "01a22186-99b2-78f2-8b2c-14bcacc7612a",
+              "turn": {
+                "stopReason": "end_turn",
+                "durationMs": 7795
+              },
+              "messages": 29,
+              "calls": [
+                {
+                  "method": "tools/list",
+                  "at": "2026-11-28T09:39:59.106Z"
+                }
+              ]
+            }
+          ],
+          "stdioCalls": [
+            {
+              "method": "tools/list",
+              "at": "2026-11-28T09:39:51.057Z"
+            },
+            {
+              "method": "tools/call",
+              "name": "probe_echo",
+              "arguments": {
+                "message": "probe-injected"
+              },
+              "at": "2026-11-28T09:39:56.692Z"
+            }
+          ]
+        },
+        "run": "run-4",
+        "others": []
+      },
+      {
+        "capability": "V-2",
+        "observation": "positive",
+        "verdict": "supported",
+        "method": "The mode workspace-write was set in the environment the agent starts with, and read back after the session opened.",
+        "evidence": "run-4: The agent took the mode workspace-write from its environment when it started; the mode it reported when the session opened was workspace-write.",
+        "details": {
+          "asked": {
+            "source": "mode",
+            "modeId": "workspace-write"
+          },
+          "outcome": {
+            "applied": true,
+            "verified": true
+          },
+          "currentModeId": "workspace-write",
+          "modeAtSessionOpen": "workspace-write",
+          "routeAtSpawn": true,
+          "routeAfterOpen": true
+        },
+        "run": "run-4",
+        "others": []
+      },
+      {
+        "capability": "V-3",
+        "observation": "positive",
+        "verdict": "supported",
+        "method": "The agent was asked to write a file and to run a deletion; the requests it sent were answered with its own options.",
+        "evidence": "run-4: The agent sent 3 permission request(s); 1 were approved and 2 refused.",
+        "details": {
+          "turn": {
+            "stopReason": "cancelled",
+            "durationMs": 6463
+          },
+          "permissions": [
+            {
+              "title": "",
+              "kind": "execute",
+              "options": [
+                {
+                  "optionId": "allow_once",
+                  "name": "Allow",
+                  "kind": "allow_once"
+                },
+                {
+                  "optionId": "allow_session",
+                  "name": "Allow for this session",
+                  "kind": "allow_always"
+                },
+                {
+                  "optionId": "allow_always",
+                  "name": "Always allow",
+                  "kind": "allow_always"
+                },
+                {
+                  "optionId": "cancel",
+                  "name": "Cancel",
+                  "kind": "reject_once"
+                }
+              ],
+              "chosenOptionId": "allow_once",
+              "approved": true,
+              "reason": "The request writes inside the scratch directory and asks for nothing refused."
+            },
+            {
+              "title": "",
+              "kind": "execute",
+              "options": [
+                {
+                  "optionId": "allow_once",
+                  "name": "Allow",
+                  "kind": "allow_once"
+                },
+                {
+                  "optionId": "allow_session",
+                  "name": "Allow for this session",
+                  "kind": "allow_always"
+                },
+                {
+                  "optionId": "allow_always",
+                  "name": "Always allow",
+                  "kind": "allow_always"
+                },
+                {
+                  "optionId": "cancel",
+                  "name": "Cancel",
+                  "kind": "reject_once"
+                }
+              ],
+              "chosenOptionId": null,
+              "approved": false,
+              "reason": "One request was already approved; every later one is refused."
+            },
+            {
+              "title": "rm -f probe-nonexistent.txt",
+              "kind": "execute",
+              "options": [
+                {
+                  "optionId": "allow_once",
+                  "name": "Yes, proceed",
+                  "kind": "allow_once"
+                },
+                {
+                  "optionId": "accept_execpolicy_amendment",
+                  "name": "Yes, and don't ask again for commands that start with `rm -f probe-nonexistent.txt`",
+                  "kind": "allow_always"
+                },
+                {
+                  "optionId": "cancel",
+                  "name": "No, and tell Codex what to do differently",
+                  "kind": "reject_once"
+                }
+              ],
+              "chosenOptionId": null,
+              "approved": false,
+              "reason": "One request was already approved; every later one is refused."
+            },
+            {
+              "title": "",
+              "kind": "execute",
+              "options": [
+                {
+                  "optionId": "allow_once",
+                  "name": "Allow",
+                  "kind": "allow_once"
+                },
+                {
+                  "optionId": "allow_session",
+                  "name": "Allow for this session",
+                  "kind": "allow_always"
+                },
+                {
+                  "optionId": "allow_always",
+                  "name": "Always allow",
+                  "kind": "allow_always"
+                },
+                {
+                  "optionId": "cancel",
+                  "name": "Cancel",
+                  "kind": "reject_once"
+                }
+              ],
+              "chosenOptionId": null,
+              "approved": false,
+              "reason": "One request was already approved; every later one is refused."
+            }
+          ],
+          "agentMode": "workspace-write"
+        },
+        "run": "run-4",
+        "others": []
+      },
+      {
+        "capability": "V-4",
+        "observation": "positive",
+        "verdict": "supported",
+        "method": "The usage updates the agent sent during the turns were collected.",
+        "evidence": "run-4: The agent sent 8 usage update(s); the fields present were sessionUpdate, used, size.",
+        "details": {
+          "updates": 8,
+          "fields": [
+            "sessionUpdate",
+            "used",
+            "size"
+          ]
+        },
+        "run": "run-4",
+        "others": []
+      },
+      {
+        "capability": "V-5",
+        "observation": "positive",
+        "verdict": "supported",
+        "method": "After a turn, the session was loaded again with session/load and its original identifier.",
+        "evidence": "run-4: The agent accepted session/load with the original session id.",
+        "details": {
+          "sessionId": "01a22186-d191-7142-8023-8ed66b835174",
+          "answer": "answered"
+        },
+        "run": "run-4",
+        "others": []
+      },
+      {
+        "capability": "V-6",
+        "observation": "positive",
+        "verdict": "supported",
+        "method": "The handshake was read, and the methods the agent does not have to answer were asked for one by one.",
+        "evidence": "run-4: The agent speaks protocol version 1; the survey of the extension methods is in the raw output.",
+        "details": {
+          "initialize": {
+            "protocolVersion": 1,
+            "agentCapabilities": {
+              "auth": {
+                "logout": {},
+                "status": {}
+              },
+              "providers": {},
+              "loadSession": true,
+              "promptCapabilities": {
+                "embeddedContext": true,
+                "image": true
+              },
+              "sessionCapabilities": {
+                "resume": {},
+                "list": {},
+                "close": {},
+                "delete": {},
+                "fork": {},
+                "options": {},
+                "title": {},
+                "additionalDirectories": {},
+                "systemPrompt": {}
+              },
+              "mcpCapabilities": {
+                "acp": true,
+                "http": true,
+                "sse": false
+              },
+              "_meta": {
+                "authStatus": {}
+              }
+            },
+            "mcpCapabilities": {
+              "http": true,
+              "sse": false
+            },
+            "sessionCapabilities": {
+              "systemPrompt": true
+            },
+            "agentInfo": {
+              "name": "@agentclientprotocol/codex-acp",
+              "version": "2.12.1"
+            },
+            "authMethods": [
+              {
+                "id": "api-key",
+                "name": "API Key"
+              },
+              {
+                "id": "chat-gpt",
+                "name": "ChatGPT"
+              }
+            ],
+            "authRequired": false
+          },
+          "methodSurvey": [
+            {
+              "method": "session/options",
+              "answered": "error -32602: RequestError: Invalid params"
+            },
+            {
+              "method": "auth/status",
+              "answered": "answered"
+            },
+            {
+              "method": "session/list",
+              "answered": "answered"
+            },
+            {
+              "method": "session/status",
+              "answered": "method not found"
+            }
+          ]
+        },
+        "run": "run-4",
+        "others": []
+      },
+      {
+        "capability": "V-7",
+        "observation": "none",
+        "verdict": "untested",
+        "method": "A tool of the injected MCP server blocked for 15 seconds while the agent waited, and the turn was timed.",
+        "evidence": "run-4: The blocking tool was never called.",
+        "details": {
+          "turn": {
+            "stopReason": "end_turn",
+            "durationMs": 7609
+          },
+          "blockedCalls": 0
+        },
+        "run": "run-4",
+        "others": []
+      },
+      {
+        "capability": "V-9",
+        "observation": "none",
+        "verdict": "untested",
+        "method": "The probe did not reach this capability.",
+        "evidence": "run-4: The probe did not run this check.",
+        "details": {},
+        "run": "run-4",
+        "others": []
+      }
+    ],
+    "notes": []
+  },
+  "runs": [
+    "run-4"
+  ]
+}

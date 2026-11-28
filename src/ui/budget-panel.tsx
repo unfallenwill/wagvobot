@@ -6,9 +6,8 @@
  * that reported nothing is shown as "not reported" instead of a zero that
  * would look like a measurement.
  *
- * When the session is paused, a banner offers exactly two actions: raise the
- * exhausted limit through `session_set_limits` and refresh, or end the session
- * through `session_stop`.
+ * The paused banner is not part of the tab: it is rendered above the tabs so
+ * that it is visible on every tab (FR-U-10), and it is rendered only once.
  *
  * @file The budget tab of the inspector.
  */
@@ -179,12 +178,27 @@ function PausedBanner(props: {
 }
 
 /**
- * The budget tab (FR-U-10).
+ * The paused banner of the session (FR-U-10, FR-R-5).
+ *
+ * It is rendered above the tabs, so that it is visible whatever tab is open.
+ * It offers exactly two actions: raise the exhausted limit through
+ * `session_set_limits` and refresh, or end the session through
+ * `session_stop`.
+ */
+export interface PausedSessionBannerProps {
+  /** The snapshot of the open session. */
+  readonly snapshot: SessionSnapshotView;
+  /** The session commands, or null when the page has no session. */
+  readonly actions?: SessionActions | null;
+}
+
+/**
+ * Renders the paused banner of a session above the tabs (FR-U-10).
  *
  * @param props - The snapshot and the session commands.
- * @returns The usage, the active time, the limits and the paused banner.
+ * @returns The banner, or null when the session is not paused.
  */
-export function BudgetPanel(props: BudgetPanelProps) {
+export function PausedSessionBanner(props: PausedSessionBannerProps) {
   const messages = useMessages();
   const snapshot = props.snapshot;
   const actions = props.actions ?? null;
@@ -220,23 +234,37 @@ export function BudgetPanel(props: BudgetPanelProps) {
     await actions.refresh();
   };
 
-  const usage = snapshot.usage;
+  if (!paused) return null;
   return (
     <div className="flex flex-col gap-2">
-      <h3 className="font-medium">{messages.budget.title}</h3>
-      {paused ? (
-        <PausedBanner
-          paused={paused}
-          busy={busy}
-          onRaise={() => void raise()}
-          onEnd={() => void end()}
-        />
-      ) : null}
+      <PausedBanner
+        paused={paused}
+        busy={busy}
+        onRaise={() => void raise()}
+        onEnd={() => void end()}
+      />
       {error ? (
         <p role="alert" className="text-xs text-destructive">
           {error}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The budget tab (FR-U-10).
+ *
+ * @param props - The snapshot and the session commands.
+ * @returns The usage, the active time and the limits.
+ */
+export function BudgetPanel(props: BudgetPanelProps) {
+  const messages = useMessages();
+  const snapshot = props.snapshot;
+  const usage = snapshot.usage;
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="font-medium">{messages.budget.title}</h3>
       <p className="text-sm">
         {formatText(messages.budget.tokensOf, {
           tokens: usage.reported ? usage.tokens : messages.budget.notReported,

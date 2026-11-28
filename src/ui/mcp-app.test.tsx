@@ -1030,7 +1030,7 @@ describe("the WagvoBot page", () => {
     });
   });
 
-  it("raises and ends a paused session from the budget tab", async () => {
+  it("shows the paused banner on every tab and raises and ends it", async () => {
     const limits = {
       concurrency: 4,
       livingAgents: 6,
@@ -1057,12 +1057,13 @@ describe("the WagvoBot page", () => {
     const { WagvobotApp } = await loadApp();
     render(<WagvobotApp pollIntervalMs={60_000} />);
     await waitFor(() => {
-      expect(screen.getByRole("tab", { name: "budget" })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "activity" })).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("tab", { name: "budget" }));
-    await waitFor(() => {
-      expect(screen.getAllByText("out of tokens").length).toBeGreaterThan(0);
-    });
+    expect(screen.getAllByText("out of tokens")).toHaveLength(1);
+    for (const name of ["board", "settings", "budget", "activity"]) {
+      fireEvent.click(screen.getByRole("tab", { name }));
+      expect(screen.getAllByText("out of tokens")).toHaveLength(1);
+    }
     fireEvent.click(screen.getByRole("button", { name: "Raise limits" }));
     await waitFor(() => {
       expect(fakeApp.callServerTool).toHaveBeenCalledWith({

@@ -70,9 +70,19 @@ describe("the host tools", () => {
   it("refuses an input that is missing what the tool needs", () => {
     const get = findHostTool("session_get");
     expect(get?.inputSchema.safeParse({}).success).toBe(false);
-    expect(get?.inputSchema.safeParse({ session_id: "s-1" }).success).toBe(
+    expect(get?.inputSchema.safeParse({ session_id: "s-1-abc" }).success).toBe(
       true,
     );
+  });
+
+  it("refuses a session id that could address a path", () => {
+    for (const tool of HOST_TOOLS) {
+      if (!("session_id" in tool.inputSchema.shape)) continue;
+      expect(
+        tool.inputSchema.safeParse({ session_id: "../escape" }).success,
+        tool.name,
+      ).toBe(false);
+    }
   });
 
   it("refuses an action that is not one of the two", () => {

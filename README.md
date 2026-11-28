@@ -7,8 +7,8 @@ board and an event log live in the runtime, not in any agent.
 
 > **Status: the first version is implemented.** The daemon, the runtime, the
 > agent adapters and the MCP App are in this repository. A real Codex session
-> has been run end to end through the runtime (AC-3), and its evidence is
-> recorded under `/var/tmp/wagvobot-v1-20261128/evidence/`. Codex is the only
+> has been run end to end through the runtime (AC-3), and its evidence is kept
+> outside the repository, on the machine that ran it. Codex is the only
 > agent that has been probed; the other four kinds have not been started.
 
 This is a staged step towards the project's direction: an agent team with no
@@ -228,16 +228,23 @@ collaboration tools (two children in parallel, one in a worktree), waits for the
 turns, answers pending items conservatively and records the evidence.
 
 ```bash
-WAGVOBOT_MCP_URL=http://127.0.0.1:3001/mcp \
+AC3_WORKSPACE=/path/to/test-repo \
+  WAGVOBOT_MCP_URL=http://127.0.0.1:3001/mcp \
   node scripts/ac3-run.mjs
 ```
+
+A real run needs `AC3_WORKSPACE`, the git repository the session works in; it
+has no default. The evidence goes to `AC3_EVIDENCE_DIR` when that is set,
+otherwise to a new directory under the system temp directory. `--dry-run`
+connects and reads `host_status` only, needs neither variable and creates no
+file or directory.
 
 The human part of AC-3 (open the UI in Claude Code, watch the tree and activity
 stream, command a child, interrupt one, answer a routed item, close and reopen,
 export Markdown) is described in the task checklist and has not been performed
 by the runtime alone. The runtime-side evidence (two children, one worktree,
 permission requests, turn-ended notifications, the root's merge and `npm test`)
-is recorded under `/var/tmp/wagvobot-v1-20261128/evidence/`.
+is kept outside the repository, on the machine that ran it.
 
 ## Quality gates
 

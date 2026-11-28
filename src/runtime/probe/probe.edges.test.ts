@@ -65,7 +65,7 @@ describe("the edges of the sessions", () => {
 
   it("deletes a session that is only on disk", async () => {
     const manager = new SessionManager({ configDir: scratch() });
-    expect(await manager.delete("s-nothing")).toBe(false);
+    expect(await manager.delete("s-0-nothing")).toBe(false);
   });
 });
 
@@ -88,7 +88,6 @@ describe("the edges of the matrix", () => {
     const markdown = await renderCapabilityMatrix({
       report: null,
       others: [],
-      evidenceDir: "/tmp/reports",
       probeCommand: "npm run probe -- codex",
       note: "the probe was refused",
     });
@@ -99,7 +98,6 @@ describe("the edges of the matrix", () => {
     const markdown = await renderCapabilityMatrix({
       report: report(false),
       others: [],
-      evidenceDir: "/tmp/reports",
       probeCommand: "npm run probe -- codex",
     });
     expect(markdown).toContain("是否已登录：否");

@@ -16,7 +16,13 @@
  * with WAGVOBOT_MCP_URL. The time box defaults to 20 minutes and can be
  * overridden with AC3_TIMEOUT_MS.
  *
- * The evidence is written under /var/tmp/wagvobot-v1-20261128/evidence:
+ * A real run also needs AC3_WORKSPACE: the git repository the session works
+ * in. There is no default, because the repository belongs to the caller. The
+ * evidence is written to AC3_EVIDENCE_DIR, or to a new directory under the
+ * system temp directory when that is not set. A dry run needs neither
+ * variable and creates no file and no directory.
+ *
+ * The evidence files are:
  *   ac3-prompt.txt        what was sent to the root
  *   ac3-events.jsonl      every event read from the session, one per line
  *   ac3-decisions.jsonl   every pending item and what the driver answered
@@ -30,9 +36,11 @@ import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   Client,
@@ -40,21 +48,41 @@ import {
 } from "@modelcontextprotocol/client";
 
 const ENDPOINT = process.env.WAGVOBOT_MCP_URL ?? "http://127.0.0.1:3001/mcp";
-const TEST_REPO =
-  process.env.AC3_WORKSPACE ??
-  "/var/tmp/wagvobot-v1-20261128/scratch/acme-repo";
-const EVIDENCE_DIR = "/var/tmp/wagvobot-v1-20261128/evidence";
+const TEST_REPO = process.env.AC3_WORKSPACE ?? "";
+const EVIDENCE_ENV = process.env.AC3_EVIDENCE_DIR;
 const TIMEOUT_MS = Number(process.env.AC3_TIMEOUT_MS ?? 20 * 60 * 1000);
 const POLL_MS = Number(process.env.AC3_POLL_MS ?? 2000);
 const REQUEST_TIMEOUT_MS = 180_000;
 const DRY_RUN = process.argv.includes("--dry-run");
 
-mkdirSync(EVIDENCE_DIR, { recursive: true });
+/** The evidence directory of the real run, once it is prepared. */
+let evidenceDir = "";
+/** The progress log of the real run, once it is prepared. */
+let logFile = "";
+/** The event file of the real run, once it is prepared. */
+let eventsFile = "";
+/** The decisions file of the real run, once it is prepared. */
+let decisionsFile = "";
+/** The snapshots file of the real run, once it is prepared. */
+let snapshotsFile = "";
 
-const logFile = path.join(EVIDENCE_DIR, "ac3-run.log");
-const eventsFile = path.join(EVIDENCE_DIR, "ac3-events.jsonl");
-const decisionsFile = path.join(EVIDENCE_DIR, "ac3-decisions.jsonl");
-const snapshotsFile = path.join(EVIDENCE_DIR, "ac3-snapshots.jsonl");
+/**
+ * Prepares the evidence directory and its files for a real run.
+ *
+ * Nothing is created before this is called, and it is never called for a dry
+ * run. The directory is AC3_EVIDENCE_DIR when it is set, otherwise a new
+ * directory under the system temp directory.
+ */
+function prepareEvidence() {
+  evidenceDir = EVIDENCE_ENV
+    ? path.resolve(EVIDENCE_ENV)
+    : mkdtempSync(path.join(os.tmpdir(), "wagvobot-ac3-"));
+  mkdirSync(evidenceDir, { recursive: true });
+  logFile = path.join(evidenceDir, "ac3-run.log");
+  eventsFile = path.join(evidenceDir, "ac3-events.jsonl");
+  decisionsFile = path.join(evidenceDir, "ac3-decisions.jsonl");
+  snapshotsFile = path.join(evidenceDir, "ac3-snapshots.jsonl");
+}
 
 /**
  * The names git exports into the environment of the commands it runs.
@@ -114,7 +142,7 @@ function gitEnvironment() {
 function log(text) {
   const line = `[${new Date().toISOString()}] ${text}`;
   console.log(line);
-  appendFileSync(logFile, `${line}\n`);
+  if (logFile) appendFileSync(logFile, `${line}\n`);
 }
 
 /**
@@ -646,6 +674,14 @@ async function nudge(facts, force = false) {
 
 let exitCode = 1;
 try {
+  if (!DRY_RUN) {
+    if (!TEST_REPO) {
+      throw new Error(
+        "AC3_WORKSPACE is required for a real run: it names the git repository the session works in.",
+      );
+    }
+    prepareEvidence();
+  }
   log(`connecting to ${ENDPOINT}`);
   await client.connect(new StreamableHTTPClientTransport(new URL(ENDPOINT)));
   const host = await call("host_status");
@@ -659,7 +695,7 @@ try {
     exitCode = 0;
   } else {
     const prompt = buildPrompt();
-    writeFileSync(path.join(EVIDENCE_DIR, "ac3-prompt.txt"), `${prompt}\n`);
+    writeFileSync(path.join(evidenceDir, "ac3-prompt.txt"), `${prompt}\n`);
     log(`creating the session in ${TEST_REPO}`);
     const created = await call("session_create", {
       agent_kind: "codex",
@@ -749,7 +785,7 @@ try {
         log("running npm test in the test repository");
         state.testResult = runTests();
         writeFileSync(
-          path.join(EVIDENCE_DIR, "ac3-npm-test.log"),
+          path.join(evidenceDir, "ac3-npm-test.log"),
           state.testResult.output,
         );
         log(`npm test: ${state.testResult.ok ? "passed" : "failed"}`);
@@ -806,7 +842,7 @@ try {
       worktrees: git(["worktree", "list"]),
     };
     writeFileSync(
-      path.join(EVIDENCE_DIR, "ac3-git.log"),
+      path.join(evidenceDir, "ac3-git.log"),
       Object.entries(state.git)
         .map(([key, value]) => `=== ${key} ===\n${value}\n`)
         .join("\n"),
@@ -851,7 +887,7 @@ try {
         state.testResult.ok,
     };
     writeFileSync(
-      path.join(EVIDENCE_DIR, "ac3-summary.json"),
+      path.join(evidenceDir, "ac3-summary.json"),
       `${JSON.stringify(summary, null, 2)}\n`,
     );
     log(

@@ -2,7 +2,7 @@
 
 项目要做什么、方向是什么，见 [README](../README.md)。本文讲**第一版已经实现的东西**：架构、构建、运行、配置、各机制和限制。需求本身见 [规格](spec.md)。
 
-> **状态**：第一版已实现。守护进程、运行时、五种 agent 适配器和 MCP App 界面都在本仓库里；Codex 已经通过运行时跑过一次真实演练（AC-3），证据在任务的 `/var/tmp/wagvobot-v1-20261128/evidence/` 下。Codex 是唯一被探测过的 agent，其余四种没有启动过。
+> **状态**：第一版已实现。守护进程、运行时、五种 agent 适配器和 MCP App 界面都在本仓库里；Codex 已经通过运行时跑过一次真实演练（AC-3），证据保存在仓库之外、运行它的那台机器上。Codex 是唯一被探测过的 agent，其余四种没有启动过。
 
 ## 1. 架构
 
@@ -214,8 +214,12 @@ npm run gate
 `scripts/ac3-run.mjs` 只用官方 MCP 客户端连宿主端点，创建 Codex 会话，发送测试仓库 README 的「Requested work」，并要求它用协作工具：至少两个子 agent 并行，其中一个在 worktree；然后 review、合并、`npm test`。驱动会轮询 `events_wait`/`session_get`，只回答无害的待办，拒绝破坏性请求并记录，最后把事件、决定、快照、`npm test` 和 git 状态写到证据目录。
 
 ```bash
-WAGVOBOT_MCP_URL=http://127.0.0.1:3001/mcp node scripts/ac3-run.mjs
+AC3_WORKSPACE=/path/to/test-repo \
+  WAGVOBOT_MCP_URL=http://127.0.0.1:3001/mcp \
+  node scripts/ac3-run.mjs
 ```
+
+真实运行需要 `AC3_WORKSPACE`，即会话所用的测试仓库，没有默认值；证据写到 `AC3_EVIDENCE_DIR`，没有设置时写到系统临时目录下新建的目录。`--dry-run` 只连接并读取 `host_status`，不需要这两个变量，也不创建任何文件或目录。
 
 **需要本人做的部分**（运行时测不了）：在 Claude Code 里打开界面，看 agent 树和活动流；直接指挥一个子 agent；中断一次；处理一条转给你的待办；关掉界面再打开，确认接上和补齐；导出 Markdown；记录事件到界面的延迟（NFR-5）。V-9 也在这里核对：界面能否渲染、导出能否下载、全屏按钮能否用。
 

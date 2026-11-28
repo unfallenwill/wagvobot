@@ -93,6 +93,37 @@ describe("the token of a request", () => {
 });
 
 describe("the endpoint of the agents", () => {
+  it("carries the budget code in the structured content", async () => {
+    const endpoint = await startEndpoint();
+    const listed = endpoint.state.sessions.list()[0];
+    if (!listed) throw new Error("the endpoint created no session");
+    const session = endpoint.state.sessions.get(listed.id);
+    if (!session) throw new Error("the endpoint session is missing");
+    session.setState("paused");
+    const client = new Client({ name: "test", version: "1.0.0" });
+    try {
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(endpoint.url), {
+          requestInit: {
+            headers: { authorization: `Bearer ${endpoint.token}` },
+          },
+        }),
+      );
+      const answer = await client.callTool({
+        name: "send_message",
+        arguments: { target: "/root/child", message: "hello" },
+      });
+      expect(answer.isError).toBe(true);
+      expect(answer.structuredContent).toMatchObject({
+        code: "budget_exhausted",
+      });
+      expect(JSON.stringify(answer.content)).toContain("budget_exhausted");
+    } finally {
+      await client.close();
+      await endpoint.close();
+    }
+  });
+
   it("refuses a request with a wrong token", async () => {
     const endpoint = await startEndpoint();
     const client = new Client({ name: "test", version: "1.0.0" });

@@ -194,3 +194,48 @@ describe("the edges of the limits", () => {
     expect(tracker.activeTimeMs).toBe(2000);
   });
 });
+
+describe("the accounting a restart restores", () => {
+  it("restores the totals, the contexts and the last reports", () => {
+    const tracker = new LimitTracker({ ...DEFAULT_LIMITS, maxTokens: 50 });
+    tracker.restoreUsage({
+      tokens: 60,
+      cost: 0.5,
+      reported: true,
+      agents: [
+        {
+          path: "/root",
+          tokens: 40,
+          cost: 0.25,
+          reported: true,
+          context: { used: 40, size: 100 },
+        },
+        {
+          path: "/root/child",
+          tokens: 20,
+          cost: 0.25,
+          reported: true,
+        },
+      ],
+    });
+    tracker.restoreActiveTime(9_000);
+    expect(tracker.totals).toEqual({ tokens: 60, cost: 0.5, reported: true });
+    expect(tracker.usageOf("/root/child")).toEqual({
+      tokens: 20,
+      cost: 0.25,
+      reported: true,
+    });
+    expect(tracker.contextOf("/root")).toEqual({ used: 40, size: 100 });
+    expect(tracker.contextOf("/root/child")).toBeNull();
+    expect(tracker.activeTimeMs).toBe(9_000);
+    expect(tracker.exhaustedBy()).toBe("tokens");
+    tracker.recordUsage("/root", { used: 50, size: 100, cost: 0.3 });
+    expect(tracker.usageOf("/root").tokens).toBe(50);
+  });
+
+  it("never restores a negative active time", () => {
+    const tracker = new LimitTracker();
+    tracker.restoreActiveTime(-5);
+    expect(tracker.activeTimeMs).toBe(0);
+  });
+});

@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BudgetPanel, limitRows } from "./budget-panel.js";
+import { BudgetPanel, PausedSessionBanner, limitRows } from "./budget-panel.js";
 import { en } from "./i18n.js";
 import type {
   LimitsView,
@@ -173,7 +173,7 @@ describe("the budget tab", () => {
   it("offers exactly raise and end while paused, and raises the limit", async () => {
     const { actions, run } = budgetActions();
     render(
-      <BudgetPanel
+      <PausedSessionBanner
         snapshot={snapshot({
           session: { ...snapshot().session, state: "paused" },
           markers: {
@@ -207,7 +207,7 @@ describe("the budget tab", () => {
   it("raises active time and cost when those are exhausted", async () => {
     const { actions, run } = budgetActions();
     const { rerender } = render(
-      <BudgetPanel
+      <PausedSessionBanner
         snapshot={snapshot({
           markers: {
             unmanaged: false,
@@ -226,7 +226,7 @@ describe("the budget tab", () => {
     });
 
     rerender(
-      <BudgetPanel
+      <PausedSessionBanner
         snapshot={snapshot({
           markers: {
             unmanaged: false,
@@ -249,7 +249,7 @@ describe("the budget tab", () => {
     const { actions, run } = budgetActions();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     render(
-      <BudgetPanel
+      <PausedSessionBanner
         snapshot={snapshot({
           markers: {
             unmanaged: false,
@@ -278,7 +278,7 @@ describe("the budget tab", () => {
       run: vi.fn(async () => answer({ error: "refused" }, true)),
     };
     render(
-      <BudgetPanel
+      <PausedSessionBanner
         snapshot={snapshot({
           markers: {
             unmanaged: false,
@@ -304,7 +304,7 @@ describe("the budget tab", () => {
     };
     vi.spyOn(window, "confirm").mockReturnValue(true);
     render(
-      <BudgetPanel
+      <PausedSessionBanner
         snapshot={snapshot({
           markers: {
             unmanaged: false,
@@ -324,6 +324,24 @@ describe("the budget tab", () => {
     expect(overridden.refresh).not.toHaveBeenCalled();
   });
 
+  it("does not render the paused banner inside the budget tab", () => {
+    const { actions } = budgetActions();
+    render(
+      <BudgetPanel
+        snapshot={snapshot({
+          markers: {
+            unmanaged: false,
+            interrupted: false,
+            paused: { reason: "tokens", since: "t", summary: "tokens" },
+          },
+        })}
+        actions={actions}
+      />,
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Tokens: 10")).toBeTruthy();
+  });
+
   it("renders without actions", () => {
     render(<BudgetPanel snapshot={snapshot()} />);
     expect(screen.getByText("Tokens: 10")).toBeTruthy();
@@ -331,7 +349,7 @@ describe("the budget tab", () => {
 
   it("leaves the paused actions inert without actions", () => {
     render(
-      <BudgetPanel
+      <PausedSessionBanner
         snapshot={snapshot({
           markers: {
             unmanaged: false,
@@ -343,6 +361,6 @@ describe("the budget tab", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Raise limits" }));
     fireEvent.click(screen.getByRole("button", { name: "End session" }));
-    expect(screen.getByText("Tokens: 10")).toBeTruthy();
+    expect(screen.getByText("tokens")).toBeTruthy();
   });
 });

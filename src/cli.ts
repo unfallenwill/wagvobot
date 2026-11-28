@@ -361,7 +361,6 @@ export async function writeMatrix(
     report,
     runs: [...new Set(merged.findings.map((finding) => finding.run))],
     others: recordedAgents(registry),
-    evidenceDir: path.join(directories.evidence, "reports"),
     probeCommand: "npm run probe -- codex",
     ...(typeof flags.note === "string" ? { note: flags.note } : {}),
   });

@@ -1,9 +1,16 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runGit } from "./git-environment.js";
 import {
+  isValidSessionId,
   readWorkspaceGitState,
   SessionManager,
   type AgentHandle,
@@ -452,11 +459,47 @@ describe("the edges of the session manager", () => {
 
   it("deletes a session it does not know", async () => {
     const manager = new SessionManager({ configDir: scratch() });
-    expect(await manager.delete("nope")).toBe(false);
+    expect(await manager.delete("s-0-missing")).toBe(false);
   });
 
-  it("reads the snapshot of a session that is only on disk", () => {
+  it("reads the snapshot of a session that is only on disk", async () => {
+    const directory = scratch();
+    const first = new SessionManager({ configDir: directory });
+    const session = await first.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    const second = new SessionManager({ configDir: directory });
+    expect(second.snapshot(session.id)?.id).toBe(session.id);
+  });
+});
+
+describe("the ids of the sessions", () => {
+  it("accepts the ids it writes and reads back from disk", async () => {
     const manager = new SessionManager({ configDir: scratch() });
-    expect(manager.snapshot("nope")).toBeNull();
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(isValidSessionId(session.id)).toBe(true);
+    expect(
+      manager.listPersisted().every((entry) => isValidSessionId(entry.id)),
+    ).toBe(true);
+  });
+
+  it("refuses an id that could address another path and removes nothing", async () => {
+    const directory = scratch();
+    const manager = new SessionManager({ configDir: directory });
+    const victim = path.join(directory, "victim");
+    mkdirSync(victim, { recursive: true });
+    const keep = path.join(victim, "keep.txt");
+    writeFileSync(keep, "keep\n");
+    expect(isValidSessionId("../victim")).toBe(false);
+    expect(manager.snapshot("../victim")).toBeNull();
+    expect(manager.snapshot("")).toBeNull();
+    await expect(manager.delete("../victim", true)).rejects.toThrow(
+      /not valid/,
+    );
+    expect(existsSync(keep)).toBe(true);
   });
 });

@@ -74,6 +74,71 @@ describe("the board tools of the host", () => {
     expect(body).toBe("from the interface");
   });
 
+  it("notifies the agents a post names", async () => {
+    const directory = scratch();
+    const state = createRuntimeState({ configDir: directory });
+    const facade = new RuntimeFacade(state);
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: os.tmpdir(),
+    });
+    const child = session.tree.addChild("/root", "child", "codex");
+    const posted = await hostCall(
+      "board_post",
+      {
+        session_id: session.id,
+        text: "look at this",
+        channel: "general",
+        mentions: [child.path],
+      },
+      facade,
+    );
+    expect(posted.isError).toBeUndefined();
+    expect((posted.structured as { notified: string[] }).notified).toContain(
+      child.path,
+    );
+    expect(
+      session
+        .mailbox(child.path)
+        .peek()
+        .some((item) => item.kind === "board"),
+    ).toBe(true);
+
+    const malformed = await hostCall(
+      "board_post",
+      {
+        session_id: session.id,
+        text: "hello",
+        channel: "general",
+        mentions: "/root",
+      },
+      facade,
+    );
+    expect(malformed.isError).toBe(true);
+    const wrongType = await hostCall(
+      "board_post",
+      {
+        session_id: session.id,
+        text: "hello",
+        channel: "general",
+        mentions: [1],
+      },
+      facade,
+    );
+    expect(wrongType.isError).toBe(true);
+    const unknown = await hostCall(
+      "board_post",
+      {
+        session_id: session.id,
+        text: "hello",
+        channel: "general",
+        mentions: ["/root/nobody"],
+      },
+      facade,
+    );
+    expect(unknown.isError).toBe(true);
+  });
+
   it("lists the channels and the threads and searches", async () => {
     const directory = scratch();
     const state = createRuntimeState({ configDir: directory });

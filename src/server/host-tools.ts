@@ -12,7 +12,24 @@ import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { BoardError } from "../runtime/board.js";
 import { RuntimeFacade, type OperationResult } from "../runtime/runtime.js";
-import type { Session } from "../runtime/session.js";
+import {
+  SESSION_ID_PATTERN,
+  isValidSessionId,
+  type Session,
+} from "../runtime/session.js";
+
+/**
+ * The schema of the session id a host tool takes.
+ *
+ * The pattern is the same one the runtime uses before it builds a path, so the
+ * tool listing and the boundary check cannot drift apart.
+ */
+const sessionIdSchema = z
+  .string()
+  .regex(
+    SESSION_ID_PATTERN,
+    "A session id looks like s-<time>-<noise> and holds no path.",
+  );
 
 /**
  * One host-side tool.
@@ -49,15 +66,15 @@ const limitsShape = {
 };
 
 /**
- * The twenty host-side tools.
+ * The twenty host-side tools before their session id is guarded.
  */
-export const HOST_TOOLS: readonly HostToolDefinition[] = [
+const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
   {
     name: "wagvobot",
     description:
       "Opens the WagvoBot interface. With a session id it opens that session; without one it lists the sessions and their states. Returns the interface of the session.",
     inputSchema: z.object({
-      session_id: z.string().optional().describe("The session to open."),
+      session_id: sessionIdSchema.optional().describe("The session to open."),
     }),
     call: (args, facade) =>
       facade.wagvobot(
@@ -108,7 +125,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Returns the snapshot of one session: its state, its kind, its working directory and how many items wait for the user. Raises an error when the session does not exist.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to look at."),
+      session_id: sessionIdSchema.describe("The session to look at."),
     }),
     call: (args, facade) => facade.sessionGet(String(args.session_id)),
   },
@@ -117,7 +134,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Sends a message to an agent of a session; the default is the root. An idle agent starts a turn, a busy agent receives it at the next message boundary. Returns the path of the agent the message went to.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to write to."),
+      session_id: sessionIdSchema.describe("The session to write to."),
       target: z.string().optional().describe("The path of the agent."),
       text: z.string().describe("What to say."),
     }),
@@ -133,7 +150,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Continues a session that was paused or interrupted. A paused session goes back to idle when its limits allow it. An interrupted session gets its root back: the original ACP session when the kind can load one (mode load), otherwise a fresh root with a digest of the session (mode fresh). Returns the state of the session, whether it was resumed and the mode.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to continue."),
+      session_id: sessionIdSchema.describe("The session to continue."),
     }),
     call: (args, facade) => facade.sessionResume(String(args.session_id)),
   },
@@ -142,7 +159,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Ends a session: the turns are cancelled, the agents are closed and the worktrees are kept. Returns the id of the session that was ended.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to end."),
+      session_id: sessionIdSchema.describe("The session to end."),
     }),
     call: (args, facade) => facade.sessionStop(String(args.session_id)),
   },
@@ -151,7 +168,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Deletes the record of a session. Only an ended session may be deleted, and one whose worktrees still hold changes needs the force flag. Returns the id of the session.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to delete."),
+      session_id: sessionIdSchema.describe("The session to delete."),
       force: z
         .boolean()
         .optional()
@@ -165,7 +182,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Changes the limits of a session: the concurrency slots, the living agents, the depth, the turn timeout, the active time and the budget. Returns the limits that are in force.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to change."),
+      session_id: sessionIdSchema.describe("The session to change."),
       limits: z.object(limitsShape).describe("The limits to change."),
     }),
     call: (args, facade) =>
@@ -176,7 +193,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Exports a session as Markdown: its information, the conversation with the root, the direct conversations with the other agents, the agent tree with each state and usage, the worktrees and the unanswered pending items. Returns the Markdown.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to export."),
+      session_id: sessionIdSchema.describe("The session to export."),
     }),
     call: (args, facade) => facade.sessionExport(String(args.session_id)),
   },
@@ -185,7 +202,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Interrupts or closes an agent of a session. Returns the path of the agent and what was done to it.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session the agent belongs to."),
+      session_id: sessionIdSchema.describe("The session the agent belongs to."),
       path: z.string().describe("The canonical path of the agent."),
       action: z
         .enum(["interrupt", "close"])
@@ -252,7 +269,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Keeps or discards the worktree of an agent. A worktree with uncommitted changes is kept until it is discarded. Returns the path and what was done.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session the agent belongs to."),
+      session_id: sessionIdSchema.describe("The session the agent belongs to."),
       path: z.string().describe("The canonical path of the agent."),
       action: z.enum(["keep", "discard"]).describe("What to do."),
     }),
@@ -309,7 +326,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Waits for the events of a session after a cursor and returns them; long text is cut short and marked. At most 200 events per call. Returns the events.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to read."),
+      session_id: sessionIdSchema.describe("The session to read."),
       after: z.number().int().min(0).optional().describe("The cursor."),
       timeout_ms: z
         .number()
@@ -338,7 +355,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Returns one event of a session with its whole text. Raises an error when the event does not exist.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to read."),
+      session_id: sessionIdSchema.describe("The session to read."),
       seq: z.number().int().min(1).describe("The number of the event."),
     }),
     call: (args, facade) =>
@@ -349,7 +366,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Lists the items that wait for the user in a session: the permission requests and the questions. Returns the items.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to read."),
+      session_id: sessionIdSchema.describe("The session to read."),
     }),
     call: (args, facade) => {
       const session = facade.state.sessions.get(String(args.session_id));
@@ -375,7 +392,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Answers an item that waits for the user: the option to choose for a permission request, or the fields of a question. Returns the item that was answered.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session the item belongs to."),
+      session_id: sessionIdSchema.describe("The session the item belongs to."),
       request_id: z.number().int().min(1).describe("The number of the item."),
       option: z.string().optional().describe("The option to choose."),
       answer: z
@@ -419,7 +436,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
     description:
       "Reads the message board of a session: the channels, the threads of a channel, one thread, one post with its whole body, or the posts that match a search. A list is paginated by a cursor, 20 items by default, and carries previews only. Raises an error when the session, the channel, the thread or the post does not exist.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to read."),
+      session_id: sessionIdSchema.describe("The session to read."),
       channel: z.string().optional().describe("The channel to list."),
       thread_id: z
         .number()
@@ -452,9 +469,9 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
   {
     name: "board_post",
     description:
-      "Posts to the message board of a session as the user: a new thread in a channel, or a reply in a thread. Returns the number of the post, its channel and its thread. Raises an error when neither or both of channel and thread_id are given, when the body is empty, or when the target does not exist.",
+      "Posts to the message board of a session as the user: a new thread in a channel, or a reply in a thread. The agents named in mentions are notified once. Returns the number of the post, its channel and its thread. Raises an error when neither or both of channel and thread_id are given, when the body is empty, when a mentioned agent is not in the tree, or when the target does not exist.",
     inputSchema: z.object({
-      session_id: z.string().describe("The session to post in."),
+      session_id: sessionIdSchema.describe("The session to post in."),
       text: z.string().describe("What to post."),
       channel: z.string().optional().describe("The channel to post in."),
       thread_id: z
@@ -463,6 +480,10 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
         .positive()
         .optional()
         .describe("The thread to reply in."),
+      mentions: z
+        .array(z.string())
+        .optional()
+        .describe("The agents to notify once."),
     }),
     call: (args, facade) => {
       const session = facade.state.sessions.get(String(args.session_id));
@@ -489,6 +510,66 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
       ),
   },
 ];
+
+/**
+ * The answer of a tool whose session id cannot be used.
+ *
+ * @param value - What the caller handed in, or undefined when it was absent.
+ * @returns The answer of the tool.
+ */
+function invalidSessionAnswer(value: unknown): OperationResult {
+  const shown = value === undefined ? "nothing" : JSON.stringify(value);
+  return {
+    text: `The session id ${shown} is not valid: a session id looks like s-<time>-<noise> and holds no path.`,
+    structured: { error: "invalid session id" },
+    isError: true,
+  };
+}
+
+/**
+ * Checks the session id a host tool was called with.
+ *
+ * @param args - The arguments of the call.
+ * @param optional - Whether the tool may be called without an id.
+ * @returns The answer to give instead, or null when the id may be used.
+ */
+function sessionIdProblem(
+  args: Record<string, unknown>,
+  optional: boolean,
+): OperationResult | null {
+  const value = args.session_id;
+  if (value === undefined) return optional ? null : invalidSessionAnswer(value);
+  if (typeof value !== "string" || !isValidSessionId(value)) {
+    return invalidSessionAnswer(value);
+  }
+  return null;
+}
+
+/**
+ * Guards the session id of a tool before the tool can act on it.
+ *
+ * @param tool - The tool to guard.
+ * @returns The tool, with its session id checked at the boundary.
+ */
+function guardSessionId(tool: HostToolDefinition): HostToolDefinition {
+  const field = tool.inputSchema.shape.session_id;
+  if (field === undefined) return tool;
+  const optional = field instanceof z.ZodOptional;
+  return {
+    ...tool,
+    call: (args, facade) => {
+      const problem = sessionIdProblem(args, optional);
+      if (problem) return problem;
+      return tool.call(args, facade);
+    },
+  };
+}
+
+/**
+ * The twenty host-side tools of the host, with their session id guarded.
+ */
+export const HOST_TOOLS: readonly HostToolDefinition[] =
+  HOST_TOOL_DEFINITIONS.map(guardSessionId);
 
 /**
  * The answer of a host tool whose session is not there.
@@ -750,6 +831,19 @@ function hostPostTarget(args: Record<string, unknown>): HostPostTarget {
 }
 
 /**
+ * Reads the agents a host board post names (FR-B-4).
+ *
+ * @param value - What the caller handed in.
+ * @returns The agent paths, or null when the value is not a list of strings.
+ */
+function hostMentions(value: unknown): readonly string[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return null;
+  if (!value.every((entry) => typeof entry === "string")) return null;
+  return value as string[];
+}
+
+/**
  * Writes one post as the user.
  *
  * @param args - The arguments of the call.
@@ -768,9 +862,18 @@ function writeBoard(
       isError: true,
     };
   }
+  const named = hostMentions(args.mentions);
+  if (named === null) {
+    return {
+      text: "The mentions have to be a list of agent paths.",
+      structured: { error: "invalid mentions" },
+      isError: true,
+    };
+  }
   const outcome = session.postToBoard({
     author: "user",
     body: String(args.text ?? ""),
+    mentions: named,
     ...(target.channel === undefined ? {} : { channel: target.channel }),
     ...(target.thread === undefined ? {} : { thread: target.thread }),
   });

@@ -412,7 +412,6 @@ describe("the capability matrix", () => {
           recordedVersion: RECORDED_VERSIONS.pi,
         },
       ],
-      evidenceDir: "/tmp/wagvobot-v1-20261128/probe/reports",
       probeCommand: "npm run probe -- codex",
     });
     expect(markdown).toContain("支持");
@@ -427,7 +426,6 @@ describe("the capability matrix", () => {
     const markdown = await renderCapabilityMatrix({
       report: null,
       others: [],
-      evidenceDir: "/tmp/reports",
       probeCommand: "npm run probe -- codex",
     });
     expect(markdown).toContain("未探测，待授权");
@@ -635,7 +633,6 @@ describe("the formatting of the matrix", () => {
           recordedVersion: "1.1.99",
         },
       ],
-      evidenceDir: "/tmp/reports",
       probeCommand: "npm run probe -- codex",
     });
     const config = (await prettier.resolveConfig("docs/matrix.md")) ?? {};
@@ -668,11 +665,68 @@ describe("the matrix without notes", () => {
         notes: [],
       },
       others: [],
-      evidenceDir: "/tmp/reports",
       probeCommand: "npm run probe -- codex",
     });
     expect(markdown).toContain("未探测");
     expect(markdown).not.toContain("### 备注");
+  });
+});
+
+describe("the matrix of the recorded runs", () => {
+  it("reproduces the committed document from the recorded inputs", async () => {
+    const file = path.join(
+      projectRoot(),
+      "src",
+      "runtime",
+      "probe",
+      "fixtures",
+      "recorded-report.json",
+    );
+    const fixture = JSON.parse(readFileSync(file, "utf-8")) as {
+      report: ProbeReport;
+      runs: string[];
+    };
+    const markdown = await renderCapabilityMatrix({
+      report: fixture.report,
+      runs: fixture.runs,
+      others: [
+        {
+          kind: "codebuddy",
+          title: "CodeBuddy",
+          command: "codebuddy --acp",
+          launcherPresent: true,
+          recordedVersion: RECORDED_VERSIONS.codebuddy,
+        },
+        {
+          kind: "mcode",
+          title: "MiniMax Code",
+          command: "mcode acp",
+          launcherPresent: true,
+          recordedVersion: RECORDED_VERSIONS.mcode,
+        },
+        {
+          kind: "pi",
+          title: "pi",
+          command: "npx -y pi-acp",
+          launcherPresent: true,
+          recordedVersion: RECORDED_VERSIONS.pi,
+        },
+        {
+          kind: "qoder",
+          title: "Qoder",
+          command: "qoder --acp",
+          launcherPresent: true,
+          recordedVersion: RECORDED_VERSIONS.qoder,
+        },
+      ],
+      probeCommand: "npm run probe -- codex",
+    });
+    const committed = readFileSync(
+      path.join(projectRoot(), "docs", "capability-matrix.md"),
+      "utf-8",
+    );
+    expect(markdown).toBe(committed);
+    expect(markdown).not.toContain("/var/tmp/");
   });
 });
 

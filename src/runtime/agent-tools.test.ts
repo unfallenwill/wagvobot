@@ -115,6 +115,24 @@ describe("the tools in a session", () => {
     expect(session.mailbox("/root/worker").unreadCount).toBe(1);
   });
 
+  it("gives the budget refusal a structured code on every tool", async () => {
+    const { session, context, child } = await sessionWithChild();
+    session.setState("paused");
+    const calls = [
+      { name: "spawn_agent", args: { task_name: "worker", message: "do it" } },
+      { name: "send_message", args: { target: child, message: "hello" } },
+      { name: "followup_task", args: { target: child, message: "more" } },
+    ];
+    for (const call of calls) {
+      const answer = await findAgentTool(call.name)?.call(call.args, context);
+      expect(answer?.isError, call.name).toBe(true);
+      expect(answer?.text, call.name).toContain("budget_exhausted");
+      expect(answer?.structured, call.name).toEqual({
+        code: "budget_exhausted",
+      });
+    }
+  });
+
   it("refuses to spawn at the depth limit", async () => {
     const { session, context, child } = await sessionWithChild();
     const answer = await findAgentTool("spawn_agent")?.call(
