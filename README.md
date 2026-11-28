@@ -269,7 +269,7 @@ rejected. See [docs/quality-gates.md](docs/quality-gates.md).
 
 - [First-version specification](docs/spec.md) (Chinese, with an English
   summary): scope, concepts, requirements, acceptance criteria and decisions.
-- [Scaffold guide](docs/scaffold.md) (Chinese): the architecture, commands,
+- [Implementation guide](docs/guide.md) (Chinese): the architecture, commands,
   configuration directory, permissions, limits, worktrees, board, UI,
   probe and quality gates as implemented.
 - [Capability matrix](docs/capability-matrix.md) (Chinese): the probe evidence
