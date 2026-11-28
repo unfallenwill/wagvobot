@@ -36,6 +36,13 @@ import {
 export interface ScriptedDriverOptions {
   /** The behaviour of every scripted agent, as in {@link FakeAgent}. */
   readonly mode?: string;
+  /**
+   * The behaviour of each agent in turn, as in {@link FakeAgent}.
+   *
+   * The entry at the position of an agent overrides {@link mode} for that
+   * agent, so that a scenario can make the root succeed and a child fail.
+   */
+  readonly modes?: readonly string[];
   /** Called for every message an agent receives, as in {@link FakeAgent}. */
   readonly onTrace?: (entry: FakeAgentTraceEntry) => void;
 }
@@ -187,12 +194,14 @@ class ScriptedAgentProcess implements AgentProcess {
 /**
  * Builds the scripted agent and the connection to it.
  *
- * @param options - How the scripted driver behaves.
+ * @param mode - The behaviour of this agent, when one is named.
+ * @param onTrace - Called for every message this agent receives.
  * @param connectionOptions - What the runtime tells the connection.
  * @returns The agent and the streams behind its connection.
  */
 function startScriptedAgent(
-  options: ScriptedDriverOptions,
+  mode: string | undefined,
+  onTrace: ((entry: FakeAgentTraceEntry) => void) | undefined,
   connectionOptions: AcpConnectionOptions,
 ): ScriptedAgent {
   const toAgent = new PassThrough();
@@ -200,10 +209,10 @@ function startScriptedAgent(
   const agentProcess = new ScriptedAgentProcess(toAgent);
   const trace: FakeAgentTraceEntry[] = [];
   const fakeOptions: FakeAgentOptions = {
-    ...(options.mode === undefined ? {} : { mode: options.mode }),
+    ...(mode === undefined ? {} : { mode }),
     onTrace: (entry) => {
       trace.push(entry);
-      options.onTrace?.(entry);
+      onTrace?.(entry);
     },
     // A crash marks the seam as gone and fails the turn, so that the runtime
     // reads the same state a real process crash produces.
@@ -256,7 +265,8 @@ export function createScriptedDriver(
 ): ScriptedDriver {
   const started: ScriptedAgent[] = [];
   const factory: AgentConnectionFactory = async (connectionOptions) => {
-    const agent = startScriptedAgent(options, connectionOptions);
+    const mode = options.modes?.[started.length] ?? options.mode;
+    const agent = startScriptedAgent(mode, options.onTrace, connectionOptions);
     started.push(agent);
     return agent.connection;
   };
