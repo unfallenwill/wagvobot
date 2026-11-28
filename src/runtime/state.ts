@@ -1,0 +1,197 @@
+/**
+ * The resident state of the runtime (FR-L-1).
+ *
+ * Every MCP server instance the daemon serves reads and writes the SAME
+ * state object: the sessions, their trees, their mailboxes and their limits
+ * live here, not in the server tier.
+ *
+ * @file The resident state of the wagvobot runtime.
+ */
+import os from "node:os";
+import path from "node:path";
+import { createRegistry, type AgentRegistry } from "./acp/registry.js";
+import {
+  createProbeCache,
+  readProbeCache,
+  type ProbeCache,
+} from "./probe/cache.js";
+import {
+  globalProcessLimit,
+  readUserConfig,
+  type UserConfig,
+} from "./config-file.js";
+import { AgentRuntime } from "./agents.js";
+import { SessionManager, type AgentStarter } from "./session.js";
+import { TokenStore } from "./tokens.js";
+import { WorktreeManager } from "./worktree.js";
+
+/**
+ * The environment variable that points at the state directory.
+ */
+export const STATE_DIR_VARIABLE = "WAGVOBOT_STATE_DIR";
+
+/**
+ * The state directory of the runtime, when it is not named (A-7).
+ *
+ * @returns The path of the default state directory.
+ */
+export function defaultStateDir(): string {
+  return path.join(os.homedir(), ".local", "state", "wagvobot");
+}
+
+/**
+ * The state directory the runtime works in.
+ *
+ * @param env - The environment of the process.
+ * @returns The path of the state directory.
+ */
+export function resolveStateDir(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env[STATE_DIR_VARIABLE];
+  return override && override.trim().length > 0
+    ? path.resolve(override.trim())
+    : defaultStateDir();
+}
+
+/**
+ * How the resident state is set up.
+ */
+export interface RuntimeStateOptions {
+  /** The state directory the runtime works in. */
+  readonly stateDir?: string;
+  /** The environment the runtime reads its settings from. */
+  readonly env?: NodeJS.ProcessEnv;
+  /** The layer that starts the agents, when there is one. */
+  readonly starter?: AgentStarter;
+  /**
+   * The URL of the `/agent` endpoint the agents reach (FR-G-1).
+   *
+   * The daemon derives it from its host and port. It is optional: building a
+   * state without it starts no endpoint, and an agent then gets no
+   * collaboration server.
+   */
+  readonly agentEndpoint?: string;
+  /**
+   * Whether the runtime starts the agents of a session.
+   *
+   * The daemon sets it. Building the resident state must not spawn an agent
+   * process on its own, so the tests leave it off.
+   */
+  readonly withAgents?: boolean;
+  /** The clock, so that the tests can decide what time it is. */
+  readonly now?: () => number;
+}
+
+/**
+ * The resident state of the runtime.
+ */
+export interface RuntimeState {
+  /** The directory the runtime keeps its state in. */
+  readonly stateDir: string;
+  /** The configuration of the user. */
+  readonly config: UserConfig;
+  /** The sessions of the runtime. */
+  readonly sessions: SessionManager;
+  /** The registry of the agent kinds. */
+  readonly registry: AgentRegistry;
+  /** The cache of the capability probes. */
+  readonly probeCache: ProbeCache;
+  /** The tokens of the agents that are running. */
+  readonly tokens: TokenStore;
+  /**
+   * The URL of the `/agent` endpoint, when the daemon serves one.
+   *
+   * It is handed to every agent that advertises the HTTP MCP transport, and
+   * to the stdio bridge of every agent that does not (FR-G-1).
+   */
+  readonly agentEndpoint?: string;
+  /** The manager of the worktrees of the sessions (FR-W-2, FR-W-5). */
+  readonly worktrees: WorktreeManager;
+  /** How many agent processes the whole daemon may run (A-1). */
+  readonly globalProcessLimit: number;
+}
+
+/**
+ * Registers the custom agents the user configured (FR-S-8).
+ *
+ * A command that is not a non-empty list is skipped: it cannot start an
+ * agent, and the user-level file is the only place a custom agent comes from.
+ *
+ * @param registry - The registry the agents are added to.
+ * @param config - The configuration of the user.
+ */
+function addCustomAgents(registry: AgentRegistry, config: UserConfig): void {
+  for (const [name, command] of Object.entries(config.agents)) {
+    if (!Array.isArray(command) || command.length === 0) continue;
+    registry.addCustom(name, {
+      kind: "custom",
+      title: name,
+      launch: { argv: command },
+      askFirst: {
+        source: "none",
+        reason: "A custom agent declares no ask-before-executing setting.",
+      },
+      mapPermission: () => "unrecognised",
+      shutdown: {
+        eofGraceMs: 2000,
+        termGraceMs: 10000,
+        killGraceMs: 5000,
+      },
+      isInstalled: () => false,
+    });
+  }
+}
+
+/**
+ * Builds the resident state of the runtime.
+ *
+ * @param options - How the state is set up.
+ * @returns The state the server tier reads and writes.
+ */
+export function createRuntimeState(
+  options: RuntimeStateOptions = {},
+): RuntimeState {
+  const env = options.env ?? process.env;
+  const stateDir = options.stateDir ?? resolveStateDir(env);
+  const config = readUserConfig(env);
+  const registry = createRegistry();
+  addCustomAgents(registry, config);
+  const probeCache = createProbeCache(stateDir);
+  const worktrees = new WorktreeManager(stateDir);
+  const supportsResume = (kind: string): boolean => {
+    const report = readProbeCache(probeCache, kind);
+    return (
+      report?.findings.some(
+        (finding) =>
+          finding.capability === "V-5" && finding.verdict === "supported",
+      ) ?? false
+    );
+  };
+  const sessions = new SessionManager({
+    stateDir,
+    ...(options.starter ? { starter: options.starter } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    resolveKind: (kind) => registry.get(kind),
+    globalProcessLimit: globalProcessLimit(config),
+    supportsResume,
+    worktrees,
+  });
+  const state: RuntimeState = {
+    stateDir,
+    config,
+    registry,
+    probeCache,
+    tokens: new TokenStore(),
+    sessions,
+    worktrees,
+    globalProcessLimit: globalProcessLimit(config),
+    ...(options.agentEndpoint ? { agentEndpoint: options.agentEndpoint } : {}),
+  };
+  // The layer that starts the agents needs the state, and the state holds the
+  // manager, so the starter is given after both are built. Building the state
+  // never starts an agent by itself: only the daemon asks for the wiring.
+  if (options.withAgents) {
+    const runtime = new AgentRuntime({ state, worktrees });
+    sessions.setStarter(runtime.starter());
+  }
+  return state;
+}

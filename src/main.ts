@@ -18,8 +18,47 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import type { McpServer } from "@modelcontextprotocol/server";
 import cors from "cors";
 import type { Request, Response } from "express";
-import { createServer } from "./server.js";
-import { isEntryModule, resolveConfig, type WagvobotConfig } from "./config.js";
+import { AGENT_PATH, agentEndpointHandler } from "./server/agent-server.js";
+import { createHostServer } from "./server/host-server.js";
+import {
+  endpointUrl,
+  isEntryModule,
+  resolveConfig,
+  type WagvobotConfig,
+} from "./config.js";
+import { recoverState } from "./runtime/recovery.js";
+import { createRuntimeState, type RuntimeState } from "./runtime/state.js";
+
+/**
+ * The resident state of the runtime.
+ *
+ * It is created ONCE per process, and every MCP server instance that is
+ * created for an HTTP request reads and writes this same object (FR-L-1).
+ */
+let residentState: RuntimeState | undefined;
+
+/**
+ * The resident state of the runtime.
+ *
+ * @param config - The configuration the daemon works with.
+ * @returns The state, created the first time it is asked for.
+ */
+function stateOf(config: WagvobotConfig): RuntimeState {
+  if (!residentState) {
+    residentState = createRuntimeState({
+      stateDir: config.stateDir,
+      withAgents: true,
+      // The agents reach the same loopback endpoint the daemon serves the
+      // host on, one path over (FR-G-1, NFR-2).
+      agentEndpoint: endpointUrl(config.host, config.port, AGENT_PATH),
+    });
+    // The daemon that starts reads the sessions of the last run, marks them
+    // interrupted and cleans the processes a crash left behind (FR-L-8,
+    // FR-L-9). It never starts an agent.
+    recoverState(residentState);
+  }
+  return residentState;
+}
 
 /**
  * Starts the MCP server with the Streamable HTTP transport, in stateless mode.
@@ -36,9 +75,12 @@ export async function startHttpServer(config: WagvobotConfig): Promise<Server> {
   const app = createMcpExpressApp({ host: config.host });
   app.use(cors());
 
+  const state = stateOf(config);
+
   app.all(config.path, async (req: Request, res: Response) => {
-    // One MCP server instance per request (stateless mode).
-    const server: McpServer = createServer();
+    // One MCP server instance per request (stateless mode); every instance
+    // reads and writes the same resident state.
+    const server: McpServer = createHostServer(state);
     const transport = new NodeStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });
@@ -63,6 +105,10 @@ export async function startHttpServer(config: WagvobotConfig): Promise<Server> {
     }
   });
 
+  // The endpoint the agents reach, next to the one of the host and on the
+  // loopback address only (FR-G-1, NFR-2).
+  app.all(AGENT_PATH, agentEndpointHandler({ state, tokens: state.tokens }));
+
   const httpServer = app.listen(config.port, config.host, () => {
     console.log(`[wagvobot] MCP server listening on ${config.url}`);
   });
@@ -72,11 +118,24 @@ export async function startHttpServer(config: WagvobotConfig): Promise<Server> {
     process.exit(1);
   });
 
+  let stopping = false;
   const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
     console.log("[wagvobot] shutting down…");
-    httpServer.close(() => process.exit(0));
-    // Force the exit if a connection refuses to drain.
-    setTimeout(() => process.exit(0), 3000).unref();
+    // The agents are asked to leave first, within one bounded window
+    // (FR-L-7); only then is the endpoint closed and the process allowed to
+    // exit.
+    void state.sessions
+      .shutdownAll({ timeoutMs: 8000, reason: "daemon_stop" })
+      .catch((error: unknown) => {
+        console.error("[wagvobot] the agents did not stop cleanly:", error);
+      })
+      .finally(() => {
+        httpServer.close(() => process.exit(0));
+        // Force the exit if a connection refuses to drain.
+        setTimeout(() => process.exit(0), 3000).unref();
+      });
   };
 
   process.on("SIGINT", shutdown);
@@ -91,7 +150,8 @@ export async function startHttpServer(config: WagvobotConfig): Promise<Server> {
  * @returns Nothing; the server runs until the transport closes.
  */
 export async function startStdioServer(): Promise<void> {
-  await createServer().connect(new StdioServerTransport());
+  const config = resolveConfig();
+  await createHostServer(stateOf(config)).connect(new StdioServerTransport());
 }
 
 /**

@@ -16,9 +16,7 @@ coverage/
 .env.*
 .DS_Store
 
-# local tool settings (per-user, not shared)
-.claude/settings.local.json
-.qoder/settings.local.json
-
-# permission rules written by `/permissions`; not shared
-.claude/settings.json
+# local tool settings of the editors and agents in use, including the
+# permission rules written by `/permissions` (per-user, not shared)
+.claude/
+.qoder/

@@ -1,48 +1,188 @@
 # WagvobBot
 
-WagvobBot is an early-stage project that explores an **Agent Team with no Main Agent and no fixed roles**: you talk to the team as a whole, not to any single agent.
+WagvobBot is a local **agent-team runtime plus an MCP App UI**. One root agent
+coordinates a tree of coding agents in the same working directory, or in git
+worktrees. A rule-based permission engine, resource limits, a mailbox, a message
+board and an event log live in the runtime, not in any agent.
 
-> **Current status: the direction is set, the implementation is not.**
-> The repository holds only a working scaffold (an MCP server plus a demo MCP App)
-> and nothing of the agent team itself.
+> **Status: the first version is implemented.** The daemon, the runtime, the
+> agent adapters and the MCP App are in this repository. A real Codex session
+> has been run end to end through the runtime (AC-3), and its evidence is
+> recorded under `/var/tmp/wagvobot-v1-20261128/evidence/`. Codex is the only
+> agent that has been probed; the other four kinds have not been started.
+
+This is a staged step towards the project's direction: an agent team with no
+Main Agent and no fixed roles. The first version still keeps a root agent and
+moves the team mechanisms into the Harness. Dropping the root is the next
+question, not this version's change.
 
 ## The idea
 
-In a centralized agent team, a Main Agent decomposes the goal, assigns tasks, aggregates results and makes the final decisions. That is controllable and keeps responsibility easy to trace, but that agent's context capacity, reasoning ability and decision quality become the bottleneck of the whole team.
+In a centralized agent team, a Main Agent decomposes the goal, assigns tasks,
+aggregates results and makes the final decisions. That is controllable and keeps
+responsibility easy to trace, but that agent's context capacity, reasoning
+ability and decision quality become the bottleneck of the whole team.
 
-WagvobBot explores a different route: moving coordination out of any single agent and into the Harness (the runtime environment and rules around the agents) and the collaboration protocol. Only when the goal is clear enough, the environment gives reliable feedback and the protocol is mature enough can the Main Agent be dropped. Whether that route works is what this project sets out to find out.
+WagvobBot moves coordination out of any single agent and into the Harness — the
+runtime environment and rules around the agents — and the collaboration
+protocol. Only when the goal is clear enough, the environment gives reliable
+feedback and the protocol is mature enough can the Main Agent be dropped.
+Whether that route works is what this project sets out to find out.
 
-## Key points of the direction
+## Architecture
 
-These are current leanings, not decisions.
+```
+MCP host (Claude Code) ── Streamable HTTP ──► /mcp   host tools + MCP App UI
+                                                │
+                                        runtime daemon (loopback only)
+                                                │
+                          ┌─────────────────────┼─────────────────────┐
+                          │                     │                     │
+                     agent tree            event log             message board
+                          │
+                ACP over stdio (one process per agent)
+                          │
+        ┌─────────────────┴──────────────────┐
+        │                                    │
+   root agent (Codex)                 child agents (Codex)
+        │                                    │
+        └──── collaboration MCP tools ───────┘
+              (stdio bridge → /agent, bearer token)
+```
 
-- **No fixed roles.** Every agent runs on the same base instructions and collaboration protocol, and every one of them can write code, test, review, analyze requirements and find problems.
-- **Work around a shared task environment.** Task state, code, CI, test results, evidence and constraints live in one environment. Agents find what they can do, claim tasks, do the work, then write results and evidence back.
-- **Order comes from mechanisms.** Task claiming, concurrency control, verification gates, conflict resolution, resource budgets and termination conditions, rather than one agent watching the others.
-- **The user faces the team.** The user does not need to pick which agent to talk to.
+- **Daemon**: one process on `127.0.0.1:3001` by default. It serves the host
+  endpoint `/mcp` and the agent endpoint `/agent`.
+- **Runtime**: owns the sessions, the agent tree, the mailboxes, the message
+  board, the limits, the permission engine, the prompt queue, worktrees and the
+  append-only event log. The runtime is resident and keeps running when the UI
+  is closed.
+- **Agents**: started through the Agent Client Protocol. Each kind has an
+  adapter (launch command, ask-first mode, permission option mapping, shutdown
+  plan). Root and children run the same kind; the default is Codex.
+- **Collaboration tools**: injected at `session/new` (and on resume) as an MCP
+  server named `wagvobot`. The runtime hands every agent a stdio bridge (token
+  in its environment, never on the command line); the bridge forwards calls to
+  `/agent`, where the token binds the caller's identity. An agent cannot change
+  its identity or path through tool arguments.
+- **UI**: an MCP App bundled into one self-contained HTML file. It talks to the
+  runtime only through the standard MCP Apps host bridge.
 
-## What is in the repository
+## What is implemented
 
-Only a scaffold, built to confirm two things: the service can run as a background process, and other MCP hosts can reach it over HTTP.
+- **Sessions**: create, list, get, send, resume, stop, delete, set limits,
+  export. A session records its working directory, git state and metadata; the
+  event log is the durable record. Two sessions run independently.
+- **Agent tree**: canonical paths (`/root`, `/root/<task>`), spawn, message,
+  follow-up, wait, list, close and interrupt. Children inherit the root's kind.
+  A turn end notifies the parent; a worktree turn ends with a handoff.
+- **Mailbox and message board**: per-agent mailboxes with task/message/direct
+  copy/turn-ended/board kinds; board channels, threads, posts, search and
+  subscriptions, with a `runtime` channel for runtime summaries.
+- **Limits**: concurrency 4, living agents 6, tree depth 1 (only the root
+  spawns), turn timeout 30 minutes, active time 180 minutes, `wait_agent`
+  10 s–1 h (default 30 s), global process limit 16. Limits are checked when an
+  agent is admitted, not queued. A spent budget pauses the session; raising a
+  limit resumes it.
+- **Permissions**: fixed rules approve work inside the working directory
+  (writes, build, test, local git) and take everything else to the user:
+  deletions, installs, network, hard guards, writes outside the scope. A
+  request offers only "allow once" and "reject" (or the agent's own options
+  when they cannot be recognised). The runtime's own collaboration tools are
+  approved automatically: they are the control plane, bound to the token. Every
+  decision is written to the event log with the rule that produced it.
+- **Worktrees**: a spawn may ask for a worktree. The branch is
+  `wagvobot/<session>/<task>` and the directory is under the state directory.
+  The runtime never merges; the root reviews the handoff and merges with its
+  own git tools. A worktree can be kept or discarded; ending a session does not
+  delete it.
+- **Persistence and recovery**: append-only events with a cursor, snapshots on
+  disk, unread mail kept across a restart. On startup the daemon marks the
+  previous run's sessions interrupted and cleans the agent processes it
+  recorded. `session_resume` loads the original ACP session when the agent
+  accepts `session/load`, otherwise starts a fresh root with a digest.
+- **UI**: session list and creation, conversation, agent tree, activity stream,
+  command bar, pending items, board, budget/usage, settings, Markdown export,
+  unmanaged/interrupted banners, a text fallback, and English/Chinese messages.
+  The host's locale wins; the configured `ui.locale` is the fallback.
+- **Host tools**: 20 tools (`wagvobot`, `host_status`, `session_*`,
+  `agent_action`, `agent_worktree`, `events_wait`, `event_get`, `decision_*`,
+  `board_*`, `agents_list`). Every one validates its input, returns structured
+  content and carries a text fallback.
+- **Probe and capability matrix**: `npm run probe -- codex` starts one agent
+  and records observed capabilities; `npm run matrix` regenerates
+  [docs/capability-matrix.md](docs/capability-matrix.md) from the JSON reports.
 
-- **An MCP server** that runs as a background daemon and serves one demo tool, `wagvobot-demo`, and its UI resource over Streamable HTTP.
-- **A demo MCP App**: a page written with React + Tailwind CSS v4 + shadcn/ui, bundled into a single HTML file.
+## Agent kinds and adapters
 
-Not here yet: business features, and any agent-team code.
+| Kind        | Launch command                          | Probed              | Notes                                                                          |
+| ----------- | --------------------------------------- | ------------------- | ------------------------------------------------------------------------------ |
+| `codex`     | `npx -y @agentclientprotocol/codex-acp` | yes                 | Ask-first via `INITIAL_AGENT_MODE=workspace-write`; stdio collaboration bridge |
+| `codebuddy` | `codebuddy --acp`                       | no (not authorised) | Adapter only                                                                   |
+| `mcode`     | `mcode acp`                             | no (not authorised) | Adapter only                                                                   |
+| `pi`        | `npx -y pi-acp`                         | no (not authorised) | Adapter only                                                                   |
+| `qoder`     | `qoder --acp`                           | no (not authorised) | Adapter only                                                                   |
 
-## Running the scaffold
+Custom agents can be added in the user-level configuration file; their launch
+command is read from there only, never from a file inside a repository.
 
-Requires Node.js 20 or later.
+## Commands
 
 ```bash
 npm install
-npm run build      # typecheck + compile the server + bundle the UI
-npm run daemon     # start in the background at http://127.0.0.1:3001/mcp
-npm run verify     # run initialize → tools/list → tools/call → resources/read with a standalone client
-npm run stop       # stop the background service
+npm run build        # typecheck + compile the server + bundle the UI
+npm run daemon       # start the background daemon (loopback)
+npm run status       # PID, endpoint, reachability, pid/log paths
+npm run stop         # stop the daemon and release the port
+npm run serve        # run in the foreground (add -- --stdio for stdio)
+npm run verify       # standalone MCP client: initialize → tools/list → call → resource
+npm run agents       # list the agent kinds and whether their launcher is on PATH
+npm run sessions     # list persisted sessions and their states
+npm run probe -- codex
+npm run matrix       # regenerate docs/capability-matrix.md
+npm run gate         # every quality gate (format, lint, docs, complexity, deps, types, tests, build)
 ```
 
-The server listens on the loopback address only by default. To connect an MCP host, add this to its configuration:
+`npm run daemon` starts the TypeScript server with `tsx`; the compiled
+`node dist/cli.js daemon` is equivalent after a build. The daemon is detached
+in its own process group, so it survives the shell that started it.
+
+## Configuration
+
+Precedence is **CLI flag > environment variable > default**.
+
+| Setting          | Flag          | Environment                   | Default                          |
+| ---------------- | ------------- | ----------------------------- | -------------------------------- |
+| Bind address     | `--host`      | `WAGVOBOT_HOST`               | `127.0.0.1`                      |
+| Port             | `--port`      | `WAGVOBOT_PORT`               | `3001`                           |
+| MCP path         | `--path`      | `WAGVOBOT_PATH`               | `/mcp`                           |
+| State directory  | `--state-dir` | `WAGVOBOT_STATE_DIR`          | `<project>/.wagvobot`            |
+| User config file | —             | `WAGVOBOT_CONFIG`             | `~/.config/wagvobot/config.json` |
+| Probe evidence   | —             | `WAGVOBOT_PROBE_EVIDENCE_DIR` | `<tmp>/wagvobot-probe`           |
+| Probe scratch    | —             | `WAGVOBOT_PROBE_SCRATCH_DIR`  | `<tmp>`                          |
+
+The user-level configuration file is optional:
+
+```json
+{
+  "defaults": {
+    "agentKind": "codex",
+    "limits": { "concurrency": 4, "livingAgents": 6, "depth": 1 }
+  },
+  "limits": { "globalProcessLimit": 16 },
+  "agents": { "my-agent": ["my-agent", "--acp"] },
+  "permissions": { "allow": [], "ask": [], "deny": [] },
+  "team": {
+    "instructions": "Optional paragraph appended to the root's opening."
+  },
+  "ui": { "locale": "zh-CN" }
+}
+```
+
+The state directory holds the pid/log files, `probes/<kind>.json`, and one
+directory per session with `events.jsonl`, snapshots and agent records.
+Worktrees live under `<state>/worktrees/<session>/<task>/`.
+
+## Connecting an MCP host
 
 ```json
 {
@@ -52,34 +192,79 @@ The server listens on the loopback address only by default. To connect an MCP ho
 }
 ```
 
-## Open questions
+In Claude Code: `claude mcp add --transport http wagvobot http://127.0.0.1:3001/mcp`.
+The endpoint is loopback-only; exposing it is not authorised.
 
-How to build it has not been decided. Questions on the table include:
+## Probing and the capability matrix
 
-- How the team is organized: decentralized negotiation, blackboard, swarm, or a mix.
-- What runs the agents, and what the shared task environment actually is.
-- How the collaboration protocol is designed, especially task claiming, concurrency control, resource budgets, conflicts and termination.
-- Which layer WagvobBot is in the overall system: the team runtime itself, or the conversation entry point.
-- Whether the current MCP App stays in the final shape of the project.
+The probe starts an agent, injects an MCP server of its own and records what it
+observes; the agent's own claims are never the evidence. Only Codex is
+authorised in this version. The current matrix:
+
+| Kind       | V-1                                | V-2       | V-3       | V-4       | V-5       | V-6       | V-7          | V-9         |
+| ---------- | ---------------------------------- | --------- | --------- | --------- | --------- | --------- | ------------ | ----------- |
+| Codex      | supported                          | supported | supported | supported | supported | supported | not measured | human check |
+| Other four | not probed, authorisation required |           |           |           |           |           |              |             |
+
+V-7 (how long an agent waits for an MCP tool) could not be measured: Codex
+returned "user cancelled MCP tool call" before either a 15-second HTTP or stdio
+`probe_block` call reached the server. V-9 (MCP Apps host support: rendering,
+download, fullscreen) is checked by a person in Claude Code. See
+[docs/capability-matrix.md](docs/capability-matrix.md) for the evidence.
+
+## Real Codex run (AC-3)
+
+`scripts/ac3-run.mjs` drives a real session through the host tools over the
+official MCP client: it creates a Codex session in a small git repository,
+sends that repository's "Requested work" with an instruction to use the
+collaboration tools (two children in parallel, one in a worktree), waits for the
+turns, answers pending items conservatively and records the evidence.
+
+```bash
+WAGVOBOT_MCP_URL=http://127.0.0.1:3001/mcp \
+  node scripts/ac3-run.mjs
+```
+
+The human part of AC-3 (open the UI in Claude Code, watch the tree and activity
+stream, command a child, interrupt one, answer a routed item, close and reopen,
+export Markdown) is described in the task checklist and has not been performed
+by the runtime alone. The runtime-side evidence (two children, one worktree,
+permission requests, turn-ended notifications, the root's merge and `npm test`)
+is recorded under `/var/tmp/wagvobot-v1-20261128/evidence/`.
 
 ## Quality gates
 
-The repository ships with automated quality gates: formatting, lint and comment
-style, documentation comments, complexity limits, dependency direction, types,
-unit tests with a coverage threshold of 90 %, and the build.
-
 ```bash
-npm run gate   # run every gate
-npm test       # run the unit tests only
+npm run gate
 ```
 
-`npm install` also installs a `pre-commit` hook in your clone (with
-[husky](https://typicode.github.io/husky/)), so a commit that breaks a gate is
-rejected before it reaches the history. See the
-[quality gates guide](docs/quality-gates.md) for the rules, the thresholds and
-how to bypass the hook.
+Formatting, oxlint, documentation comments, complexity limits, dependency
+direction, typecheck, unit tests with a 90 % coverage threshold, and the build.
+`npm install` installs a pre-commit hook, so a commit that breaks a gate is
+rejected. See [docs/quality-gates.md](docs/quality-gates.md).
+
+## Limitations
+
+- Only Codex has been probed and exercised. CodeBuddy, MiniMax Code, pi and
+  Qoder have adapters but have not been started; their capability cells are
+  "not probed, authorisation required", not "unsupported".
+- V-7 is not measured (see above); `wait_agent` keeps its conservative default.
+- The collaboration server is handed over the stdio bridge. Codex advertises
+  HTTP but cancelled the tool calls over it in the probe, so the runtime does
+  not use that transport.
+- The UI runs only in Claude Code in this version, and V-9 is a human check.
+- The permission engine judges a command from the tool-call update the agent
+  emits; a request with no readable command is routed to the user rather than
+  guessed at.
+- No commits, pushes or history changes were made in this task's working tree.
 
 ## More documentation
 
-- [Scaffold guide](docs/scaffold.md) (in Chinese): build, daemon, configuration, connecting MCP hosts, adding tools or resources.
-- [Quality gates](docs/quality-gates.md): the gates, the rule sets and the thresholds.
+- [First-version specification](docs/spec.md) (Chinese, with an English
+  summary): scope, concepts, requirements, acceptance criteria and decisions.
+- [Scaffold guide](docs/scaffold.md) (Chinese): the architecture, commands,
+  configuration, state directory, permissions, limits, worktrees, board, UI,
+  probe and quality gates as implemented.
+- [Capability matrix](docs/capability-matrix.md) (Chinese): the probe evidence
+  per agent and capability.
+- [Quality gates](docs/quality-gates.md): the gates, rule sets and thresholds.

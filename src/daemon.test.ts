@@ -66,6 +66,27 @@ function errnoError(code: string): NodeJS.ErrnoException {
 }
 
 /**
+ * Makes the command-line reader of pid 4242 answer like the given process.
+ *
+ * The pid is not real. daemon.ts reads /proc for real, and a pid that belongs
+ * to a process of the machine running the tests would decide the test, so the
+ * reader is replaced for that one path only. Every other file is read for
+ * real.
+ *
+ * @param cmdline - What /proc/4242/cmdline says.
+ */
+function mockCmdline(cmdline: string): void {
+  const real = fs.readFileSync;
+  vi.spyOn(fs, "readFileSync").mockImplementation(((
+    target: unknown,
+    options?: unknown,
+  ) =>
+    String(target) === "/proc/4242/cmdline"
+      ? cmdline
+      : real(target as never, options as never)) as never);
+}
+
+/**
  * Makes the daemon that is started look healthy: a child process that runs,
  * an endpoint that answers, and a quiet console.
  */
@@ -245,6 +266,23 @@ describe("startDaemon", () => {
     expect(log).toHaveBeenCalled();
   });
 
+  it("gives the state directory and its files the state permissions", async () => {
+    // The directory and the files already exist with wider modes: the daemon
+    // must tighten them, because an existing path keeps the mode it had.
+    fs.chmodSync(stateDir, 0o755);
+    fs.writeFileSync(pidFilePath(config), "{}\n", { mode: 0o644 });
+    fs.writeFileSync(logFilePath(config), "an old log line\n", { mode: 0o644 });
+    fs.chmodSync(pidFilePath(config), 0o644);
+    fs.chmodSync(logFilePath(config), 0o644);
+    mockHealthyDaemon();
+
+    await startDaemon(config);
+
+    expect(fs.statSync(stateDir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(pidFilePath(config)).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(logFilePath(config)).mode & 0o777).toBe(0o600);
+  });
+
   it("uses the tsx.cmd binary when the tsx binary is missing", async () => {
     vi.spyOn(fs, "existsSync").mockImplementation((target) =>
       String(target).endsWith("tsx.cmd"),
@@ -364,26 +402,26 @@ describe("stopDaemon", () => {
   });
 
   it("refuses to stop a process that is not the wagvobot server", async () => {
-    fs.writeFileSync(pidFilePath(config), JSON.stringify({ pid: 1 }));
-    vi.spyOn(process, "kill").mockImplementation(() => {
-      throw errnoError("EPERM");
-    });
+    fs.writeFileSync(pidFilePath(config), JSON.stringify({ pid: 4242 }));
+    vi.spyOn(process, "kill").mockImplementation(() => true);
+    mockCmdline("claude -c");
     await expect(stopDaemon(config)).rejects.toThrow(/Refusing to stop pid/);
   });
 
-  it("signals the daemon and removes the pid file", async () => {
+  it("signals the daemon with SIGTERM and removes the pid file", async () => {
     fs.writeFileSync(pidFilePath(config), JSON.stringify({ pid: 4242 }));
+    mockCmdline("/usr/bin/node /repo/src/main.ts");
     let aliveChecks = 0;
-    vi.spyOn(process, "kill").mockImplementation(
-      (_pid: number, signal?: string | number) => {
+    const kill = vi
+      .spyOn(process, "kill")
+      .mockImplementation((_pid: number, signal?: string | number) => {
         if (signal === 0) {
           aliveChecks += 1;
           if (aliveChecks === 1) return true;
           throw errnoError("ESRCH");
         }
         return true;
-      },
-    );
+      });
     vi.mocked(net.createConnection).mockImplementation(
       () => fakeSocket("error") as unknown as net.Socket,
     );
@@ -393,6 +431,46 @@ describe("stopDaemon", () => {
 
     expect(fs.existsSync(pidFilePath(config))).toBe(false);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("daemon stopped"));
+    expect(kill).toHaveBeenCalledWith(-4242, "SIGTERM");
+    expect(kill).not.toHaveBeenCalledWith(-4242, "SIGKILL");
+  });
+
+  it("escalates to SIGKILL when SIGTERM does not stop the daemon", async () => {
+    fs.writeFileSync(pidFilePath(config), JSON.stringify({ pid: 4242 }));
+    mockCmdline("/usr/bin/node /repo/src/main.ts");
+    let alive = true;
+    const signals: (string | number | undefined)[] = [];
+    vi.spyOn(process, "kill").mockImplementation(
+      (_pid: number, signal?: string | number) => {
+        if (signal === 0) {
+          if (alive) return true;
+          throw errnoError("ESRCH");
+        }
+        signals.push(signal);
+        if (signal === "SIGKILL") alive = false;
+        return true;
+      },
+    );
+    vi.mocked(net.createConnection).mockImplementation(
+      () => fakeSocket("error") as unknown as net.Socket,
+    );
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    // The two exit waits are moved past their deadline instead of really
+    // waiting 10s and 5s; the windows themselves are unchanged.
+    const baseTime = Date.now();
+    let clockOffset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      clockOffset += 20_000;
+      return baseTime + clockOffset;
+    });
+
+    await stopDaemon(config);
+
+    expect(signals).toContain("SIGTERM");
+    expect(signals).toContain("SIGKILL");
+    expect(signals.indexOf("SIGTERM")).toBeLessThan(signals.indexOf("SIGKILL"));
+    expect(fs.existsSync(pidFilePath(config))).toBe(false);
   });
 });
 

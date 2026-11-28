@@ -1,0 +1,178 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { RuntimeFacade } from "../runtime/runtime.js";
+import { createRuntimeState } from "../runtime/state.js";
+import { HOST_TOOLS } from "./host-tools.js";
+
+const directories: string[] = [];
+
+afterEach(() => {
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+describe("the host tools refuse what is not there", () => {
+  it("answers with an error for a session that does not exist", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
+    directories.push(directory);
+    const state = createRuntimeState({ stateDir: directory });
+    const facade = new RuntimeFacade(state);
+    const argumentsFor: Record<string, Record<string, unknown>> = {
+      wagvobot: { session_id: "nope" },
+      session_get: { session_id: "nope" },
+      session_send: { session_id: "nope", text: "hello" },
+      session_resume: { session_id: "nope" },
+      session_stop: { session_id: "nope" },
+      session_delete: { session_id: "nope" },
+      session_set_limits: { session_id: "nope", limits: { concurrency: 2 } },
+      session_export: { session_id: "nope" },
+      agent_action: {
+        session_id: "nope",
+        path: "/root",
+        action: "interrupt",
+      },
+      agent_worktree: {
+        session_id: "nope",
+        path: "/root",
+        action: "keep",
+      },
+      events_wait: { session_id: "nope", after: 0 },
+      event_get: { session_id: "nope", seq: 1 },
+      decision_list: { session_id: "nope" },
+      decision_respond: { session_id: "nope", request_id: 1 },
+    };
+    for (const tool of HOST_TOOLS) {
+      const answer = await tool.call(argumentsFor[tool.name] ?? {}, facade);
+      if (argumentsFor[tool.name] === undefined) continue;
+      expect(answer.isError, tool.name).toBe(true);
+      expect(answer.text, tool.name).toContain("nope");
+    }
+  });
+
+  it("refuses an agent that is not in the tree", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
+    directories.push(directory);
+    const state = createRuntimeState({ stateDir: directory });
+    const facade = new RuntimeFacade(state);
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: os.tmpdir(),
+    });
+    const action = HOST_TOOLS.find((tool) => tool.name === "agent_action");
+    const answer = await action?.call(
+      { session_id: session.id, path: "/root/nobody", action: "interrupt" },
+      facade,
+    );
+    expect(answer?.isError).toBe(true);
+    const worktree = HOST_TOOLS.find((tool) => tool.name === "agent_worktree");
+    const without = await worktree?.call(
+      { session_id: session.id, path: "/root", action: "keep" },
+      facade,
+    );
+    expect(without?.isError).toBe(true);
+  });
+
+  it("refuses an event and an item that are not there", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
+    directories.push(directory);
+    const state = createRuntimeState({ stateDir: directory });
+    const facade = new RuntimeFacade(state);
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: os.tmpdir(),
+    });
+    const get = HOST_TOOLS.find((tool) => tool.name === "event_get");
+    const withoutEvent = await get?.call(
+      { session_id: session.id, seq: 99 },
+      facade,
+    );
+    expect(withoutEvent?.isError).toBe(true);
+    const respond = HOST_TOOLS.find((tool) => tool.name === "decision_respond");
+    const withoutItem = await respond?.call(
+      { session_id: session.id, request_id: 99, option: "allow" },
+      facade,
+    );
+    expect(withoutItem?.isError).toBe(true);
+  });
+
+  it("keeps and discards a worktree", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
+    directories.push(directory);
+    const state = createRuntimeState({ stateDir: directory });
+    const facade = new RuntimeFacade(state);
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: os.tmpdir(),
+    });
+    session.tree.setWorktree("/root", "wagvobot/s/auth", "/tmp/wt");
+    const worktree = HOST_TOOLS.find((tool) => tool.name === "agent_worktree");
+    const kept = await worktree?.call(
+      { session_id: session.id, path: "/root", action: "keep" },
+      facade,
+    );
+    expect(kept?.isError).toBeUndefined();
+    const discarded = await worktree?.call(
+      { session_id: session.id, path: "/root", action: "discard" },
+      facade,
+    );
+    expect(discarded?.isError).toBeUndefined();
+  });
+
+  it("closes an agent whose worktree is not recorded", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
+    directories.push(directory);
+    const state = createRuntimeState({ stateDir: directory });
+    const facade = new RuntimeFacade(state);
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: os.tmpdir(),
+    });
+    session.tree.setWorktree("/root", "wagvobot/s/auth", "/tmp/wt");
+    const action = HOST_TOOLS.find((tool) => tool.name === "agent_action");
+    const answer = await action?.call(
+      { session_id: session.id, path: "/root", action: "close" },
+      facade,
+    );
+    expect(answer?.isError).toBeUndefined();
+    expect(answer?.text).toContain("is kept");
+  });
+
+  it("answers a question of a user with the fields", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
+    directories.push(directory);
+    const state = createRuntimeState({ stateDir: directory });
+    const facade = new RuntimeFacade(state);
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: os.tmpdir(),
+    });
+    const pending = session.decisions.add(
+      {
+        sessionId: session.id,
+        agentPath: "/root",
+        kind: "question",
+        title: "Which cache?",
+        description: "The agent asks",
+        context: null,
+        fields: { cache: "string" },
+      },
+      () => undefined,
+    );
+    const list = HOST_TOOLS.find((tool) => tool.name === "decision_list");
+    const listed = await list?.call({ session_id: session.id }, facade);
+    expect(String(listed?.text)).toContain("1 item");
+    const respond = HOST_TOOLS.find((tool) => tool.name === "decision_respond");
+    const answered = await respond?.call(
+      {
+        session_id: session.id,
+        request_id: pending.id,
+        answer: { cache: "redis" },
+      },
+      facade,
+    );
+    expect(answered?.isError).toBeUndefined();
+  });
+});

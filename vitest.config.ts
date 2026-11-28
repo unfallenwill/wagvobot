@@ -8,11 +8,11 @@ import { defineConfig } from "vitest/config";
  * The suite is hermetic: it never starts the daemon, never binds the
  * configured port and leaves no process behind.
  *
- * The coverage denominator is fixed by `coverage.include`: the seven
- * first-party files listed below are always part of the report, whether or not
- * a test imports them, so the denominator cannot silently shrink. Vitest 5 has
- * no `coverage.all` option any more - `coverage.include` alone already pulls
- * untested matching files into the report.
+ * The coverage denominator is fixed by `coverage.include`: every first-party
+ * file under `src/` is always part of the report, whether or not a test
+ * imports it, so the denominator cannot silently shrink. Vitest 5 has no
+ * `coverage.all` option any more - `coverage.include` alone already pulls in
+ * untested matching files.
  */
 export default defineConfig({
   plugins: [react()],
@@ -29,15 +29,7 @@ export default defineConfig({
       provider: "v8",
       reportsDirectory: "coverage",
       reporter: ["text", "html", "lcov"],
-      include: [
-        "src/cli.ts",
-        "src/config.ts",
-        "src/daemon.ts",
-        "src/main.ts",
-        "src/server.ts",
-        "src/lib/utils.ts",
-        "src/ui/mcp-app.tsx",
-      ],
+      include: ["src/**/*.ts", "src/**/*.tsx"],
       exclude: [
         "**/node_modules/**",
         "**/dist/**",

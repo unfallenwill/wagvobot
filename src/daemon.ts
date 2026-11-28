@@ -12,6 +12,11 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { projectRoot, type WagvobotConfig } from "./config.js";
+import {
+  FILE_MODE,
+  createStateDirectory,
+  writeStateFile,
+} from "./runtime/events.js";
 
 /**
  * What the pid file of a running daemon records.
@@ -68,8 +73,8 @@ export function readDaemonInfo(config: WagvobotConfig): DaemonInfo | null {
 }
 
 function writeDaemonInfo(config: WagvobotConfig, info: DaemonInfo): void {
-  fs.mkdirSync(config.stateDir, { recursive: true });
-  fs.writeFileSync(pidFilePath(config), `${JSON.stringify(info, null, 2)}\n`);
+  createStateDirectory(config.stateDir);
+  writeStateFile(pidFilePath(config), `${JSON.stringify(info, null, 2)}\n`);
 }
 
 /**
@@ -248,9 +253,11 @@ export async function startDaemon(config: WagvobotConfig): Promise<void> {
   const root = projectRoot();
   const { command, args } = resolveServerEntry(root);
 
-  fs.mkdirSync(config.stateDir, { recursive: true });
+  createStateDirectory(config.stateDir);
   const logFile = logFilePath(config);
-  const logFd = fs.openSync(logFile, "a");
+  const logFd = fs.openSync(logFile, "a", FILE_MODE);
+  // An existing log file keeps the mode it had; the log holds agent output.
+  fs.chmodSync(logFile, FILE_MODE);
 
   let spawnError: Error | undefined;
   const child = spawn(command, args, {

@@ -1,383 +1,251 @@
-# WagvobBot — MCP App 脚手架指南
+# WagvobBot — 实现指南
 
-项目要做什么、方向是什么，见 [README](../README.md)。本文只讲现有脚手架的构建、运行与扩展。
+项目要做什么、方向是什么，见 [README](../README.md)。本文讲**第一版已经实现的东西**：架构、构建、运行、配置、各机制和限制。需求本身见 [规格](spec.md)。
 
-> **范围声明（请先读）**
->
-> 本仓库目前**只有脚手架（scaffold）**：项目结构、构建流程、守护进程生命周期，
-> 以及**一个最小的示例 MCP App**（一个工具 + 它的 UI 资源），用来证明
-> 「`wagvobot daemon` 以后台方式运行」「其它 MCP Host 能通过 HTTP 与它交互」这两件事。
->
-> 本仓库**没有**任何业务功能或业务工具。
-> `wagvobot-demo` 只是一个明确标注的演示工具。
+> **状态**：第一版已实现。守护进程、运行时、五种 agent 适配器和 MCP App 界面都在本仓库里；Codex 已经通过运行时跑过一次真实演练（AC-3），证据在任务的 `/var/tmp/wagvobot-v1-20261128/evidence/` 下。Codex 是唯一被探测过的 agent，其余四种没有启动过。
 
-一个 MCP App 永远是两部分，用 URI 关联起来：
+## 1. 架构
 
-| 部分 | 说明 | 本项目中的位置 |
-| --- | --- | --- |
-| 工具 Tool | 宿主调用它并拿到结果 | `src/server.ts` 中的 `registerAppTool` |
-| 资源 Resource | 提供打包好的单文件 HTML UI | `src/server.ts` 中的 `registerAppResource` |
-
-工具的 `_meta.ui.resourceUri` 指向资源的 URI，宿主据此渲染 UI。
-
----
-
-## 1. 环境要求
-
-- Node.js **>= 20**（开发使用 v24.22.3 验证）
-- npm（随 Node 安装）
-- 不需要 bun、不需要 pnpm、不需要全局安装
-
-## 2. 安装
-
-```bash
-cd wagvobot
-npm install
+```
+MCP Host（Claude Code）── Streamable HTTP ──► /mcp   宿主工具 + MCP App 界面
+                                                  │
+                                          运行时守护进程（仅回环）
+                                                  │
+                            ┌─────────────────────┼─────────────────────┐
+                            │                     │                     │
+                        agent 树               事件日志              消息板
+                            │
+                  ACP over stdio（每个 agent 一个进程）
+                            │
+              ┌─────────────┴─────────────┐
+              │                           │
+        root agent（Codex）         子 agent（Codex）
+              │                           │
+              └──── 协作 MCP 工具 ─────────┘
+                 （stdio 桥 → /agent，Bearer 令牌）
 ```
 
-依赖全部通过 `npm install` 添加，未手写版本号；`package-lock.json` 已提交在仓库中，
-可以用 `npm ci` 做一次干净安装。
+- **守护进程**：默认监听 `127.0.0.1:3001`，同时提供宿主端点 `/mcp` 和 agent 端点 `/agent`。
+- **运行时**：持有会话、agent 树、mailbox、消息板、限额、权限引擎、待办队列、worktree 和追加写事件日志。界面关闭后运行时继续跑。
+- **agent**：通过 Agent Client Protocol 启动。每种 agent 一个适配器（启动命令、先询问模式、权限选项映射、退出方式）。root 和子 agent 同种；默认 Codex。
+- **协作工具**：在 `session/new`（以及恢复时）作为名为 `wagvobot` 的 MCP server 注入。运行时给每个 agent 一个 stdio 桥；令牌放在环境变量里，不放在命令行；桥把调用转发到 `/agent`，由令牌确定调用者身份，工具参数不能改变它。
+- **界面**：MCP App，打包成单个自包含 HTML 文件，只通过标准的 MCP Apps 宿主桥和运行时交互。
 
-> 说明：本项目**不会**安装旧的 `@modelcontextprotocol/sdk` v1 包，
-> 只使用拆分后的 `@modelcontextprotocol/client` / `server` / `node` / `express`（`^2.0.0`）。
+## 2. 环境、安装与构建
 
-## 3. 构建
+要求 Node.js **>= 20**（开发用 v24.22.3 验证），不需要 bun 或 pnpm。
 
 ```bash
+npm install
 npm run build
 ```
 
-该命令做三件事：
+`npm run build` 做三件事：
 
-1. `tsc --noEmit -p tsconfig.json` —— 类型检查（含 `src/ui/` 浏览器端代码）；
-2. `tsc -p tsconfig.build.json` —— 把 `src/*.ts` 编译到 `dist/`（得到 `dist/cli.js` 等）；
-3. `cross-env INPUT=mcp-app.html vite build` —— 用 `vite-plugin-singlefile` 把 UI 打包成
-   **单个 HTML 文件** `dist/mcp-app.html`（内联 JS 与 CSS，不引用任何外部资源）。
+1. `tsc --noEmit -p tsconfig.json`：类型检查（含 `src/ui/`）；
+2. `tsc -p tsconfig.build.json`：把服务端编译到 `dist/`；
+3. `cross-env INPUT=mcp-app.html vite build`：用 `vite-plugin-singlefile` 把界面打包成 `dist/mcp-app.html`（JS 与 CSS 全部内联）。
 
-只重建 UI（改完 `src/ui/` 后）：
+只改界面时用 `npm run build:ui`。
 
-```bash
-npm run build:ui
-```
-
-## 4. 以守护进程方式运行
+## 3. 命令
 
 ```bash
-npm run daemon
+npm run daemon        # 后台启动守护进程
+npm run status        # PID、端点、是否可达、pid/日志路径
+npm run stop          # 停止并释放端口
+npm run serve         # 前台运行（Ctrl+C 退出）
+npm run serve -- --stdio   # 通过 stdio 提供宿主端点
+npm run verify        # 独立 MCP 客户端：initialize → tools/list → tools/call → resources/read
+npm run agents        # 列出五种 agent 以及启动器是否在 PATH 上
+npm run sessions      # 列出磁盘上的会话和状态
+npm run probe -- codex
+npm run matrix        # 从探测报告重新生成 docs/capability-matrix.md
+npm run gate          # 全部质量门禁
 ```
 
-该命令会：
+守护进程以独立进程组、脱离终端的方式启动，pid 文件记录进程组组长；`npm run stop` 向整个进程组发信号。终止时会先中断正在跑的 turn、让 agent 退出，再关端口；没退出的进程会被杀掉。
 
-1. 以**完全脱离**的方式启动 MCP 服务（独立 session 与进程组、stdio 重定向到日志文件、
-   不占用终端），因此**启动它的 shell 退出后服务继续运行**；
-2. 等待端点真正可以连接后才返回；
-3. 打印 PID、端点 URL、pid 文件与日志文件路径，然后立刻返回控制权（不占用终端）。
+## 4. 配置
 
-其它等价的调用方式（都**不需要全局安装**，在项目目录里执行）：
+优先级：**命令行参数 > 环境变量 > 默认值**。
 
-```bash
-node dist/cli.js daemon           # 使用编译后的 CLI（需要先 npm run build）
-npx wagvobot daemon                 # npx 解析到本项目自己的 bin 入口（package.json 的 "bin"）
-npx --no-install wagvobot daemon    # 同上，但禁止任何 registry 查询（完全离线）
-```
-
-> **提示**：不带 `--no-install` 的 npx 在本地解析不到命令时，会转去查询公共 npm registry 并可能执行同名的公共包；
-> 带 `--no-install` 的形式则完全离线、只解析本项目。为稳妥起见，推荐优先使用上面显式的
-> `npm run daemon` / `node dist/cli.js daemon`，或使用带 `--no-install` 的 npx 形式。
-
-输出示例：
-
-```
-[wagvobot] daemon started (pid 1432101)
-[wagvobot] endpoint:  http://127.0.0.1:3001/mcp
-[wagvobot] pid file:  /path/to/wagvobot/.wagvobot/wagvobot-3001.pid
-[wagvobot] log file:  /path/to/wagvobot/.wagvobot/wagvobot-3001.log
-```
-
-前台运行（调试用，`Ctrl+C` 退出）：
-
-```bash
-npm run serve
-```
-
-## 5. 查看状态 / PID
-
-```bash
-npm run status
-```
-
-输出包含 PID、端点、是否可达、pid 文件与日志文件路径：
-
-```
-[wagvobot] status: running
-[wagvobot]   pid:      1432101
-[wagvobot]   endpoint: http://127.0.0.1:3001/mcp
-[wagvobot]   reachable: yes
-[wagvobot]   pid file: /path/to/wagvobot/.wagvobot/wagvobot-3001.pid
-[wagvobot]   log file: /path/to/wagvobot/.wagvobot/wagvobot-3001.log
-```
-
-也可以直接读 pid 文件：
-
-```bash
-cat .wagvobot/wagvobot-3001.pid
-ps -p "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(".wagvobot/wagvobot-3001.pid","utf8")).pid)')"
-```
-
-> **PID 说明**：守护进程由 `tsx src/main.ts` 启动，`tsx` 会再 fork 一个 node 进程。
-> 守护进程是**进程组组长**，pid 文件记录的就是这个组长 PID，
-> `wagvobot stop` 会向**整个进程组**发信号，因此两个进程都会结束。
-
-## 6. 停止
-
-```bash
-npm run stop
-```
-
-等价写法：`node dist/cli.js stop` / `npx wagvobot stop`。
-
-停止流程：校验 pid 对应的确实是本服务 → 向进程组发 `SIGTERM` → 等待退出
-（必要时升级为 `SIGKILL`）→ 删除 pid 文件 → 确认端口已释放。
-
-## 7. 端点地址与配置
-
-默认端点：
-
-```
-http://127.0.0.1:3001/mcp
-```
-
-* **只监听回环地址**（`127.0.0.1`）。默认不对外网暴露，这是有意为之。
-* HTTP 方法为 `POST`（JSON-RPC over HTTP），可选的服务器→客户端流走 `GET`。
-* **会话模式：无状态（stateless）**。服务端每个请求新建一个 MCP server 实例，
-  不下发也不要求 `Mcp-Session-Id`，因此任何 MCP Host 用普通 HTTP 客户端即可接入。
-
-三种配置方式，优先级为 **命令行参数 > 环境变量 > 默认值**：
-
-| 配置项 | 命令行参数 | 环境变量 | 默认值 |
+| 配置 | 参数 | 环境变量 | 默认值 |
 | --- | --- | --- | --- |
-| 监听地址 | `--host <host>` | `WAGVOBOT_HOST` | `127.0.0.1` |
-| 端口 | `--port <port>` | `WAGVOBOT_PORT` | `3001` |
-| 路径 | `--path <path>` | `WAGVOBOT_PATH` | `/mcp` |
-| 运行状态目录 | `--state-dir <dir>` | `WAGVOBOT_STATE_DIR` | `<项目目录>/.wagvobot` |
+| 监听地址 | `--host` | `WAGVOBOT_HOST` | `127.0.0.1` |
+| 端口 | `--port` | `WAGVOBOT_PORT` | `3001` |
+| MCP 路径 | `--path` | `WAGVOBOT_PATH` | `/mcp` |
+| 状态目录 | `--state-dir` | `WAGVOBOT_STATE_DIR` | `<项目目录>/.wagvobot` |
+| 用户配置文件 | — | `WAGVOBOT_CONFIG` | `~/.config/wagvobot/config.json` |
+| 探测证据目录 | — | `WAGVOBOT_PROBE_EVIDENCE_DIR` | `<临时目录>/wagvobot-probe` |
+| 探测 scratch | — | `WAGVOBOT_PROBE_SCRATCH_DIR` | `<临时目录>` |
 
-示例：
-
-```bash
-# 换端口
-npm run daemon -- --port 4000
-WAGVOBOT_PORT=4000 npm run daemon
-
-# 换路径
-WAGVOBOT_PATH=/wagvobot/mcp npm run daemon
-
-# 把 pid / 日志放到别处（例如长期保留的位置）
-WAGVOBOT_STATE_DIR="$HOME/.local/state/wagvobot" npm run daemon
-```
-
-> **不要**把 `WAGVOBOT_HOST` 改成非回环地址：对外暴露未授权。
-> 运行状态目录默认在项目内（已被 `.gitignore` 忽略）；若希望重启后仍保留，
-> 用 `WAGVOBOT_STATE_DIR` 指到 `~/.local/state/wagvobot` 之类的位置。
-
-## 8. 让 MCP Host 通过 HTTP 接入
-
-在 MCP Host 的配置里填 **Streamable HTTP URL** 即可，例如：
+用户配置文件是可选的，只从用户级路径读取（仓库里的同名文件不生效），用来放默认 agent、限额、自定义 agent、权限规则、团队说明和界面语言：
 
 ```json
 {
-  "mcpServers": {
-    "wagvobot": {
-      "type": "http",
-      "url": "http://127.0.0.1:3001/mcp"
-    }
-  }
-}
-```
-
-* Claude Code：`claude mcp add --transport http wagvobot http://127.0.0.1:3001/mcp`，
-  或直接写进 `.mcp.json`（内容同上）。
-* 其它 Host：把 `type`/`transport` 字段按该 Host 的写法填成 "http"（streamable http），
-  URL 保持 `http://127.0.0.1:3001/mcp`。
-
-部分 Host 只认 `url` 字段，写成：
-
-```json
-{
-  "mcpServers": {
-    "wagvobot": {
-      "url": "http://127.0.0.1:3001/mcp"
-    }
-  }
-}
-```
-
-接入后应当能看到工具 `wagvobot-demo`，以及它 `_meta.ui.resourceUri` 指向的 UI 资源
-`ui://wagvobot/demo/mcp-app.html`。
-
-## 9. 项目结构
-
-```
-wagvobot/
-├── mcp-app.html            # UI 入口（vite 的 input）
-├── vite.config.ts          # vite + React + Tailwind v4 + singlefile（打包成单个 HTML）
-├── components.json         # shadcn/ui 配置（Base UI，nova 风格，@/ 别名）
-├── tsconfig.json           # 类型检查配置（含 src/，启用 jsx 与 @/* 别名）
-├── tsconfig.build.json     # 编译配置：src/*.ts -> dist/
-├── package.json            # name: wagvobot，bin: wagvobot -> dist/cli.js
-├── package-lock.json
-├── .gitignore
-├── README.md               # 项目说明（方向、现状、待决定的问题）
-├── docs/
-│   └── scaffold.md         # 本文：脚手架的构建、运行与扩展
-├── src/
-│   ├── cli.ts              # CLI：daemon / status / stop / serve
-│   ├── daemon.ts           # 守护进程生命周期（启动、停止、状态）
-│   ├── config.ts           # 配置解析（参数 / 环境变量 / 默认值）
-│   ├── main.ts             # HTTP（无状态）与 stdio 传输入口
-│   ├── server.ts           # 工具 + UI 资源的注册（核心）
-│   ├── index.css           # Tailwind v4 + shadcn/ui 主题变量（亮/暗）
-│   ├── lib/
-│   │   └── utils.ts        # cn() 工具函数
-│   ├── components/
-│   │   └── ui/             # shadcn/ui 组件源码（button、card、field…）
-│   └── ui/
-│       └── mcp-app.tsx     # 演示 UI（React，使用 ext-apps/react 的 useApp）
-├── scripts/
-│   └── verify-client.mjs   # 独立 MCP 客户端（验证脚本，见第 11 节）
-└── dist/                   # 构建产物（已 gitignore）
-    ├── cli.js              # 编译后的 CLI
-    └── mcp-app.html        # 打包好的单文件 UI
-```
-
-### UI 技术栈
-
-- **React 19** + **TypeScript**，入口 `src/ui/mcp-app.tsx`
-- **Tailwind CSS v4**（通过 `@tailwindcss/vite` 插件，无需 `tailwind.config.js`）
-- **shadcn/ui**（Base UI + nova 风格），组件源码在 `src/components/ui/`
-- **MCP Apps React hooks**：`useApp` / `useHostStyles` 负责连接宿主、
-  应用宿主样式变量与 `data-theme`；`useDocumentTheme` 同步 shadcn 的 `.dark` 类
-
-单文件约束仍然成立：字体只用系统字体栈，不加载任何外部字体、脚本或样式。
-新增 shadcn 组件：
-
-```bash
-npx shadcn@latest add <component>
-```
-
-
-## 10. 如何新增一个工具或一个资源
-
-全部改动都集中在 `src/server.ts`。
-
-**新增一个带 UI 的工具**（两步：工具 + 它引用的资源）：
-
-```ts
-import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
-
-const resourceUri = "ui://wagvobot/my-tool/mcp-app.html";
-
-// 1) 工具：_meta.ui.resourceUri 指向 UI 资源
-registerAppTool(
-  server,
-  "my-tool",
-  {
-    title: "My Tool",
-    description: "说明这个工具做什么。",
-    inputSchema: z.object({ /* ... */ }),
-    // 结果里始终带 content 文本兜底，供不支持 UI 的宿主使用
-    _meta: { ui: { resourceUri } },
+  "defaults": {
+    "agentKind": "codex",
+    "limits": { "concurrency": 4, "livingAgents": 6, "depth": 1 }
   },
-  async (args) => ({
-    content: [{ type: "text", text: "给模型的文本" }],
-    structuredContent: { /* ... */ },
-  }),
-);
-
-// 2) 资源：提供打包好的单文件 HTML
-registerAppResource(
-  server,
-  "My Tool UI",
-  resourceUri,
-  { mimeType: RESOURCE_MIME_TYPE },
-  async () => ({
-    contents: [
-      {
-        uri: resourceUri,
-        mimeType: RESOURCE_MIME_TYPE,
-        text: await fs.readFile(UI_HTML_PATH, "utf-8"),
-        // csp / domain 属于「内容对象」，不属于上面的注册配置
-        _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } },
-      },
-    ],
-  }),
-);
+  "limits": { "globalProcessLimit": 16 },
+  "agents": { "my-agent": ["my-agent", "--acp"] },
+  "permissions": { "allow": [], "ask": [], "deny": [] },
+  "team": { "instructions": "追加到 root 开场说明的一段话。" },
+  "ui": { "locale": "zh-CN" }
+}
 ```
 
-要点（来自 `mcp-apps:create-mcp-app` 技能）：
+状态目录里是：
 
-- 依赖用 `npm install` 添加，不要手写版本号；不要引入旧的 `@modelcontextprotocol/sdk` v1。
-- TypeScript 服务端用 `tsx` 运行（不要用 bun）。
-- UI 用 `vite-plugin-singlefile` 打包成单文件。
-- 工具结果**永远**要有 `content` 文本兜底。
-- `_meta.ui.csp` / `_meta.ui.domain` 放在 `registerAppResource()` 读取回调返回的
-  `contents[]` 对象里，**不是**放在注册配置对象里。
-- UI 侧所有 `App` 处理器必须在 `app.connect()` **之前**注册。
+```
+<state>/
+├── wagvobot-<port>.pid
+├── wagvobot-<port>.log
+├── probes/<kind>.json
+├── sessions/<id>/
+│   ├── events.jsonl        # 追加写的事件日志（游标分页）
+│   ├── metadata.json       # 会话快照
+│   └── agents.json         # agent 进程记录
+└── worktrees/<session>/<task>/
+```
 
-**新增一个资源**（不带工具）：照上面的第 2 步写一个 `registerAppResource(...)` 即可。
+文件权限是 `0600`、目录 `0700`；令牌不进日志和事件。
 
-改完 UI 后记得重新打包：`npm run build:ui`。
+## 5. agent 种类与适配器
 
-## 11. 验证脚本
+| 种类 | 启动命令 | 探测过 | 说明 |
+| --- | --- | --- | --- |
+| `codex` | `npx -y @agentclientprotocol/codex-acp` | 是 | 用 `INITIAL_AGENT_MODE=workspace-write` 启动；协作工具走 stdio 桥 |
+| `codebuddy` | `codebuddy --acp` | 否（未授权） | 只有适配器 |
+| `mcode` | `mcode acp` | 否（未授权） | 只有适配器 |
+| `pi` | `npx -y pi-acp` | 否（未授权） | 只有适配器 |
+| `qoder` | `qoder --acp` | 否（未授权） | 只有适配器 |
 
-仓库里带了一个独立的 MCP 客户端（独立进程、只用 Streamable HTTP）：
+自定义 agent 只能在用户级配置文件里加；启动命令也只从那里读（NFR-2）。`wagvobot agents` 只检查启动命令是否在 PATH 上，不启动 agent。
+
+Codex 的适配器把「先询问」模式放在启动环境里，因为探测发现会话打开后再用 `session/set_mode` 设置无效。协作工具用 stdio 桥而不是 HTTP：Codex 2.12.1 会宣告支持 HTTP，但探测里它的 HTTP 工具调用在到达服务器前就被取消了，而 stdio 调用成功（V-1）。
+
+## 6. 会话与 agent 树
+
+- **会话**：`session_create` 记录工作目录、git 状态和标题，启动 root，进入 `idle`。`session_list`/`session_get` 读磁盘快照，守护进程不在也能列。`session_send` 给 idle 的 agent 开始一个 turn，给 busy 的 agent 在消息边界投递。`session_resume` 恢复 paused 或 interrupted 的会话。`session_stop` 取消 turn、关闭 agent、保留 worktree。`session_export` 导出 Markdown。
+- **agent 树**：规范路径是 `/root` 和 `/root/<task>`。协作工具是 `spawn_agent`、`send_message`、`followup_task`、`wait_agent`、`list_agents`、`close_agent`、`interrupt_agent`。子 agent 继承 root 的种类。深度上限默认 1，所以只有 root 能派生。一个 turn 正常结束会给父 agent 发通知；worktree agent 的 turn 结束附带交接（分支、路径、改动文件）。
+- **状态**：`pending_init`、`running`、`completed`、`interrupted`、`errored`、`crashed`、`shutdown`。意外退出额外记 `crashed`。
+
+## 7. 权限与待办
+
+权限引擎按固定规则自动放行**工作目录内**的写入、构建、测试和本地 git（`git add/commit/merge/status/diff` 等），其余交给用户：删除、安装、网络、硬守卫清单、工作范围外的写、无法读懂的请求。请求只提供「允许一次」和「拒绝」；适配器认不出选项时原样列出 agent 的选项。用户处理之前 turn 阻塞，待办没有超时。
+
+运行时自己注入的协作工具（`spawn_agent` 等）**自动放行**：它们是控制面，身份已经由令牌绑定，如果每次派生、等待都要用户点一次，root 就没法用。Codex 的权限请求有时标题和 raw input 都是空的；运行时会用请求携带的 tool-call id 找到同一条 tool-call 更新，用更新里的标题/命令来判断，这样工作范围内的命令仍能自动放行。
+
+每次决定都写事件（`permission.decided`/`question.decided`），注明命中的规则。`decision_list` 列出待办，`decision_respond` 回答。不受管控的 agent（适配器认不出权限选项）必须在创建会话时明确确认。
+
+## 8. 限额与预算
+
+默认值照搬 Codex 和 handoff：
+
+| 限额 | 默认 |
+| --- | --- |
+| 并发 turn | 4 |
+| 存活 agent | 6 |
+| 树深度 | 1 |
+| 单 turn | 30 分钟 |
+| 活跃时间 | 180 分钟 |
+| `wait_agent` | 10 秒–1 小时，默认 30 秒 |
+| 守护进程全局进程数 | 16 |
+
+超限在准入时直接拒绝，不排队。用量来自 agent 的 usage 更新；没上报的显示「未上报」。活跃时间只在有 turn 执行时累计，等用户处理待办时不计。预算用尽会暂停会话（`session.paused`），`session_set_limits` 提高上限或 `session_resume` 后恢复。空闲卸载默认关闭。
+
+## 9. worktree
+
+派生时可以带 `worktree: true`。运行时在状态目录下创建 worktree，分支名 `wagvobot/<session>/<task>`。agent 只在自己的 worktree 里工作（权限范围也是 worktree）。turn 正常结束时写 `agent.worktree_handoff`，带上分支、路径和改动文件，并通知父 agent。**运行时从不自动合并**：由 root 用 `git merge` 等自己的工具合并（FR-W-4）。worktree 可以保留或丢弃；结束会话不删除 worktree。
+
+## 10. 消息板
+
+每个会话有消息板：频道、线程、帖子、搜索、订阅。默认有 `general` 和 `runtime` 两个频道；运行时把 spawn、自动批准、worktree 交接等摘要写进 `runtime`。被提及的 agent 会收到 `board` 邮件（不会唤醒 idle 的 agent）。agent 端有 9 个 `board_*` 工具，宿主端有 `board_read`/`board_post`。
+
+## 11. 界面
+
+MCP App，入口 `src/ui/mcp-app.tsx`，React 19 + Tailwind CSS v4 + shadcn/ui，`vite-plugin-singlefile` 打成单文件。功能：
+
+- 会话列表与新建会话表单（表单写明 agent 会把对话和工作目录内容发给各自服务商）；
+- 对话、agent 树、活动流与筛选、指挥栏、待办处理；
+- 消息板、预算/用量、设置页；
+- Markdown 导出（宿主支持下载时下载，否则显示可复制面板）；
+- 不受管控/中断的横幅，会话暂停的预算横幅；
+- 中英文文案：宿主报告的语言优先，宿主没报时用配置里的 `ui.locale`，再退回英文；
+- 隐藏页面时暂停拉取，重新可见时立刻补齐错过的事件。
+
+界面只使用标准宿主桥（NFR-1）；宿主不提供的按钮（下载、全屏）不显示。
+
+## 12. 探测与能力矩阵
 
 ```bash
-npm run verify                       # 默认连 http://127.0.0.1:3001/mcp
-node scripts/verify-client.mjs http://127.0.0.1:3001/mcp
+WAGVOBOT_PROBE_EVIDENCE_DIR=/path/to/evidence \
+  WAGVOBOT_STATE_DIR=/path/to/state \
+  npm run probe -- codex
+
+WAGVOBOT_PROBE_EVIDENCE_DIR=/path/to/evidence \
+  WAGVOBOT_STATE_DIR=/path/to/state \
+  npm run matrix
 ```
 
-它会依次执行 `initialize` → `tools/list` → `tools/call` → `resources/read` 并打印完整结果。
-需要守护进程正在运行。
+探测真的启动 agent，在 `session/new` 注入我们自己的 MCP server，记录服务器实际收到的调用、权限请求、用量和握手；结论不依赖 agent 的自述。报告写到 `<evidence>/reports/run-N.json`，缓存写到状态目录的 `probes/`。`npm run matrix` 合并报告并生成 [能力矩阵](capability-matrix.md)。
 
-## 12. 已知限制
+当前结论（详见能力矩阵）：
 
-* 只有脚手架：**没有**业务功能。
-* `resources/read` 需要 `dist/mcp-app.html` 存在，请先执行 `npm run build`（或 `npm run build:ui`）。
-* 守护进程依赖 `node_modules/.bin/tsx`（开发依赖）；若不存在则回退到编译产物 `dist/main.js`。
-* 无自动重启、日志轮转、开机自启等进程管理能力（超出本任务范围）。
-* UI 只做了最小演示，尚未接入任何真实数据源。
+- Codex：V-1 到 V-6 支持；V-7 未测得；V-9 是人工在 Claude Code 里核对。
+- V-7：两次授权的重试（HTTP 和 stdio）里，Codex 都在约 4–5 ms 后返回「user cancelled MCP tool call」，`probe_block` 没有到达服务器，因此无法计时。
+- 其余四种：**未探测，待授权**，不是「不支持」。
+
+## 13. 质量门禁
+
+```bash
+npm run gate
+```
+
+依次运行：格式检查、oxlint、文档注释（eslint）、复杂度（biome + oxlint）、依赖分层（dependency-cruiser）、类型检查、带 90% 覆盖率门槛的单元测试、构建。`npm install` 会装 pre-commit 钩子，破坏门禁的提交在本地就会被拒绝。规则和阈值见 [quality-gates.md](quality-gates.md)。
+
+## 14. 真实 Codex 演练（AC-3）
+
+`scripts/ac3-run.mjs` 只用官方 MCP 客户端连宿主端点，创建 Codex 会话，发送测试仓库 README 的「Requested work」，并要求它用协作工具：至少两个子 agent 并行，其中一个在 worktree；然后 review、合并、`npm test`。驱动会轮询 `events_wait`/`session_get`，只回答无害的待办，拒绝破坏性请求并记录，最后把事件、决定、快照、`npm test` 和 git 状态写到证据目录。
+
+```bash
+WAGVOBOT_MCP_URL=http://127.0.0.1:3001/mcp node scripts/ac3-run.mjs
+```
+
+**需要本人做的部分**（运行时测不了）：在 Claude Code 里打开界面，看 agent 树和活动流；直接指挥一个子 agent；中断一次；处理一条转给你的待办；关掉界面再打开，确认接上和补齐；导出 Markdown；记录事件到界面的延迟（NFR-5）。V-9 也在这里核对：界面能否渲染、导出能否下载、全屏按钮能否用。
+
+## 15. 已知限制
+
+- 只有 Codex 被探测和演练；其余四种只有适配器，没有启动过。
+- V-7 未测得；`wait_agent` 保持保守的默认超时。
+- 协作工具走 stdio 桥；Codex 的 HTTP MCP 工具调用在探测里被取消，运行时不用 HTTP。
+- 界面只在 Claude Code 里验收，V-9 是人工步骤。
+- 权限引擎靠 agent 发出的 tool-call 更新来判断命令；读不出命令的请求会转给用户，而不是猜。
+- 本任务没有提交、推送或改动 git 历史。
 
 ---
 
 ## English quick reference
 
-**Scope:** this repository contains **only a scaffold**: project layout, build, daemon
-lifecycle, and one minimal demo MCP App (one tool + its UI resource). There is **no
-business feature** in it.
+**Status:** the first version is implemented (runtime + daemon + MCP App UI);
+Codex has been probed and exercised end to end; the other four kinds have
+adapters only and have not been started.
 
 | Task | Command |
 | --- | --- |
-| Install | `npm install` (or `npm ci`) |
+| Install | `npm install` |
 | Build (typecheck + compile + single-file UI) | `npm run build` |
-| Start the background daemon | `npm run daemon` (also `node dist/cli.js daemon`, `npx wagvobot daemon`) |
-| Show status / PID | `npm run status` |
-| Stop the daemon | `npm run stop` |
-| Run in the foreground | `npm run serve` |
-| Verify over Streamable HTTP | `npm run verify` |
+| Start the daemon | `npm run daemon` |
+| Status / stop | `npm run status` / `npm run stop` |
+| Foreground / stdio | `npm run serve` / `npm run serve -- --stdio` |
+| Verify the MCP endpoint | `npm run verify` |
+| Agent kinds / sessions | `npm run agents` / `npm run sessions` |
+| Probe / matrix | `npm run probe -- codex` / `npm run matrix` |
+| Quality gates | `npm run gate` |
 
-Default endpoint: **`http://127.0.0.1:3001/mcp`** (loopback only, stateless mode —
-no `Mcp-Session-Id` required). Configure with `--host/--port/--path/--state-dir`
-or `WAGVOBOT_HOST/WAGVOBOT_PORT/WAGVOBOT_PATH/WAGVOBOT_STATE_DIR`.
-
-MCP host configuration (streamable HTTP):
-
-```json
-{ "mcpServers": { "wagvobot": { "type": "http", "url": "http://127.0.0.1:3001/mcp" } } }
-```
-
-Runtime state: pid file and log file in `<project>/.wagvobot/` (`wagvobot-<port>.pid`,
-`wagvobot-<port>.log`), overridable with `WAGVOBOT_STATE_DIR`.
-
-UI: React 19 + Tailwind CSS v4 + shadcn/ui on the MCP Apps `useApp` hook,
-bundled to a single, fully self-contained HTML file with `vite-plugin-singlefile`.
-The TypeScript server is run with `tsx`.
+Host endpoint: `http://127.0.0.1:3001/mcp` (loopback only, stateless). Agent
+endpoint: `/agent`, bearer token bound to the caller. State directory:
+`<project>/.wagvobot` by default, overridable with `WAGVOBOT_STATE_DIR`. User
+configuration: `~/.config/wagvobot/config.json` or `WAGVOBOT_CONFIG`.

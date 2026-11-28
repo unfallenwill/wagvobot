@@ -1,30 +1,32 @@
 /**
- * The MCP server definition.
- *
- * This is a SCAFFOLD: it registers exactly one demo tool plus the UI resource
- * that the tool renders. It contains no business behaviour — that is
- * intentionally out of scope for now.
+ * The MCP App entry of the host server (FR-U-1, FR-H-1).
  *
  * An MCP App is always two linked parts:
- *   1. a tool, whose `_meta.ui.resourceUri` points at
- *   2. a resource that serves the bundled single-file HTML UI.
+ *   1. a tool whose `_meta.ui.resourceUri` points at
+ *   2. a resource that serves the bundled single-file HTML interface.
  *
- * @file The MCP server definition of the wagvobot scaffold.
+ * The entry tool is named `wagvobot`; it replaced the scaffold's
+ * `wagvobot-demo` tool and resource (A-16). The resource is the bundle that
+ * `vite build` writes to `dist/mcp-app.html`, and it is served with a content
+ * security policy that allows no external origin at all.
+ *
+ * @file The MCP App entry of the host server.
  */
 import {
   registerAppResource,
   registerAppTool,
   RESOURCE_MIME_TYPE,
 } from "@modelcontextprotocol/ext-apps/server";
-import {
+import type {
   McpServer,
-  type CallToolResult,
-  type ReadResourceResult,
+  ReadResourceResult,
 } from "@modelcontextprotocol/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { projectRoot } from "./config.js";
+import type { RuntimeFacade } from "./runtime/runtime.js";
+import { toCallToolResult } from "./server/host-tools.js";
 
 /** Name under which the MCP server registers itself. */
 export const SERVER_NAME = "wagvobot";
@@ -32,73 +34,65 @@ export const SERVER_NAME = "wagvobot";
 /** Version of the MCP server. */
 export const SERVER_VERSION = "1.0.0";
 
+/** Name of the App entry tool (FR-U-1). */
+export const APP_TOOL_NAME = "wagvobot";
+
 /** URI of the UI resource served to the host. */
-export const UI_RESOURCE_URI = "ui://wagvobot/demo/mcp-app.html";
+export const UI_RESOURCE_URI = "ui://wagvobot/mcp-app.html";
 
 /** Location of the bundled single-file UI produced by `vite build`. */
 export const UI_HTML_PATH = path.join(projectRoot(), "dist", "mcp-app.html");
 
 /**
- * Creates a new MCP server instance with the demo tool and the UI resource.
+ * The content security policy of the UI resource.
  *
- * A fresh instance is created for every HTTP request, because the daemon
- * serves MCP Streamable HTTP in stateless mode.
- *
- * @returns A server with the demo tool and the UI resource registered.
+ * The interface makes no network request of its own: every call goes through
+ * the host bridge, so no external origin is allowed (FR-U-1, NFR-1).
  */
-export function createServer(): McpServer {
-  const server = new McpServer({
-    name: SERVER_NAME,
-    version: SERVER_VERSION,
-  });
+const UI_CSP: { connectDomains: string[]; resourceDomains: string[] } = {
+  connectDomains: [],
+  resourceDomains: [],
+};
 
-  // --- 1. the tool -------------------------------------------------------
+/**
+ * Registers the App entry tool and the UI resource.
+ *
+ * @param server - The server to register them on.
+ * @param facade - The facade the entry tool works on.
+ * @returns The server, with the entry tool and the resource on it.
+ */
+export function registerAppEntry(
+  server: McpServer,
+  facade: RuntimeFacade,
+): McpServer {
   registerAppTool(
     server,
-    "wagvobot-demo",
+    APP_TOOL_NAME,
     {
-      title: "WagvobBot Demo",
+      title: "WagvobBot",
       description:
-        "Scaffold demo tool. Echoes a message and reports basic server info. " +
-        "This repository is a skeleton project.",
+        "Opens the WagvobBot interface. With a session id it opens that session; without one it lists the sessions and their states. A host without the interface gets the same text answer.",
       inputSchema: z.object({
-        message: z
-          .string()
-          .optional()
-          .describe("Optional text that the demo tool echoes back."),
+        session_id: z.string().optional().describe("The session to open."),
       }),
-      outputSchema: z.object({
-        message: z.string(),
-        server: z.string(),
-        version: z.string(),
-        scaffold: z.boolean(),
-      }),
-      // Links this tool to the UI resource the host renders.
       _meta: { ui: { resourceUri: UI_RESOURCE_URI } },
     },
-    async (args): Promise<CallToolResult> => {
-      const structured = {
-        message: args.message ?? "hello from the wagvobot scaffold",
-        server: SERVER_NAME,
-        version: SERVER_VERSION,
-        scaffold: true,
-      };
-      return {
-        // Text fallback so that non-UI hosts still get a usable answer.
-        content: [{ type: "text", text: JSON.stringify(structured) }],
-        structuredContent: structured,
-      };
-    },
+    async (args) =>
+      toCallToolResult(
+        facade.wagvobot(
+          typeof args.session_id === "string" ? args.session_id : undefined,
+        ),
+      ),
   );
 
-  // --- 2. the UI resource ------------------------------------------------
   registerAppResource(
     server,
-    "WagvobBot Demo UI",
+    "WagvobBot UI",
     UI_RESOURCE_URI,
     {
       mimeType: RESOURCE_MIME_TYPE,
-      description: "Single-file HTML UI of the WagvobBot demo tool.",
+      description: "Single-file HTML interface of WagvobBot.",
+      _meta: { ui: { csp: UI_CSP, prefersBorder: false } },
     },
     async (): Promise<ReadResourceResult> => {
       const html = await fs.readFile(UI_HTML_PATH, "utf-8");
@@ -108,17 +102,7 @@ export function createServer(): McpServer {
             uri: UI_RESOURCE_URI,
             mimeType: RESOURCE_MIME_TYPE,
             text: html,
-            // The `_meta.ui.csp` field belongs to the CONTENT item, not to the
-            // registration config above. The demo makes no network requests,
-            // so no origin is allowed.
-            _meta: {
-              ui: {
-                csp: {
-                  connectDomains: [],
-                  resourceDomains: [],
-                },
-              },
-            },
+            _meta: { ui: { csp: UI_CSP, prefersBorder: false } },
           },
         ],
       };

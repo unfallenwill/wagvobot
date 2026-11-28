@@ -1,0 +1,1675 @@
+/**
+ * The session manager (FR-S-1..FR-S-7).
+ *
+ * A session holds the tree of its agents, their mailboxes, its limits and
+ * its event log. The manager creates the sessions, lists them, reads their
+ * snapshots and ends them.
+ *
+ * The manager never runs an agent: it asks the layer that can, through the
+ * {@link AgentStarter} seam, and records what came back. Without a starter
+ * the session is created and the intent to start the root is returned, and
+ * the milestone that wires the ACP layer fulfils it.
+ *
+ * @file The session manager of the wagvobot runtime.
+ */
+import { randomUUID } from "node:crypto";
+import { readdirSync, rmSync } from "node:fs";
+import path from "node:path";
+import {
+  EventLog,
+  createStateDirectory,
+  readSnapshot,
+  truncateText,
+  writeSnapshot,
+} from "./events.js";
+import {
+  readAgentRecords,
+  rootRecord,
+  writeAgentRecords,
+} from "./agent-record.js";
+import {
+  Board,
+  BoardError,
+  previewOf,
+  type BoardChannelState,
+  type BoardPostInput,
+  type BoardPostOutcome,
+} from "./board.js";
+import { DecisionQueue } from "./decisions.js";
+import { LimitTracker } from "./limits.js";
+import { Mailbox } from "./mailbox.js";
+import {
+  AgentTree,
+  ALIVE_STATUSES,
+  checkAdmission,
+  ROOT_PATH,
+  type AgentNode,
+} from "./tree.js";
+import { runGitSync } from "./git-environment.js";
+import { WorktreeManager, type WorktreeInfo } from "./worktree.js";
+
+/**
+ * The git state of a working directory, as the session records it.
+ */
+export interface WorkspaceGitState {
+  /** Whether the directory is inside a git repository. */
+  readonly gitRepository: boolean;
+  /** The current branch, when the repository is on one. */
+  readonly branch?: string;
+}
+
+/**
+ * Reads the git state of a working directory (FR-S-1 step 1).
+ *
+ * A directory that is not a repository, or a git command that fails, yields
+ * `gitRepository: false` and no branch; the probe never fails a session.
+ *
+ * @param workspace - The working directory of the session.
+ * @returns What the session records about its git state.
+ */
+export function readWorkspaceGitState(workspace: string): WorkspaceGitState {
+  try {
+    const inside = runGitSync(["rev-parse", "--is-inside-work-tree"], {
+      cwd: workspace,
+      timeout: 2000,
+    }).trim();
+    if (inside !== "true") return { gitRepository: false };
+    const branch = runGitSync(["branch", "--show-current"], {
+      cwd: workspace,
+      timeout: 2000,
+    }).trim();
+    return {
+      gitRepository: true,
+      ...(branch.length > 0 ? { branch } : {}),
+    };
+  } catch {
+    return { gitRepository: false };
+  }
+}
+import {
+  DEFAULT_LIMITS,
+  type AgentKind,
+  type AgentUsageReport,
+  type Limits,
+  type ReportedUsage,
+  type SessionMetadata,
+  type SessionPause,
+  type SessionState,
+  type SessionUsageReport,
+  type SpawnErrorCode,
+} from "./types.js";
+
+/**
+ * What the runtime tells the layer that runs the agents.
+ */
+export interface AgentStartIntent {
+  /** The canonical path the agent gets. */
+  readonly path: string;
+  /** The kind of agent to run. */
+  readonly kind: AgentKind;
+  /** The directory the agent works in. */
+  readonly cwd: string;
+  /** The id of the session the agent belongs to. */
+  readonly sessionId: string;
+  /** Whether the agent works in a worktree of its own. */
+  readonly worktree?: boolean;
+}
+
+/**
+ * The handle of a running agent.
+ */
+export interface AgentHandle {
+  /** The canonical path of the agent. */
+  readonly path: string;
+  /** Gives the agent something to work on. */
+  send(text: string): Promise<void>;
+  /** Stops the turn the agent is running. */
+  interrupt(): Promise<void>;
+  /** Asks the agent to leave. */
+  close(): Promise<void>;
+  /** Kills the process group at once, for a stop that overran its window. */
+  kill?(): void;
+}
+
+/**
+ * The seam that starts the agents.
+ *
+ * The runtime core does not know how an agent is started; the layer that
+ * speaks the protocol does.
+ */
+export interface AgentStarter {
+  /**
+   * Starts an agent and hands back its handle.
+   *
+   * @param intent - What to start.
+   * @param log - The log of the session, so that the starter can record the
+   *   steps of its own work.
+   * @returns The handle of the agent.
+   */
+  start(intent: AgentStartIntent, log: EventLog): Promise<AgentHandle>;
+  /**
+   * Opens an ACP session that was started before, on a new process.
+   *
+   * @param intent - What to start.
+   * @param acpSessionId - The ACP session id to load (FR-L-8).
+   * @param log - The log of the session.
+   * @returns The handle of the agent.
+   */
+  resume?(
+    intent: AgentStartIntent,
+    acpSessionId: string,
+    log: EventLog,
+  ): Promise<AgentHandle>;
+}
+
+/**
+ * The options of a session.
+ */
+export interface CreateSessionInput {
+  /** The kind of agent the session runs. */
+  readonly agentKind: AgentKind;
+  /** The working directory of the session. */
+  readonly workspace: string;
+  /** The title the user gave the session. */
+  readonly title?: string;
+  /** The limits the session starts with. */
+  readonly limits?: Partial<Limits>;
+  /** Whether the user confirmed an unmanaged root (FR-P-2, A-10). */
+  readonly confirmUnmanaged?: boolean;
+}
+
+/**
+ * Why a spawn was refused (FR-T-4).
+ */
+type SpawnRefusal = { code: SpawnErrorCode; reason: string };
+
+/**
+ * The process counts the whole daemon keeps (A-1).
+ */
+export interface GlobalAdmission {
+  /**
+   * Counts the agents alive across every session.
+   *
+   * @returns The number of living agents of the daemon.
+   */
+  alive: () => number;
+  /**
+   * The number of processes the daemon may run.
+   *
+   * @returns The global process limit.
+   */
+  limit: () => number;
+}
+
+/**
+ * One session of the runtime.
+ */
+export class Session {
+  /** The identifier the session is known by. */
+  readonly id: string;
+  /** The tree of the agents. */
+  readonly tree = new AgentTree();
+  /** The mailboxes of the agents, by their canonical path. */
+  readonly mailboxes = new Map<string, Mailbox>();
+  /** The limits and the usage of the session. */
+  readonly tracker: LimitTracker;
+  /** The event log of the session. */
+  readonly log: EventLog;
+  /** The message board of the session (FR-B-1..FR-B-7). */
+  readonly board: Board;
+  /** The items that wait for the user. */
+  readonly decisions = new DecisionQueue();
+  /** The layer that starts the agents of this session. */
+  readonly starter: AgentStarter | undefined;
+  /** What the interface shows about the session. */
+  metadata: SessionMetadata;
+  /** The worktrees the agents of the session work in. */
+  readonly worktrees: WorktreeInfo[] = [];
+
+  /**
+   * Records a worktree the session's agents work in (FR-W-2, FR-W-5).
+   *
+   * The same path is replaced rather than listed twice, so a recovered session
+   * and a live spawn cannot describe one worktree as two.
+   *
+   * @param worktree - The worktree that was created.
+   */
+  addWorktree(worktree: WorktreeInfo): void {
+    const known = this.worktrees.findIndex(
+      (tree) => tree.path === worktree.path,
+    );
+    if (known === -1) this.worktrees.push(worktree);
+    else this.worktrees[known] = worktree;
+  }
+
+  /**
+   * Finds the worktree a path belongs to.
+   *
+   * @param worktreePath - Where the worktree lives.
+   * @returns The worktree, or undefined when it is not recorded.
+   */
+  findWorktree(worktreePath: string): WorktreeInfo | undefined {
+    return this.worktrees.find((tree) => tree.path === worktreePath);
+  }
+
+  /**
+   * Forgets a worktree that was removed (FR-W-5).
+   *
+   * @param worktreePath - Where the worktree lived.
+   */
+  removeWorktree(worktreePath: string): void {
+    const found = this.worktrees.findIndex(
+      (tree) => tree.path === worktreePath,
+    );
+    if (found !== -1) this.worktrees.splice(found, 1);
+  }
+  /** The handles of the running agents, by their canonical path. */
+  readonly handles = new Map<string, AgentHandle>();
+  /** When each agent last did something, for the idle unload (FR-R-6). */
+  readonly lastActivity = new Map<string, number>();
+  /** The clock, so that the tests can decide what time it is. */
+  readonly #now: () => number;
+  /** How many agent processes the whole daemon runs (A-1). */
+  readonly #globalAlive: () => number;
+  /** How many agent processes the whole daemon may run (A-1). */
+  readonly #globalLimit: () => number;
+
+  /**
+   * Builds a session.
+   *
+   * @param id - The identifier the session is known by.
+   * @param metadata - What the interface shows about it.
+   * @param log - Where the events of the session are written.
+   * @param limits - The limits it starts with.
+   * @param starter - The layer that starts the agents, when there is one.
+   * @param now - The clock, so that the tests can decide what time it is.
+   * @param global - The process counts of the whole daemon (A-1).
+   */
+  constructor(
+    id: string,
+    metadata: SessionMetadata,
+    log: EventLog,
+    limits: Limits,
+    starter?: AgentStarter,
+    now: () => number = Date.now,
+    global: GlobalAdmission = {
+      alive: () => 0,
+      limit: () => Number.POSITIVE_INFINITY,
+    },
+  ) {
+    this.id = id;
+    this.metadata = metadata;
+    this.log = log;
+    this.board = new Board({ sink: log, now });
+    this.tracker = new LimitTracker(limits, now);
+    this.starter = starter;
+    this.#now = now;
+    this.#globalAlive = global.alive;
+    this.#globalLimit = global.limit;
+    this.mailboxes.set(ROOT_PATH, new Mailbox(ROOT_PATH));
+  }
+
+  /**
+   * The mailbox of an agent, built when it is not there yet.
+   *
+   * @param path - The canonical path of the agent.
+   * @returns The mailbox of the agent.
+   */
+  mailbox(path: string): Mailbox {
+    const known = this.mailboxes.get(path);
+    if (known) return known;
+    const created = new Mailbox(path);
+    this.mailboxes.set(path, created);
+    return created;
+  }
+
+  /**
+   * Creates a channel on the board (FR-B-4, FR-B-7).
+   *
+   * @param name - The name a channel is known by: lowercase letters, digits,
+   *   underscores and dashes.
+   * @param author - The canonical path of the creator, or `user`.
+   * @returns The channel that was created.
+   * @throws BoardError when the name is not valid or the channel exists.
+   */
+  createBoardChannel(name: string, author: string): BoardChannelState {
+    return this.board.createChannel(name, author);
+  }
+
+  /**
+   * Posts to the board and delivers the notifications it earns (FR-B-4).
+   *
+   * Every agent the post names has to be in the tree; a post that names an
+   * agent which is not there is refused rather than silently dropped. Each
+   * agent that is to be told gets `board` mail in its mailbox, which never
+   * wakes it when it is idle (FR-C-2).
+   *
+   * @param input - What to post.
+   * @returns The post and the agents that were told about it.
+   * @throws BoardError when the post or a mentioned agent is not valid.
+   */
+  postToBoard(input: BoardPostInput): BoardPostOutcome {
+    for (const mention of input.mentions ?? []) {
+      if (mention === "user" || this.tree.get(mention)) continue;
+      throw new BoardError(
+        "unknown_agent",
+        `There is no agent at ${mention} to notify.`,
+      );
+    }
+    const outcome = this.board.post(input);
+    for (const agentPath of outcome.notified) {
+      this.#deliverBoardMail(agentPath, outcome.post);
+    }
+    return outcome;
+  }
+
+  /**
+   * Writes a summary of the runtime into the `runtime` channel (FR-B-3).
+   *
+   * The summary is attributed to the agent it is about, or to the root when
+   * it is about the session. It notifies nobody, and it carries the event it
+   * was derived from, so that a rebuild from the log does not duplicate it.
+   *
+   * @param text - What the runtime did.
+   * @param sourceSeq - The event the summary is derived from.
+   * @param about - The agent the summary is about; the root by default.
+   * @returns The post that was written.
+   */
+  postRuntimeSummary(
+    text: string,
+    sourceSeq?: number,
+    about: string = ROOT_PATH,
+  ): BoardPostOutcome["post"] {
+    return this.board.post({
+      author: about,
+      body: text,
+      channel: "runtime",
+      system: true,
+      ...(sourceSeq === undefined ? {} : { sourceSeq }),
+    }).post;
+  }
+
+  /**
+   * Puts `board` mail into the mailbox of an agent (FR-B-4, FR-C-2).
+   *
+   * @param agentPath - The canonical path of the agent.
+   * @param post - The post the mail is about.
+   */
+  #deliverBoardMail(agentPath: string, post: BoardPostOutcome["post"]): void {
+    const node = this.tree.get(agentPath);
+    if (!node) return;
+    this.mailbox(agentPath).post(
+      "board",
+      {
+        event: "board.post",
+        channel: post.channel,
+        thread: post.thread,
+        post: post.id,
+        author: post.author,
+        preview: previewOf(post.body),
+      },
+      node.status === "running",
+    );
+  }
+
+  /**
+   * Changes the state of the session and records it.
+   *
+   * @param state - The state the session is in.
+   * @param error - Why the session failed, when it failed.
+   */
+  setState(state: SessionState, error?: string): void {
+    this.metadata = {
+      ...this.metadata,
+      state,
+      updatedAt: new Date().toISOString(),
+      ...(error ? { error } : {}),
+    };
+    this.log.append("session.state", undefined, {
+      state,
+      ...(error ? { error } : {}),
+    });
+  }
+
+  /**
+   * Marks the root of the session as unmanaged (FR-P-2).
+   *
+   * The children of the root inherit the mark, because it lives on the
+   * session.
+   *
+   * @param reason - Why the agent cannot be governed.
+   */
+  markUnmanaged(reason: string): void {
+    if (this.metadata.unmanaged === true) return;
+    this.metadata = {
+      ...this.metadata,
+      unmanaged: true,
+      unmanagedReason: reason,
+      updatedAt: new Date().toISOString(),
+    };
+    this.log.append("agent.unmanaged", ROOT_PATH, { reason });
+    this.writeSnapshot();
+  }
+
+  /**
+   * Remembers that an agent did something just now (FR-R-6).
+   *
+   * @param path - The canonical path of the agent.
+   */
+  touch(path: string): void {
+    this.lastActivity.set(path, this.#now());
+  }
+
+  /**
+   * The usage of the session and of every agent (FR-R-3).
+   *
+   * An agent that reported nothing is listed with `reported: false`; the
+   * interface shows it as "not reported".
+   *
+   * @returns The tokens, the cost and the context of every agent.
+   */
+  usageReport(): SessionUsageReport {
+    const agents: AgentUsageReport[] = this.tree.list().map((node) => {
+      const usage = this.tracker.usageOf(node.path);
+      const context = this.tracker.contextOf(node.path);
+      return {
+        path: node.path,
+        ...usage,
+        ...(context ? { context } : {}),
+      };
+    });
+    return { ...this.tracker.totals, agents };
+  }
+
+  /**
+   * Records the usage an agent reported and pauses the session when a limit
+   * is reached (FR-R-3, FR-R-5).
+   *
+   * @param path - The canonical path of the agent.
+   * @param usage - The usage the agent reported.
+   * @returns Whether the report paused the session.
+   */
+  recordUsage(path: string, usage: ReportedUsage): boolean {
+    this.tracker.recordUsage(path, usage);
+    this.touch(path);
+    return this.checkBudget();
+  }
+
+  /**
+   * Pauses the session when a limit has been reached (FR-R-5).
+   *
+   * Every running turn is cancelled, the pause is recorded with the summary
+   * of the runtime channel and the snapshot carries the pause data.
+   *
+   * @returns Whether the session was paused by this call.
+   */
+  checkBudget(): boolean {
+    if (this.metadata.state === "ended" || this.metadata.state === "paused") {
+      return false;
+    }
+    const reason = this.tracker.exhaustedBy();
+    if (!reason) return false;
+    const summary =
+      `The session reached its ${reason} limit and was paused; ` +
+      "the running turns were cancelled. Raise the limit with " +
+      "session_set_limits to continue, or end the session.";
+    const pause: SessionPause = {
+      reason,
+      since: new Date(this.#now()).toISOString(),
+      summary,
+    };
+    this.metadata = { ...this.metadata, paused: pause };
+    const pausedEvent = this.log.append("session.paused", undefined, {
+      reason,
+      summary,
+      channel: "runtime",
+      usage: this.usageReport(),
+      limits: this.tracker.limits,
+    });
+    this.postRuntimeSummary(summary, pausedEvent.seq);
+    for (const handle of this.handles.values()) {
+      void handle.interrupt().catch(() => undefined);
+    }
+    this.setState("paused");
+    this.writeSnapshot();
+    return true;
+  }
+
+  /**
+   * Returns a paused session to `idle` when its limits allow it (FR-R-5).
+   *
+   * @returns Whether the session was resumed.
+   */
+  resumePaused(): boolean {
+    if (this.metadata.state !== "paused") return false;
+    if (this.tracker.exhausted) return false;
+    const { paused: _paused, ...rest } = this.metadata;
+    void _paused;
+    this.metadata = rest;
+    this.log.append("session.resumed", undefined, { reason: "limits_raised" });
+    this.setState("idle");
+    this.writeSnapshot();
+    return true;
+  }
+
+  /**
+   * Records every unread piece of mail in the event log (FR-C-3).
+   *
+   * The record is what lets the next daemon put the unread mail back into the
+   * mailbox of the agent.
+   */
+  recordUnread(): void {
+    for (const [agentPath, mailbox] of this.mailboxes) {
+      for (const item of mailbox.peek()) {
+        this.log.append("mailbox.unread", agentPath, {
+          id: item.id,
+          kind: item.kind,
+          payload: item.payload,
+          at: item.at,
+        });
+      }
+    }
+  }
+
+  /**
+   * Spawns a child agent in a session (FR-T-3).
+   *
+   * The admission is checked first and a refusal is final; the child is
+   * started through the starter of the session.
+   *
+   * @param parentPath - The canonical path of the parent.
+   * @param taskName - The path segment the new agent gets; lowercase letters,
+   *   digits and underscores.
+   * @param message - What the agent is to do.
+   * @param worktree - Whether the agent works in a worktree of its own.
+   * @returns The path of the new agent, or the code that refused it.
+   */
+  async spawn(
+    parentPath: string,
+    taskName: string,
+    message: string,
+    worktree = false,
+  ): Promise<
+    { path: string; status: string } | { code: SpawnErrorCode; reason: string }
+  > {
+    if (this.metadata.state === "paused" || this.tracker.exhausted) {
+      return {
+        code: "budget_exhausted",
+        reason: "The session is paused because its budget is spent.",
+      };
+    }
+    const admitted = this.#admitForSpawn(parentPath);
+    if ("code" in admitted) return admitted;
+    if (this.#globalAlive() >= this.#globalLimit()) {
+      return {
+        code: "capacity_exceeded",
+        reason: `The daemon may run ${this.#globalLimit()} agent processes.`,
+      };
+    }
+    const node = this.#addNode(admitted.parent, taskName);
+    if ("code" in node) return node;
+    const spawned = this.log.append("agent.spawned", node.path, {
+      kind: node.kind,
+      worktree,
+    });
+    this.postRuntimeSummary(
+      `The agent ${node.path} (${node.kind}) was spawned.`,
+      spawned.seq,
+      node.path,
+    );
+    return this.#startChild(node, message, worktree);
+  }
+
+  /**
+   * Checks whether a child of an agent may be admitted (FR-R-1).
+   *
+   * @param parentPath - The canonical path of the parent.
+   * @returns The node of the parent, or the code and reason of the refusal.
+   */
+  #admitForSpawn(parentPath: string): { parent: AgentNode } | SpawnRefusal {
+    const parent = this.tree.get(parentPath);
+    if (!parent) {
+      return {
+        code: "unknown_agent_kind",
+        reason: `There is no agent at ${parentPath}.`,
+      };
+    }
+    const admission = checkAdmission(
+      this.tree,
+      this.tracker.limits,
+      parent.depth + 1,
+      this.tracker.runningCount,
+    );
+    if (!admission.ok) {
+      return {
+        code: admission.code ?? "start_failed",
+        reason: admission.reason ?? "the limits are reached",
+      };
+    }
+    return { parent };
+  }
+
+  /**
+   * Adds the node of a new child to the tree.
+   *
+   * @param parent - The node of the parent.
+   * @param taskName - The path segment the new agent gets.
+   * @returns The node of the new agent, or the code and reason of the refusal.
+   */
+  #addNode(parent: AgentNode, taskName: string): AgentNode | SpawnRefusal {
+    try {
+      return this.tree.addChild(parent.path, taskName, parent.kind);
+    } catch (error) {
+      return {
+        code: "unknown_agent_kind",
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  /**
+   * Starts a node that was admitted and gives it its first task (FR-T-3).
+   *
+   * @param node - The node of the new agent.
+   * @param message - What the agent is to do.
+   * @param worktree - Whether the agent works in a worktree of its own.
+   * @returns The path and state of the agent, or the code that refused it.
+   */
+  async #startChild(
+    node: AgentNode,
+    message: string,
+    worktree: boolean,
+  ): Promise<{ path: string; status: string } | SpawnRefusal> {
+    if (!this.starter) {
+      this.mailbox(node.path).post("task", { text: message }, false);
+      return { path: node.path, status: node.status };
+    }
+    try {
+      const handle = await this.starter.start(
+        {
+          path: node.path,
+          kind: node.kind,
+          cwd: this.metadata.workspace,
+          sessionId: this.id,
+          ...(worktree ? { worktree: true } : {}),
+        },
+        this.log,
+      );
+      this.handles.set(node.path, handle);
+      // The task description is the first input of the new agent (FR-T-3).
+      void handle.send(message).catch(() => undefined);
+      this.tree.setStatus(node.path, "running");
+      this.log.append("agent.status", node.path, { status: "running" });
+      return { path: node.path, status: "running" };
+    } catch (error) {
+      this.tree.setStatus(node.path, "errored");
+      this.log.append("agent.status", node.path, { status: "errored" });
+      const code = (error as { code?: unknown }).code;
+      return {
+        code:
+          code === "worktree_unavailable"
+            ? "worktree_unavailable"
+            : "start_failed",
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  /**
+   * Writes the metadata snapshot of the session.
+   *
+   * The snapshot carries the usage and the active time as they stand, so that
+   * a list read from disk shows the numbers without replaying the log
+   * (FR-L-3, FR-R-3).
+   *
+   * @returns The path of the snapshot.
+   */
+  writeSnapshot(): string {
+    this.metadata = {
+      ...this.metadata,
+      activeTimeMs: this.tracker.activeTimeMs,
+      usage: this.usageReport(),
+    };
+    return writeSnapshot(path.dirname(this.log.file), this.metadata);
+  }
+
+  /**
+   * The directory the session keeps its files in.
+   *
+   * @returns Where the event log and the records live.
+   */
+  get directory(): string {
+    return path.dirname(this.log.file);
+  }
+}
+
+/**
+ * How the manager of the sessions is set up.
+ */
+export interface SessionManagerOptions {
+  /** The state directory the sessions live in. */
+  readonly stateDir: string;
+  /** The layer that starts the agents, when there is one. */
+  readonly starter?: AgentStarter;
+  /** The clock, so that the tests can decide what time it is. */
+  readonly now?: () => number;
+  /** Looks a kind of agent up, to enforce the unmanaged rule (FR-P-2). */
+  readonly resolveKind?: (
+    kind: string,
+  ) => { askFirst: { source: string; reason?: string } } | null;
+  /** How many agent processes the whole daemon may run (A-1). */
+  readonly globalProcessLimit?: number;
+  /** Whether a kind can load an ACP session again (V-5, FR-L-8, FR-R-6). */
+  readonly supportsResume?: (kind: string) => boolean;
+  /** The manager of the worktrees, so a delete can check and discard them. */
+  readonly worktrees?: WorktreeManager;
+}
+
+/**
+ * The bounds of a graceful stop (FR-L-7).
+ */
+export interface ShutdownOptions {
+  /** How long the agents have to leave before the rest is killed. */
+  readonly timeoutMs?: number;
+  /** Why the daemon is stopping, as the events name it. */
+  readonly reason?: string;
+}
+
+/**
+ * The manager of the sessions of the runtime.
+ */
+export class SessionManager {
+  /** The state directory the sessions live in. */
+  readonly #stateDir: string;
+  /** The layer that starts the agents, when there is one. */
+  starter: AgentStarter | undefined;
+
+  /** The clock, so that the tests can decide what time it is. */
+  readonly #now: () => number;
+  /** The sessions that are open, by their id. */
+  readonly #sessions = new Map<string, Session>();
+  /** Looks a kind of agent up, to enforce the unmanaged rule (FR-P-2). */
+  readonly #resolveKind:
+    | ((
+        kind: string,
+      ) => { askFirst: { source: string; reason?: string } } | null)
+    | undefined;
+  /** How many agent processes the whole daemon may run (A-1). */
+  #globalProcessLimit: number;
+  /** Whether a kind can load an ACP session again (V-5). */
+  readonly #supportsResume: ((kind: string) => boolean) | undefined;
+  /** The manager of the worktrees (FR-W-5, FR-S-7). */
+  readonly #worktrees: WorktreeManager;
+
+  /**
+   * Builds the manager.
+   *
+   * @param options - How the manager is set up.
+   */
+  constructor(options: SessionManagerOptions) {
+    this.#stateDir = options.stateDir;
+    this.starter = options.starter;
+    this.#now = options.now ?? Date.now;
+    this.#resolveKind = options.resolveKind;
+    this.#globalProcessLimit =
+      options.globalProcessLimit ?? Number.POSITIVE_INFINITY;
+    this.#supportsResume = options.supportsResume;
+    this.#worktrees = options.worktrees ?? new WorktreeManager(this.#stateDir);
+  }
+
+  /**
+   * Whether a kind can load an ACP session again (V-5).
+   *
+   * @param kind - The kind of agent.
+   * @returns Whether the probe cache says the kind supports loading.
+   */
+  supportsResume(kind: string): boolean {
+    return this.#supportsResume?.(kind) ?? false;
+  }
+
+  /**
+   * How many agent processes the whole daemon may run (A-1).
+   *
+   * @returns How many agents may run at once across every session.
+   */
+  get globalProcessLimit(): number {
+    return this.#globalProcessLimit;
+  }
+
+  /**
+   * How many agents are alive across every session (A-1).
+   *
+   * @returns The number of living agents of the daemon.
+   */
+  totalAlive(): number {
+    let alive = 0;
+    for (const session of this.#sessions.values()) {
+      alive += session.tree.aliveCount();
+    }
+    return alive;
+  }
+
+  /**
+   * The process counts a session uses for its admission (A-1).
+   *
+   * @returns The global alive count and the global limit.
+   */
+  #globalAdmission(): { alive: () => number; limit: () => number } {
+    return {
+      alive: () => this.totalAlive(),
+      limit: () => this.#globalProcessLimit,
+    };
+  }
+
+  /**
+   * The directory the sessions live in.
+   *
+   * @returns The path of the directory.
+   */
+  get directory(): string {
+    return path.join(this.#stateDir, "sessions");
+  }
+
+  /**
+   * Creates a session (FR-S-1).
+   *
+   * The steps are: the working directory and its git state are recorded, the
+   * root is admitted and started, and the session goes to `idle`. When the
+   * agent cannot be started the session goes to `error` with the reason, and
+   * it can be retried.
+   *
+   * @param input - What the session is.
+   * @returns The session that was created.
+   */
+  async create(input: CreateSessionInput): Promise<Session> {
+    const adapter = this.#admitKind(input);
+    const id = this.#newId();
+    createStateDirectory(this.directory);
+    const directory = path.join(this.directory, id);
+    createStateDirectory(directory);
+    const log = new EventLog(directory);
+    const limits: Limits = { ...DEFAULT_LIMITS, ...input.limits };
+    const git = readWorkspaceGitState(input.workspace);
+    const metadata = this.#metadataFor(id, input, limits, adapter, git);
+    const session = new Session(
+      id,
+      metadata,
+      log,
+      limits,
+      this.starter,
+      this.#now,
+      this.#globalAdmission(),
+    );
+    this.#sessions.set(id, session);
+    log.append("session.created", undefined, {
+      workspace: input.workspace,
+      agentKind: input.agentKind,
+      title: metadata.title,
+      gitRepository: git.gitRepository,
+      ...(git.branch === undefined ? {} : { branch: git.branch }),
+    });
+    session.board.ensureDefaults(true);
+    const root = session.tree.addRoot(input.agentKind);
+    const spawned = log.append("agent.spawned", root.path, {
+      kind: input.agentKind,
+    });
+    session.postRuntimeSummary(
+      `The root agent ${root.path} (${input.agentKind}) was spawned.`,
+      spawned.seq,
+      root.path,
+    );
+    await this.#startRoot(session, root, input.workspace);
+    session.writeSnapshot();
+    return session;
+  }
+
+  /**
+   * Starts the root of a session.
+   *
+   * @param session - The session to start.
+   * @param root - The node of the root.
+   * @param workspace - The working directory of the session.
+   */
+  async #startRoot(
+    session: Session,
+    root: AgentNode,
+    workspace: string,
+  ): Promise<void> {
+    if (!this.starter) {
+      // The layer that starts the agents is not there yet: the session waits
+      // in the state it was created in.
+      return;
+    }
+    try {
+      const handle = await this.starter.start(
+        {
+          path: root.path,
+          kind: session.metadata.agentKind as AgentKind,
+          cwd: workspace,
+          sessionId: session.id,
+        },
+        session.log,
+      );
+      session.handles.set(root.path, handle);
+      // The root was started but no turn is running: the agent is idle.
+      session.tree.setStatus(root.path, "completed");
+      session.touch(root.path);
+      session.setState("idle");
+    } catch (error) {
+      const code = (error as { code?: number }).code;
+      const reason =
+        code === -32000
+          ? "The agent is not signed in; sign in with the agent's own command."
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      session.tree.setStatus(root.path, "errored");
+      session.setState("error", reason);
+      session.log.append("session.state", undefined, {
+        state: "error",
+        reason,
+        code: code ?? null,
+      });
+    }
+  }
+
+  /**
+   * Checks that a session may run this kind of agent (FR-P-2, A-10).
+   *
+   * @param input - What the session is.
+   * @returns The adapter of the kind, when there is one.
+   * @throws Error when the kind is unknown or needs the user's confirmation.
+   */
+  #admitKind(
+    input: CreateSessionInput,
+  ): { askFirst: { source: string; reason?: string } } | null {
+    const adapter = this.#resolveKind?.(String(input.agentKind)) ?? null;
+    if (this.#resolveKind && !adapter) {
+      throw Object.assign(
+        new Error(`There is no agent kind "${input.agentKind}".`),
+        { code: "unknown_agent_kind" },
+      );
+    }
+    if (
+      adapter?.askFirst.source === "none" &&
+      input.confirmUnmanaged !== true
+    ) {
+      throw Object.assign(
+        new Error(
+          `The agent kind "${input.agentKind}" cannot be governed by the ` +
+            "permission rules; create the session again with " +
+            "confirm_unmanaged: true to use it anyway.",
+        ),
+        { code: "unmanaged_confirmation_required" },
+      );
+    }
+    return adapter;
+  }
+
+  /**
+   * Builds the metadata of a new session.
+   *
+   * @param id - The identifier the session gets.
+   * @param input - What the session is.
+   * @param limits - The limits it starts with.
+   * @param adapter - The adapter of its kind, when there is one.
+   * @param git - The git state of the working directory.
+   * @returns The metadata the snapshot holds.
+   */
+  #metadataFor(
+    id: string,
+    input: CreateSessionInput,
+    limits: Limits,
+    adapter: { askFirst: { source: string; reason?: string } } | null,
+    git: WorkspaceGitState,
+  ): SessionMetadata {
+    const unmanaged = adapter?.askFirst.source === "none";
+    const reason = adapter?.askFirst.reason;
+    return {
+      id,
+      title: input.title ?? id,
+      agentKind: input.agentKind,
+      workspace: input.workspace,
+      state: "starting",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      pendingCount: 0,
+      gitRepository: git.gitRepository,
+      ...(git.branch === undefined ? {} : { branch: git.branch }),
+      limits: { ...limits },
+      ...(unmanaged ? { unmanaged: true } : {}),
+      ...(unmanaged && reason ? { unmanagedReason: reason } : {}),
+    };
+  }
+
+  /**
+   * The id of a new session.
+   *
+   * @returns The id.
+   */
+  #newId(): string {
+    const stamp = this.#now().toString(36);
+    const noise = randomUUID().slice(0, 8);
+    return `s-${stamp}-${noise}`;
+  }
+
+  /**
+   * The sessions that are open.
+   *
+   * @returns The metadata of the sessions, the most recently active first.
+   */
+  list(): SessionMetadata[] {
+    return [...this.#sessions.values()]
+      .map((session) => session.metadata)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  /**
+   * The sessions that are on disk, including the ones of an earlier run.
+   *
+   * @returns The metadata of the sessions, the most recently active first.
+   */
+  listPersisted(): SessionMetadata[] {
+    const found: SessionMetadata[] = [];
+    let ids: string[];
+    try {
+      ids = readdirSync(this.directory);
+    } catch {
+      return found;
+    }
+    for (const id of ids) {
+      const metadata = readSnapshot(path.join(this.directory, id));
+      if (metadata) found.push(metadata);
+    }
+    return found.sort((left, right) =>
+      right.updatedAt.localeCompare(left.updatedAt),
+    );
+  }
+
+  /**
+   * Looks a session up.
+   *
+   * @param id - The identifier the session is known by.
+   * @returns The session, or null when there is none.
+   */
+  get(id: string): Session | null {
+    return this.#sessions.get(id) ?? null;
+  }
+
+  /**
+   * The snapshot of a session.
+   *
+   * @param id - The identifier the session is known by.
+   * @returns What the interface shows about it, or null when there is none.
+   */
+  snapshot(id: string): SessionMetadata | null {
+    return (
+      this.#sessions.get(id)?.metadata ??
+      readSnapshot(path.join(this.directory, id))
+    );
+  }
+
+  /**
+   * Gives the manager the layer that starts the agents.
+   *
+   * The layer needs the resident state, and the state holds this manager, so
+   * the starter is given after both are built.
+   *
+   * @param starter - The layer that starts the agents.
+   */
+  setStarter(starter: AgentStarter): void {
+    (this as { starter?: AgentStarter }).starter = starter;
+    // A session that was created before the layer was wired still has to see
+    // it, because the daemon wires the layer and the state in either order.
+    for (const session of this.#sessions.values()) {
+      (session as { starter?: AgentStarter }).starter = starter;
+    }
+  }
+
+  /**
+   * Changes the limits of a session.
+   *
+   * @param id - The identifier the session is known by.
+   * @param changes - The limits to change.
+   * @returns The limits that are in force, or null when there is no session.
+   */
+  setLimits(id: string, changes: Partial<Limits>): Limits | null {
+    const session = this.#sessions.get(id);
+    if (!session) return null;
+    const limits = session.tracker.setLimits(changes);
+    session.metadata = { ...session.metadata, limits: { ...limits } };
+    session.log.append("session.limits", undefined, { limits });
+    // Raising a limit is the way out of the paused state (FR-R-5): when the
+    // session is no longer over budget, it goes back to idle with its agents.
+    if (session.metadata.state === "paused") session.resumePaused();
+    session.writeSnapshot();
+    return limits;
+  }
+
+  /**
+   * Asks whether a new agent may be admitted to a session.
+   *
+   * @param session - The session the agent would join.
+   * @param depth - How deep the agent would be.
+   * @returns Whether the agent may be admitted, and why not.
+   */
+  admit(
+    session: Session,
+    depth: number,
+  ): {
+    ok: boolean;
+    code?: SpawnErrorCode;
+    reason?: string;
+  } {
+    return checkAdmission(
+      session.tree,
+      session.tracker.limits,
+      depth,
+      session.tracker.runningCount,
+    );
+  }
+
+  /**
+   * Ends a session (FR-S-6).
+   *
+   * The turns are cancelled, the agents are closed and the worktrees are
+   * kept: they are listed for the user (FR-W-6).
+   *
+   * @param id - The identifier the session is known by.
+   * @returns Whether there was a session to end.
+   */
+  async stop(id: string): Promise<boolean> {
+    const session = this.#sessions.get(id);
+    if (!session) return false;
+    for (const handle of session.handles.values()) {
+      await handle.interrupt().catch(() => undefined);
+      await handle.close().catch(() => undefined);
+    }
+    session.handles.clear();
+    session.decisions.answerAll({});
+    session.recordUnread();
+    this.#clearRecordPids(session, "session_stopped");
+    session.setState("ended");
+    session.writeSnapshot();
+    return true;
+  }
+
+  /**
+   * Stops every session the way the daemon stops (FR-L-7).
+   *
+   * The turns are cancelled, every agent is asked to leave through its
+   * adapter's shutdown plan, and whatever is left after the overall window is
+   * killed. The sessions end up `idle` and their surviving agents are marked
+   * `interrupted` with the reason of the stop.
+   *
+   * @param options - The window and the reason of the stop.
+   * @returns Nothing; every session has stopped when the call returns.
+   */
+  async shutdownAll(options: ShutdownOptions = {}): Promise<void> {
+    const timeoutMs = options.timeoutMs ?? 8000;
+    const reason = options.reason ?? "daemon_stop";
+    await Promise.all(
+      [...this.#sessions.values()].map((session) =>
+        this.#shutdownSession(session, timeoutMs, reason),
+      ),
+    );
+  }
+
+  /**
+   * Stops one session for the daemon (FR-L-7).
+   *
+   * @param session - The session to stop.
+   * @param timeoutMs - How long its agents have to leave.
+   * @param reason - Why the daemon is stopping.
+   */
+  async #shutdownSession(
+    session: Session,
+    timeoutMs: number,
+    reason: string,
+  ): Promise<void> {
+    if (session.metadata.state === "ended") {
+      session.writeSnapshot();
+      return;
+    }
+    const handles = [...session.handles.entries()];
+    await Promise.all(
+      handles.map(([, handle]) => handle.interrupt().catch(() => undefined)),
+    );
+    const timedOut = await this.#closeWithin(handles, timeoutMs);
+    if (timedOut) {
+      for (const [, handle] of handles) handle.kill?.();
+    }
+    session.handles.clear();
+    session.decisions.answerAll({});
+    const interruptedAt = new Date(this.#now()).toISOString();
+    for (const node of session.tree.list()) {
+      if (!ALIVE_STATUSES.includes(node.status)) continue;
+      session.tree.setStatus(node.path, "interrupted");
+      session.log.append("agent.status", node.path, {
+        status: "interrupted",
+        reason,
+      });
+    }
+    session.recordUnread();
+    session.metadata = {
+      ...session.metadata,
+      interrupted: true,
+      interruptedAt,
+    };
+    session.setState("idle");
+    session.log.append("daemon.stopped", undefined, { reason });
+    this.#clearRecordPids(session, reason);
+    session.writeSnapshot();
+  }
+
+  /**
+   * Closes the handles of a session within one overall window.
+   *
+   * @param handles - The handles to close.
+   * @param timeoutMs - How long they have to leave.
+   * @returns Whether the window ran out with a handle still open.
+   */
+  async #closeWithin(
+    handles: readonly [string, AgentHandle][],
+    timeoutMs: number,
+  ): Promise<boolean> {
+    if (handles.length === 0) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const closed = Promise.all(
+      handles.map(([, handle]) => handle.close().catch(() => undefined)),
+    ).then(() => false);
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), timeoutMs);
+    });
+    try {
+      return await Promise.race([closed, timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Forgets the process ids of a session that no longer runs agents.
+   *
+   * @param session - The session whose processes are gone.
+   * @param reason - Why they are gone, for the record.
+   */
+  #clearRecordPids(session: Session, reason: string): void {
+    const records = readAgentRecords(session.directory);
+    if (records.length === 0) return;
+    const cleared = records.map((record) => {
+      const { pid: _pid, pgid: _pgid, ...rest } = record;
+      void _pid;
+      void _pgid;
+      const interrupted =
+        record.status !== "unknown" && ALIVE_STATUSES.includes(record.status);
+      return {
+        ...rest,
+        status: interrupted ? ("interrupted" as const) : record.status,
+      };
+    });
+    void reason;
+    writeAgentRecords(session.directory, cleared);
+  }
+
+  /**
+   * Opens a session that was persisted by an earlier daemon (FR-L-8).
+   *
+   * The caller rebuilds the tree from the event log; this puts the session
+   * back into the manager so that the server tier can use it.
+   *
+   * @param id - The identifier the session is known by.
+   * @param metadata - What the snapshot says about it.
+   * @param log - Its event log.
+   * @param limits - The limits it runs with.
+   * @returns The restored session.
+   */
+  restore(
+    id: string,
+    metadata: SessionMetadata,
+    log: EventLog,
+    limits: Limits,
+  ): Session {
+    const session = new Session(
+      id,
+      metadata,
+      log,
+      limits,
+      this.starter,
+      this.#now,
+      this.#globalAdmission(),
+    );
+    this.#sessions.set(id, session);
+    return session;
+  }
+
+  /**
+   * Continues a session that was paused or interrupted (FR-L-8, FR-S-5).
+   *
+   * A paused session whose limits allow it simply goes back to `idle` with
+   * its agents. An interrupted session gets its root back: the original ACP
+   * session when the kind can load one, otherwise a fresh process that is
+   * given a digest of the session so far. Other agents are not restarted.
+   *
+   * @param id - The identifier the session is known by.
+   * @returns How the session was continued, or null when there is no such
+   *   session.
+   */
+  async resume(
+    id: string,
+  ): Promise<{ resumed: boolean; mode: "load" | "fresh" } | null> {
+    const session = this.#sessions.get(id);
+    if (!session) return null;
+    if (session.metadata.state === "paused") {
+      return { resumed: session.resumePaused(), mode: "load" };
+    }
+    if (session.handles.get(ROOT_PATH)) {
+      return this.#resumeLiveRoot(session);
+    }
+    return this.#resumeRoot(session);
+  }
+
+  /**
+   * Continues a session whose root process is still there (FR-S-5).
+   *
+   * @param session - The session to continue.
+   * @returns The outcome of the continuation.
+   */
+  #resumeLiveRoot(session: Session): {
+    resumed: boolean;
+    mode: "load" | "fresh";
+  } {
+    session.setState("idle");
+    session.metadata = {
+      ...session.metadata,
+      interrupted: false,
+      updatedAt: new Date(this.#now()).toISOString(),
+    };
+    session.writeSnapshot();
+    return { resumed: true, mode: "load" };
+  }
+
+  /**
+   * Starts the root of an interrupted session again (FR-L-8).
+   *
+   * @param session - The session to continue.
+   * @returns The outcome of the continuation.
+   */
+  async #resumeRoot(
+    session: Session,
+  ): Promise<{ resumed: boolean; mode: "load" | "fresh" }> {
+    const intent: AgentStartIntent = {
+      path: ROOT_PATH,
+      kind: session.metadata.agentKind as AgentKind,
+      cwd: session.metadata.workspace,
+      sessionId: session.id,
+    };
+    if (await this.#tryLoad(session, intent)) {
+      return { resumed: true, mode: "load" };
+    }
+    if (!this.starter) {
+      session.setState("idle");
+      return { resumed: false, mode: "fresh" };
+    }
+    const handle = await this.starter.start(intent, session.log);
+    const outcome = this.#resumedWith(session, handle, "fresh");
+    session.touch(ROOT_PATH);
+    void handle.send(this.#digest(session)).catch(() => undefined);
+    return outcome;
+  }
+
+  /**
+   * Tries to load the ACP session the record names (FR-L-8, V-5).
+   *
+   * @param session - The session to continue.
+   * @param intent - What to start.
+   * @returns Whether the root was loaded.
+   */
+  async #tryLoad(session: Session, intent: AgentStartIntent): Promise<boolean> {
+    const stored = rootRecord(session.directory)?.acpSessionId;
+    if (!stored) return false;
+    if (!this.supportsResume(session.metadata.agentKind)) return false;
+    if (typeof this.starter?.resume !== "function") return false;
+    try {
+      const handle = await this.starter.resume(intent, stored, session.log);
+      this.#resumedWith(session, handle, "load");
+      return true;
+    } catch {
+      // The agent refused the load; the fresh route is the fallback.
+      return false;
+    }
+  }
+
+  /**
+   * Attaches a new root handle and settles the session around it.
+   *
+   * @param session - The session that was continued.
+   * @param handle - The handle of the new root process.
+   * @param mode - How the root was continued.
+   * @returns The outcome the caller reports.
+   */
+  #resumedWith(
+    session: Session,
+    handle: AgentHandle,
+    mode: "load" | "fresh",
+  ): { resumed: boolean; mode: "load" | "fresh" } {
+    session.handles.set(ROOT_PATH, handle);
+    session.tree.setStatus(ROOT_PATH, "completed");
+    session.metadata = {
+      ...session.metadata,
+      interrupted: false,
+      resumeMode: mode,
+      updatedAt: new Date(this.#now()).toISOString(),
+    };
+    session.log.append("agent.status", ROOT_PATH, { status: "completed" });
+    session.log.append("agent.resumed", ROOT_PATH, { mode });
+    session.setState("idle");
+    session.writeSnapshot();
+    return { resumed: true, mode };
+  }
+
+  /**
+   * The digest a fresh root is given in place of an ACP session (A-13).
+   *
+   * @param session - The session whose past is summarised.
+   * @returns The opening material, cut short to a bounded size.
+   */
+  #digest(session: Session): string {
+    const tree = session.tree
+      .list()
+      .map((node) => `${node.path} (${node.status})`)
+      .join(", ");
+    const recent = session.log
+      .readAll()
+      .filter((event) => event.agent !== undefined)
+      .slice(-20)
+      .map((event) => `${event.seq} ${event.type} ${event.agent ?? ""}`.trim());
+    return truncateText(
+      [
+        "# Restart digest",
+        "This session was interrupted when the daemon stopped and has been",
+        "started again as a fresh root. Here is what happened before.",
+        `- Working directory: ${session.metadata.workspace}`,
+        `- Agent kind: ${session.metadata.agentKind}`,
+        `- Tree: ${tree}`,
+        `- Recent activity: ${recent.join("; ")}`,
+        "- Message board: no highlights are available yet.",
+      ].join("\n"),
+    ) as string;
+  }
+
+  /**
+   * How long an idle agent of a session may live before it is unloaded.
+   *
+   * The unload is off by default and only turns on when it is configured AND
+   * the probe cache says the kind can load an ACP session again (FR-R-6,
+   * A-12).
+   *
+   * @param session - The session to look at.
+   * @returns The idle window in milliseconds, or null when unloading is off.
+   */
+  idleUnloadWindow(session: Session): number | null {
+    const idleMs = session.tracker.limits.idleUnloadMs;
+    if (idleMs === undefined || idleMs <= 0) return null;
+    if (!this.supportsResume(session.metadata.agentKind)) return null;
+    return idleMs;
+  }
+
+  /**
+   * Unloads the agents that have been idle long enough (FR-R-6).
+   *
+   * Their process is closed, but their status and their unread mail stay: the
+   * record only loses the process ids, so nothing is lost.
+   *
+   * @param now - The current time, for the tests.
+   * @returns The canonical paths of the agents that were unloaded.
+   */
+  async unloadIdleAgents(now: number = this.#now()): Promise<string[]> {
+    const unloaded: string[] = [];
+    for (const session of this.#sessions.values()) {
+      const window = this.idleUnloadWindow(session);
+      if (window === null) continue;
+      unloaded.push(...(await this.#unloadSession(session, window, now)));
+    }
+    return unloaded;
+  }
+
+  /**
+   * Unloads the idle agents of one session (FR-R-6).
+   *
+   * @param session - The session to look at.
+   * @param window - How long an agent may be idle.
+   * @param now - The current time.
+   * @returns The canonical paths of the agents that were unloaded.
+   */
+  async #unloadSession(
+    session: Session,
+    window: number,
+    now: number,
+  ): Promise<string[]> {
+    const unloaded: string[] = [];
+    for (const [path, handle] of session.handles) {
+      if (!this.#isIdleLongEnough(session, path, window, now)) continue;
+      await handle.close().catch(() => undefined);
+      session.handles.delete(path);
+      this.#forgetProcess(session, path);
+      session.log.append("agent.unloaded", path, { reason: "idle" });
+      unloaded.push(path);
+    }
+    return unloaded;
+  }
+
+  /**
+   * Whether an agent has been idle long enough to be unloaded (FR-R-6).
+   *
+   * @param session - The session the agent belongs to.
+   * @param path - The canonical path of the agent.
+   * @param window - How long an agent may be idle.
+   * @param now - The current time.
+   * @returns Whether the agent may be unloaded.
+   */
+  #isIdleLongEnough(
+    session: Session,
+    path: string,
+    window: number,
+    now: number,
+  ): boolean {
+    const node = session.tree.get(path);
+    if (!node) return false;
+    if (node.status === "running" || node.status === "pending_init") {
+      return false;
+    }
+    const since = session.lastActivity.get(path) ?? now;
+    return now - since >= window;
+  }
+
+  /**
+   * Forgets the process ids of one agent without touching its state.
+   *
+   * @param session - The session the agent belongs to.
+   * @param path - The canonical path of the agent.
+   */
+  #forgetProcess(session: Session, path: string): void {
+    const records = readAgentRecords(session.directory);
+    if (records.length === 0) return;
+    writeAgentRecords(
+      session.directory,
+      records.map((record) => {
+        if (record.path !== path) return record;
+        const { pid: _pid, pgid: _pgid, ...rest } = record;
+        void _pid;
+        void _pgid;
+        return rest;
+      }),
+    );
+  }
+
+  /**
+   * Deletes the record of a session (FR-S-7).
+   *
+   * Only an ended session may be deleted, and a session whose worktrees
+   * still hold changes is refused unless the caller insists.
+   *
+   * The worktrees of the session are checked against git, not against a flag
+   * (FR-S-7): a worktree that still holds uncommitted files refuses the delete
+   * until the caller insists, and insisting discards the worktrees.
+   *
+   * @param id - The identifier the session is known by.
+   * @param force - Whether the changes may be thrown away.
+   * @returns Whether the record was deleted.
+   * @throws Error when the session may not be deleted.
+   */
+  async delete(id: string, force = false): Promise<boolean> {
+    const session = this.#sessions.get(id);
+    const metadata =
+      session?.metadata ?? readSnapshot(path.join(this.directory, id));
+    if (!metadata) return false;
+    if (metadata.state !== "ended") {
+      throw new Error(
+        `Only an ended session may be deleted; ${id} is ${metadata.state}.`,
+      );
+    }
+    if (!force && (await this.#changedWorktrees(session)).length > 0) {
+      throw new Error(
+        `The session ${id} has worktrees with uncommitted changes; delete it again with the changes discarded.`,
+      );
+    }
+    if (force) await this.#discardWorktrees(session);
+    rmSync(path.join(this.directory, id), { recursive: true, force: true });
+    this.#sessions.delete(id);
+    return true;
+  }
+
+  /**
+   * Discards every worktree of a session that is being deleted (FR-S-7).
+   *
+   * @param session - The session whose changes are thrown away.
+   */
+  async #discardWorktrees(session: Session | undefined): Promise<void> {
+    if (!session) return;
+    for (const worktree of session.worktrees.slice()) {
+      await this.#worktrees.discard(worktree);
+      session.removeWorktree(worktree.path);
+    }
+  }
+
+  /**
+   * The worktrees of a session that still hold uncommitted changes (FR-S-7).
+   *
+   * @param session - The live session, or undefined when only the disk copy
+   *   exists.
+   * @returns The worktrees that would lose changes if the session were deleted.
+   */
+  async #changedWorktrees(
+    session: Session | undefined,
+  ): Promise<WorktreeInfo[]> {
+    if (!session) return [];
+    const changed: WorktreeInfo[] = [];
+    for (const worktree of session.worktrees) {
+      if ((await this.#worktrees.changedFiles(worktree)).length > 0) {
+        changed.push(worktree);
+      }
+    }
+    return changed;
+  }
+}

@@ -1,8 +1,16 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs, readVersion, run, toOverrides } from "./cli.js";
 import { startDaemon, statusDaemon, stopDaemon } from "./daemon.js";
 import { startHttpServer, startStdioServer } from "./main.js";
+import { listAgents, probeKind, writeMatrix } from "./cli.js";
+import { createAdapter } from "./runtime/acp/adapter.js";
+import { createRegistry } from "./runtime/acp/registry.js";
+import { createProbeCache, writeProbeCache } from "./runtime/probe/cache.js";
+import { projectRoot, resolveConfig } from "./config.js";
 
 vi.mock("./daemon.js", () => ({
   startDaemon: vi.fn(),
@@ -51,16 +59,21 @@ afterEach(() => {
 
 describe("parseArgs", () => {
   it("reads the command from the first positional argument", () => {
-    expect(parseArgs(["daemon"])).toEqual({ command: "daemon", flags: {} });
+    expect(parseArgs(["daemon"])).toEqual({
+      command: "daemon",
+      args: ["daemon"],
+      flags: {},
+    });
   });
 
   it("returns an empty command when there is no argument", () => {
-    expect(parseArgs([])).toEqual({ command: "", flags: {} });
+    expect(parseArgs([])).toEqual({ command: "", args: [], flags: {} });
   });
 
   it("reads a flag with a separate value", () => {
     expect(parseArgs(["--host", "0.0.0.0"])).toEqual({
       command: "",
+      args: [],
       flags: { host: "0.0.0.0" },
     });
   });
@@ -68,6 +81,7 @@ describe("parseArgs", () => {
   it("reads a flag with an inline value", () => {
     expect(parseArgs(["--port=4000"])).toEqual({
       command: "",
+      args: [],
       flags: { port: "4000" },
     });
   });
@@ -89,6 +103,7 @@ describe("parseArgs", () => {
   it("reads a command together with its flags", () => {
     expect(parseArgs(["daemon", "--state-dir", "/tmp/state"])).toEqual({
       command: "daemon",
+      args: ["daemon"],
       flags: { "state-dir": "/tmp/state" },
     });
   });
@@ -158,6 +173,36 @@ describe("run", () => {
     expect(startHttpServer).not.toHaveBeenCalled();
   });
 
+  it("lists the agent kinds", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    process.argv = [originalArgv[0], "cli.ts", "agents"];
+    await run();
+    const printed = log.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(printed).toContain("codex");
+    expect(printed).toContain("Codex");
+    expect(printed).toContain("npx -y @agentclientprotocol/codex-acp");
+    expect(printed).toContain("installed:");
+  });
+
+  it("says that the launcher of a fetched agent is not the agent", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    process.argv = [originalArgv[0], "cli.ts", "agents"];
+    await run();
+    const printed = log.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(printed).toContain(
+      "launcher: yes (the agent is fetched on the first run)",
+    );
+    expect(printed).toContain("no agent is started by this command");
+  });
+
+  it("says that no agent kind was probed yet", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    process.argv = [originalArgv[0], "cli.ts", "agents"];
+    await run();
+    const printed = log.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(printed).toContain("probed: never");
+  });
+
   it("prints the version", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     process.argv = [originalArgv[0], "cli.ts", "--version"];
@@ -205,5 +250,299 @@ describe("the entry point", () => {
       expect.stringContaining("Unknown command"),
     );
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("the probe commands of the CLI", () => {
+  /**
+   * A registry whose codex is the scripted agent, so that the command can be
+   * tested without a real agent.
+   *
+   * @returns The registry that holds the scripted agent.
+   */
+  function fakeRegistry() {
+    const registry = createRegistry();
+    registry.addCustom(
+      "codex",
+      createAdapter({
+        kind: "codex",
+        title: "Fake Agent",
+        argv: [
+          path.join(projectRoot(), "node_modules", ".bin", "tsx"),
+          path.join(
+            projectRoot(),
+            "src",
+            "runtime",
+            "testing",
+            "fake-agent.ts",
+          ),
+        ],
+        askFirst: { source: "mode", modeId: "plan" },
+      }),
+    );
+    return registry;
+  }
+
+  it("probes a kind and prints the report", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stateDir = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
+    try {
+      await probeKind(
+        "codex",
+        { ...resolveConfig(), stateDir },
+        fakeRegistry(),
+      );
+      const printed = log.mock.calls.map((call) => String(call[0])).join("\n");
+      const report = JSON.parse(printed) as {
+        kind: string;
+        findings: { capability: string }[];
+      };
+      expect(report.kind).toBe("codex");
+      expect(report.findings.length).toBe(8);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("refuses a kind it does not know", async () => {
+    await expect(
+      probeKind("nonsense", resolveConfig(), createRegistry()),
+    ).rejects.toThrow(/Unknown agent kind/);
+  });
+
+  it("writes the capability matrix where it is told to", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
+    const file = path.join(directory, "matrix.md");
+    try {
+      await writeMatrix(
+        { out: file, note: "the probe did not run" },
+        createRegistry(),
+      );
+      const written = readFileSync(file, "utf-8");
+      expect(written).toContain("未探测");
+      expect(written).toContain("the probe did not run");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the agents command of the CLI", () => {
+  it("probes the kind that is named, and refuses an unknown one", async () => {
+    await expect(
+      listAgents(resolveConfig(), { probe: "nonsense" }, createRegistry()),
+    ).rejects.toThrow(/Unknown agent kind/);
+  });
+
+  it("says that an agent is not installed", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const originalPath = process.env.PATH;
+    try {
+      process.env.PATH = "/nowhere";
+      await listAgents(resolveConfig(), {}, createRegistry());
+      const printed = log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(printed).toContain("installed: no");
+    } finally {
+      process.env.PATH = originalPath;
+    }
+  });
+
+  it("shows the cached result of a kind", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
+    try {
+      writeProbeCache(createProbeCache(directory), {
+        kind: "codex",
+        signedIn: true,
+        probedAt: "2026-11-28T00:00:00.000Z",
+        outcome: "ok",
+        findings: [],
+        notes: [],
+      });
+      await listAgents(
+        { ...resolveConfig(), stateDir: directory },
+        {},
+        createRegistry(),
+      );
+      const printed = log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(printed).toContain("probed: ok");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the probe and bridge commands of the CLI", () => {
+  it("refuses to probe a kind it does not know", async () => {
+    const originalArgv = process.argv;
+    try {
+      process.argv = [originalArgv[0], "cli.ts", "probe", "nonsense"];
+      await expect(run()).rejects.toThrow(/Unknown agent kind/);
+    } finally {
+      process.argv = originalArgv;
+    }
+  });
+
+  it("writes the matrix from the reports it is given", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
+    const reportFile = path.join(directory, "run-1.json");
+    writeFileSync(
+      reportFile,
+      JSON.stringify({
+        kind: "codex",
+        signedIn: true,
+        probedAt: "now",
+        outcome: "ok",
+        findings: [],
+        notes: [],
+      }),
+    );
+    const originalArgv = process.argv;
+    try {
+      process.argv = [
+        originalArgv[0],
+        "cli.ts",
+        "matrix",
+        "--out",
+        path.join(directory, "matrix.md"),
+        "--reports",
+        reportFile,
+      ];
+      await run();
+      const written = readFileSync(path.join(directory, "matrix.md"), "utf-8");
+      expect(written).toContain("探测结果：ok");
+    } finally {
+      process.argv = originalArgv;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("writes the matrix with a note", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
+    const originalArgv = process.argv;
+    try {
+      process.argv = [
+        originalArgv[0],
+        "cli.ts",
+        "matrix",
+        "--out",
+        path.join(directory, "matrix.md"),
+        "--note",
+        "the probe did not run",
+      ];
+      await run();
+      const written = readFileSync(path.join(directory, "matrix.md"), "utf-8");
+      expect(written).toContain("the probe did not run");
+    } finally {
+      process.argv = originalArgv;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the commands of the CLI", () => {
+  it("runs the bridge command and fails without an endpoint", async () => {
+    const originalArgv = process.argv;
+    const endpoint = process.env.WAGVOBOT_AGENT_ENDPOINT;
+    delete process.env.WAGVOBOT_AGENT_ENDPOINT;
+    try {
+      process.argv = [originalArgv[0], "cli.ts", "agent-bridge"];
+      await expect(run()).rejects.toThrow();
+    } finally {
+      process.argv = originalArgv;
+      if (endpoint !== undefined) {
+        process.env.WAGVOBOT_AGENT_ENDPOINT = endpoint;
+      }
+    }
+  });
+
+  it("runs the bridge command with an endpoint", async () => {
+    const originalArgv = process.argv;
+    const endpoint = process.env.WAGVOBOT_AGENT_ENDPOINT;
+    process.env.WAGVOBOT_AGENT_ENDPOINT = "http://127.0.0.1:1/agent";
+    try {
+      process.argv = [originalArgv[0], "cli.ts", "agent-bridge"];
+      await expect(run()).rejects.toThrow();
+    } finally {
+      process.argv = originalArgv;
+      if (endpoint === undefined) {
+        delete process.env.WAGVOBOT_AGENT_ENDPOINT;
+      } else {
+        process.env.WAGVOBOT_AGENT_ENDPOINT = endpoint;
+      }
+    }
+  });
+
+  it("refuses to probe a kind it does not know", async () => {
+    const originalArgv = process.argv;
+    try {
+      process.argv = [originalArgv[0], "cli.ts", "probe", "nonsense"];
+      await expect(run()).rejects.toThrow(/Unknown agent kind/);
+    } finally {
+      process.argv = originalArgv;
+    }
+  });
+
+  it("lists the sessions of the state directory", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
+    const originalArgv = process.argv;
+    const stateDir = process.env.WAGVOBOT_STATE_DIR;
+    process.env.WAGVOBOT_STATE_DIR = directory;
+    try {
+      process.argv = [originalArgv[0], "cli.ts", "sessions"];
+      await run();
+      const printed = log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(printed).toContain("no session yet");
+    } finally {
+      process.argv = originalArgv;
+      rmSync(directory, { recursive: true, force: true });
+      if (stateDir === undefined) {
+        delete process.env.WAGVOBOT_STATE_DIR;
+      } else {
+        process.env.WAGVOBOT_STATE_DIR = stateDir;
+      }
+    }
+  });
+});
+
+describe("the matrix command of the CLI", () => {
+  it("writes the matrix where it is told to", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
+    const originalArgv = process.argv;
+    try {
+      process.argv = [
+        originalArgv[0],
+        "cli.ts",
+        "matrix",
+        "--out",
+        path.join(directory, "matrix.md"),
+        "--note",
+        "the probe did not run",
+      ];
+      await run();
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining("capability matrix written"),
+      );
+      const written = readFileSync(path.join(directory, "matrix.md"), "utf-8");
+      expect(written).toContain("未探测");
+      expect(written).toContain("the probe did not run");
+    } finally {
+      process.argv = originalArgv;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a kind that is not known", async () => {
+    const originalArgv = process.argv;
+    try {
+      process.argv = [originalArgv[0], "cli.ts", "probe", "nonsense"];
+      await expect(run()).rejects.toThrow(/Unknown agent kind/);
+    } finally {
+      process.argv = originalArgv;
+    }
   });
 });

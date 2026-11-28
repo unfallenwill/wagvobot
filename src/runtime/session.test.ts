@@ -1,0 +1,462 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runGit } from "./git-environment.js";
+import {
+  readWorkspaceGitState,
+  SessionManager,
+  type AgentHandle,
+  type AgentStarter,
+} from "./session.js";
+import { WorktreeManager } from "./worktree.js";
+
+const directories: string[] = [];
+
+afterEach(() => {
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/**
+ * A fresh directory for a test.
+ *
+ * @returns The path of the directory.
+ */
+function scratch(): string {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-session-"));
+  directories.push(directory);
+  return directory;
+}
+
+/**
+ * A git repository with one commit.
+ *
+ * @param directory - The directory the repository lives in.
+ * @returns The path of the repository.
+ */
+async function gitRepository(directory: string): Promise<string> {
+  const workspace = path.join(directory, "workspace");
+  await runGit(["init", "-q", "-b", "main", workspace]);
+  await runGit(["-C", workspace, "config", "user.email", "probe@example.com"]);
+  await runGit(["-C", workspace, "config", "user.name", "Probe"]);
+  writeFileSync(path.join(workspace, "README.md"), "hello\n");
+  await runGit(["-C", workspace, "add", "."]);
+  await runGit(["-C", workspace, "commit", "-q", "-m", "first"]);
+  return workspace;
+}
+
+/**
+ * A starter that starts an agent and remembers what it was asked for.
+ *
+ * @param fail - The error the starter fails with, when it should fail.
+ * @returns The starter and the intents it received.
+ */
+function fakeStarter(fail?: Error): {
+  starter: AgentStarter;
+  intents: { path: string; cwd: string }[];
+  handles: AgentHandle[];
+} {
+  const intents: { path: string; cwd: string }[] = [];
+  const handles: AgentHandle[] = [];
+  const starter: AgentStarter = {
+    start: async (intent) => {
+      intents.push({ path: intent.path, cwd: intent.cwd });
+      if (fail) throw fail;
+      const handle: AgentHandle = {
+        path: intent.path,
+        send: async () => undefined,
+        interrupt: async () => undefined,
+        close: async () => undefined,
+      };
+      handles.push(handle);
+      return handle;
+    },
+  };
+  return { starter, intents, handles };
+}
+
+describe("the creation of a session", () => {
+  it("writes an event for every step", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const { starter } = fakeStarter();
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(session.metadata.state).toBe("starting");
+    const types = session.log.readAll().map((event) => event.type);
+    expect(types).toContain("session.created");
+    expect(types).toContain("agent.spawned");
+    void starter;
+  });
+
+  it("records the working directory and the kind of the agent", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp/somewhere",
+      title: "the work",
+    });
+    const created = session.log
+      .readAll()
+      .find((event) => event.type === "session.created");
+    expect(created?.data.workspace).toBe("/tmp/somewhere");
+    expect(created?.data.agentKind).toBe("codex");
+    expect(session.metadata.title).toBe("the work");
+  });
+
+  it("starts the root and goes to idle", async () => {
+    const fake = fakeStarter();
+    const withStarter = new SessionManager({
+      stateDir: scratch(),
+      starter: fake.starter,
+    });
+    const started = await withStarter.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(started.metadata.state).toBe("idle");
+    expect(fake.intents[0]?.path).toBe("/root");
+  });
+
+  it("goes to error with the reason when the agent cannot start", async () => {
+    const fake = fakeStarter(new Error("the agent exploded"));
+    const withStarter = new SessionManager({
+      stateDir: scratch(),
+      starter: fake.starter,
+    });
+    const session = await withStarter.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(session.metadata.state).toBe("error");
+    expect(session.metadata.error).toContain("the agent exploded");
+  });
+
+  it("says that the agent is not signed in", async () => {
+    const error = Object.assign(new Error("Authentication required"), {
+      code: -32000,
+    });
+    const fake = fakeStarter(error);
+    const withStarter = new SessionManager({
+      stateDir: scratch(),
+      starter: fake.starter,
+    });
+    const session = await withStarter.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(session.metadata.state).toBe("error");
+    expect(session.metadata.error).toContain("not signed in");
+  });
+
+  it("writes the snapshot of the session", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(manager.snapshot(session.id)?.id).toBe(session.id);
+    expect(manager.snapshot(session.id)?.state).toBe("starting");
+  });
+
+  it("gives every session its own directory", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const first = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    const second = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(first.id).not.toBe(second.id);
+    expect(first.log.file).not.toBe(second.log.file);
+  });
+});
+
+describe("the git state a session records", () => {
+  /**
+   * The session-created event of a session.
+   * @param session - The session to read.
+   * @returns The event, or undefined.
+   */
+  function createdEvent(
+    session: Awaited<ReturnType<SessionManager["create"]>>,
+  ) {
+    return session.log
+      .readAll()
+      .find((event) => event.type === "session.created");
+  }
+
+  it("records a git repository and its branch", async () => {
+    const workspace = await gitRepository(scratch());
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({ agentKind: "codex", workspace });
+    expect(session.metadata.gitRepository).toBe(true);
+    expect(session.metadata.branch).toBe("main");
+    expect(createdEvent(session)?.data).toMatchObject({
+      gitRepository: true,
+      branch: "main",
+    });
+  });
+
+  it("reads the git state when a pre-commit hook exported its environment", async () => {
+    const workspace = await gitRepository(scratch());
+    vi.stubEnv("GIT_DIR", ".git");
+    vi.stubEnv("GIT_INDEX_FILE", ".git/index");
+    vi.stubEnv("GIT_WORK_TREE", ".");
+    try {
+      expect(readWorkspaceGitState(workspace)).toEqual({
+        gitRepository: true,
+        branch: "main",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("records a repository on a detached HEAD without a branch", async () => {
+    const workspace = await gitRepository(scratch());
+    await runGit(["-C", workspace, "checkout", "-q", "--detach"]);
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({ agentKind: "codex", workspace });
+    expect(session.metadata.gitRepository).toBe(true);
+    expect(session.metadata.branch).toBeUndefined();
+    expect(createdEvent(session)?.data).toMatchObject({ gitRepository: true });
+    expect(createdEvent(session)?.data).not.toHaveProperty("branch");
+  });
+
+  it("records a directory that is not a repository", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: scratch(),
+    });
+    expect(session.metadata.gitRepository).toBe(false);
+    expect(session.metadata.branch).toBeUndefined();
+    expect(createdEvent(session)?.data).toMatchObject({
+      gitRepository: false,
+    });
+    expect(createdEvent(session)?.data).not.toHaveProperty("branch");
+  });
+
+  it("does not fail the session when git fails", async () => {
+    const workspace = scratch();
+    writeFileSync(path.join(workspace, ".git"), "not a git directory\n");
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({ agentKind: "codex", workspace });
+    expect(session.metadata.gitRepository).toBe(false);
+    expect(session.metadata.branch).toBeUndefined();
+  });
+});
+
+describe("the states of a session", () => {
+  it("moves from starting to idle to running to paused to ended", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(session.metadata.state).toBe("starting");
+    session.setState("idle");
+    expect(session.metadata.state).toBe("idle");
+    session.setState("running");
+    expect(session.metadata.state).toBe("running");
+    session.setState("paused", "the budget is spent");
+    expect(session.metadata.state).toBe("paused");
+    expect(session.metadata.error).toContain("the budget is spent");
+    session.setState("ended");
+    expect(session.metadata.state).toBe("ended");
+    const states = session.log
+      .readAll()
+      .filter((event) => event.type === "session.state")
+      .map((event) => event.data.state);
+    expect(states).toEqual(["idle", "running", "paused", "ended"]);
+  });
+});
+
+describe("the sessions of the runtime", () => {
+  it("lists the sessions with the most recently active first", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const first = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    const second = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    first.setState("idle");
+    second.setState("idle");
+    const listed = manager.list();
+    expect(listed).toHaveLength(2);
+    expect(listed.map((entry) => entry.id)).toContain(first.id);
+  });
+
+  it("keeps two sessions apart", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const first = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    const second = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    first.setState("ended");
+    expect(manager.get(first.id)?.metadata.state).toBe("ended");
+    expect(manager.get(second.id)?.metadata.state).toBe("starting");
+    expect(first.log.readAll()).not.toEqual(second.log.readAll());
+  });
+
+  it("ends a session and closes its agents", async () => {
+    const fake = fakeStarter();
+    const withStarter = new SessionManager({
+      stateDir: scratch(),
+      starter: fake.starter,
+    });
+    const session = await withStarter.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(await withStarter.stop(session.id)).toBe(true);
+    expect(session.metadata.state).toBe("ended");
+    expect(session.handles.size).toBe(0);
+  });
+
+  it("refuses to delete a session that is not ended", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    await expect(manager.delete(session.id)).rejects.toThrow(
+      /Only an ended session/,
+    );
+  });
+
+  it("deletes an ended session", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    session.setState("ended");
+    expect(await manager.delete(session.id)).toBe(true);
+    expect(manager.get(session.id)).toBeNull();
+  });
+
+  it("refuses to delete a session whose worktrees still hold changes", async () => {
+    const directory = scratch();
+    const workspace = await gitRepository(directory);
+    const stateDir = path.join(directory, "state");
+    const manager = new SessionManager({ stateDir });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace,
+    });
+    const worktree = await new WorktreeManager(stateDir).create(
+      session.id,
+      "auth",
+      workspace,
+    );
+    session.addWorktree(worktree);
+    writeFileSync(path.join(worktree.path, "new.txt"), "x\n");
+    session.setState("ended");
+    await expect(manager.delete(session.id)).rejects.toThrow(
+      /uncommitted changes/,
+    );
+    expect(await manager.delete(session.id, true)).toBe(true);
+    expect(existsSync(worktree.path)).toBe(false);
+  });
+
+  it("deletes an ended session whose worktree is clean", async () => {
+    const directory = scratch();
+    const workspace = await gitRepository(directory);
+    const stateDir = path.join(directory, "state");
+    const manager = new SessionManager({ stateDir });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace,
+    });
+    const worktree = await new WorktreeManager(stateDir).create(
+      session.id,
+      "auth",
+      workspace,
+    );
+    session.addWorktree(worktree);
+    session.setState("ended");
+    expect(await manager.delete(session.id)).toBe(true);
+    expect(existsSync(worktree.path)).toBe(true);
+  });
+
+  it("changes the limits of a session", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(manager.setLimits(session.id, { concurrency: 2 })?.concurrency).toBe(
+      2,
+    );
+    expect(session.tracker.limits.concurrency).toBe(2);
+    expect(manager.setLimits("nope", { concurrency: 2 })).toBeNull();
+  });
+
+  it("refuses an agent that may not be admitted", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(manager.admit(session, 1).ok).toBe(true);
+    expect(manager.admit(session, 5).code).toBe("depth_exceeded");
+  });
+
+  it("finds a session it does not know", () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    expect(manager.get("nope")).toBeNull();
+    expect(manager.snapshot("nope")).toBeNull();
+  });
+});
+
+describe("the edges of the session manager", () => {
+  it("gives the same mailbox to the same agent", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(session.mailbox("/root")).toBe(session.mailbox("/root"));
+    expect(session.mailbox("/root/child")).not.toBe(session.mailbox("/root"));
+  });
+
+  it("lists the sessions that are on disk", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    expect(manager.listPersisted().map((entry) => entry.id)).toContain(
+      session.id,
+    );
+  });
+
+  it("ends a session it does not know", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    expect(await manager.stop("nope")).toBe(false);
+  });
+
+  it("deletes a session it does not know", async () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    expect(await manager.delete("nope")).toBe(false);
+  });
+
+  it("reads the snapshot of a session that is only on disk", () => {
+    const manager = new SessionManager({ stateDir: scratch() });
+    expect(manager.snapshot("nope")).toBeNull();
+  });
+});

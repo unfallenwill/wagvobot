@@ -1,21 +1,26 @@
 /**
  * Dependency-direction rules for the wagvobot repository.
  *
- * The repository has three tiers:
+ * The repository has four tiers:
  *
- *   core   src/config.ts
- *          May import nothing but Node builtins. It is the shared
- *          configuration leaf.
+ *   core    src/config.ts
+ *           May import nothing but Node builtins. It is the shared
+ *           configuration leaf.
  *
- *   server src/cli.ts, src/main.ts, src/daemon.ts, src/server.ts
- *          May import the core tier and the other server modules. This tier
- *          owns the daemon, the CLI and the MCP server, and it runs in Node.
+ *   runtime src/runtime/**
+ *           May import the core tier and the runtime tier. This tier owns the
+ *           ACP client layer, the agent adapters, the agent registry and the
+ *           scripted agent the tests use. It runs in Node.
  *
- *   ui     src/ui/**, src/components/**, src/lib/**
- *          May import the ui tier only. This tier becomes the single
- *          self-contained HTML resource, so keeping `node:*` and the server
- *          modules out of it is what guarantees the bundle stays
- *          self-contained and free of Node polyfills.
+ *   server  src/cli.ts, src/main.ts, src/daemon.ts, src/server.ts
+ *           May import the core tier, the runtime tier and the other server
+ *           modules. This tier owns the daemon, the CLI and the MCP server.
+ *
+ *   ui      src/ui/**, src/components/**, src/lib/**
+ *           May import the ui tier only. This tier becomes the single
+ *           self-contained HTML resource, so keeping `node:*` and the server
+ *           modules out of it is what guarantees the bundle stays
+ *           self-contained and free of Node polyfills.
  *
  * `src/lib/utils.ts` belongs to the ui tier: it re-exports the `cn`
  * class-name helper, which is a browser-side concern.
@@ -43,7 +48,14 @@ module.exports = {
       severity: "error",
       comment: "The ui tier must not import the server tier.",
       from: { path: "^src/(ui|components|lib)/" },
-      to: { path: "^src/(cli|main|daemon|server)\\.ts$" },
+      to: { path: "^src/(cli|main|daemon|server)\\.ts$|^src/server/" },
+    },
+    {
+      name: "ui-must-not-import-runtime",
+      severity: "error",
+      comment: "The ui tier must not import the runtime tier.",
+      from: { path: "^src/(ui|components|lib)/" },
+      to: { path: "^src/runtime/" },
     },
     {
       name: "ui-must-not-import-server-packages",
@@ -60,7 +72,21 @@ module.exports = {
       name: "server-must-not-import-ui",
       severity: "error",
       comment: "The server tier must not import the ui tier.",
-      from: { path: "^src/(cli|main|daemon|server)\\.ts$" },
+      from: { path: "^src/(cli|main|daemon|server)\\.ts$|^src/server/" },
+      to: { path: "^src/(ui|components|lib)/" },
+    },
+    {
+      name: "runtime-must-not-import-server",
+      severity: "error",
+      comment: "The runtime tier must not import the server tier.",
+      from: { path: "^src/runtime/" },
+      to: { path: "^src/(cli|main|daemon|server)\\.ts$|^src/server/" },
+    },
+    {
+      name: "runtime-must-not-import-ui",
+      severity: "error",
+      comment: "The runtime tier must not import the ui tier.",
+      from: { path: "^src/runtime/" },
       to: { path: "^src/(ui|components|lib)/" },
     },
     {

@@ -8,11 +8,11 @@ import type { Response } from "express";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
-import { createServer } from "./server.js";
+import { createHostServer } from "./server/host-server.js";
 import { resolveConfig, type WagvobotConfig } from "./config.js";
 import { main, startHttpServer, startStdioServer } from "./main.js";
 
-vi.mock("./server.js", () => ({ createServer: vi.fn() }));
+vi.mock("./server/host-server.js", () => ({ createHostServer: vi.fn() }));
 vi.mock("@modelcontextprotocol/server/stdio", () => ({
   StdioServerTransport: vi.fn(),
 }));
@@ -82,7 +82,7 @@ let stateDir: string;
 
 beforeEach(() => {
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "wagvobot-main-test-"));
-  vi.mocked(createServer).mockReset();
+  vi.mocked(createHostServer).mockReset();
   vi.mocked(StdioServerTransport).mockReset();
   vi.mocked(NodeStreamableHTTPServerTransport).mockReset();
   vi.mocked(NodeStreamableHTTPServerTransport).mockImplementation(function () {
@@ -106,14 +106,14 @@ afterEach(() => {
 
 describe("startHttpServer", () => {
   it("listens on an ephemeral port and returns the http server", async () => {
-    vi.mocked(createServer).mockReturnValue(fakeMcpServer() as never);
+    vi.mocked(createHostServer).mockReturnValue(fakeMcpServer() as never);
     const server = await startHttpServer(ephemeralConfig(stateDir));
     expect(await waitForListening(server)).toBeGreaterThan(0);
     await closeServer(server);
   });
 
   it("answers a request through the MCP transport", async () => {
-    vi.mocked(createServer).mockReturnValue(fakeMcpServer() as never);
+    vi.mocked(createHostServer).mockReturnValue(fakeMcpServer() as never);
     const server = await startHttpServer(ephemeralConfig(stateDir));
     const port = await waitForListening(server);
 
@@ -134,7 +134,7 @@ describe("startHttpServer", () => {
   });
 
   it("exits when the HTTP server fails", async () => {
-    vi.mocked(createServer).mockReturnValue(fakeMcpServer() as never);
+    vi.mocked(createHostServer).mockReturnValue(fakeMcpServer() as never);
     const exit = vi
       .spyOn(process, "exit")
       .mockImplementation(() => undefined as never);
@@ -152,7 +152,7 @@ describe("startHttpServer", () => {
   });
 
   it("closes the server when the process is asked to stop", async () => {
-    vi.mocked(createServer).mockReturnValue(fakeMcpServer() as never);
+    vi.mocked(createHostServer).mockReturnValue(fakeMcpServer() as never);
     const exit = vi
       .spyOn(process, "exit")
       .mockImplementation(() => undefined as never);
@@ -186,7 +186,7 @@ describe("startHttpServer", () => {
   });
 
   it("answers with a JSON-RPC error when the transport fails", async () => {
-    vi.mocked(createServer).mockReturnValue(
+    vi.mocked(createHostServer).mockReturnValue(
       fakeMcpServer(() =>
         Promise.reject(new Error("the transport failed")),
       ) as never,
@@ -219,7 +219,7 @@ describe("startHttpServer", () => {
 describe("startStdioServer", () => {
   it("connects the server to the stdio transport", async () => {
     const server = fakeMcpServer();
-    vi.mocked(createServer).mockReturnValue(server as never);
+    vi.mocked(createHostServer).mockReturnValue(server as never);
     await startStdioServer();
     expect(StdioServerTransport).toHaveBeenCalledTimes(1);
     expect(server.connect).toHaveBeenCalledTimes(1);
@@ -235,7 +235,7 @@ describe("main", () => {
 
   it("serves over stdio when --stdio is given", async () => {
     const server = fakeMcpServer();
-    vi.mocked(createServer).mockReturnValue(server as never);
+    vi.mocked(createHostServer).mockReturnValue(server as never);
     process.argv = [originalArgv[0], "main.ts", "--stdio"];
     await main();
     expect(StdioServerTransport).toHaveBeenCalledTimes(1);
@@ -243,7 +243,7 @@ describe("main", () => {
   });
 
   it("serves over http otherwise", async () => {
-    vi.mocked(createServer).mockReturnValue(fakeMcpServer() as never);
+    vi.mocked(createHostServer).mockReturnValue(fakeMcpServer() as never);
     process.argv = [originalArgv[0], "main.ts"];
     const server = await main();
     expect(server).toBeDefined();

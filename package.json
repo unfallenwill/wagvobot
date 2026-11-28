@@ -11,6 +11,8 @@
     "status": "tsx src/cli.ts status",
     "stop": "tsx src/cli.ts stop",
     "serve": "tsx src/main.ts",
+    "probe": "tsx src/cli.ts probe",
+    "matrix": "tsx src/cli.ts matrix",
     "serve:stdio": "tsx src/main.ts --stdio",
     "start": "npm run build && npm run serve",
     "dev": "concurrently \"cross-env NODE_ENV=development INPUT=mcp-app.html vite build --watch\" \"tsx watch src/main.ts\"",
@@ -37,6 +39,7 @@
     "wagvobot": "dist/cli.js"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.0",
     "@base-ui/react": "^1.9.0",
     "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/express": "^2.0.2",

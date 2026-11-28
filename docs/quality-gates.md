@@ -112,27 +112,31 @@ every export. It is checked by review.
 
 ## Dependency direction
 
-The code has three tiers, and each tier may only import from the tiers below
+The code has four tiers, and each tier may only import from the tiers below
 it:
 
-| Tier   | Files                                                         | May import (first-party)         |
-| ------ | ------------------------------------------------------------- | -------------------------------- |
-| core   | `src/config.ts`                                               | nothing else, only Node builtins |
-| server | `src/cli.ts`, `src/main.ts`, `src/daemon.ts`, `src/server.ts` | core + the other server modules  |
-| ui     | `src/ui/**`, `src/components/**`, `src/lib/**`                | the ui tier only                 |
+| Tier    | Files                                                         | May import (first-party)                  |
+| ------- | ------------------------------------------------------------- | ----------------------------------------- |
+| core    | `src/config.ts`                                               | nothing else, only Node builtins          |
+| runtime | `src/runtime/**`                                              | core + the runtime tier                   |
+| server  | `src/cli.ts`, `src/main.ts`, `src/daemon.ts`, `src/server.ts` | core + runtime + the other server modules |
+| ui      | `src/ui/**`, `src/components/**`, `src/lib/**`                | the ui tier only                          |
 
 `src/lib/utils.ts` belongs to the ui tier: it re-exports the `cn` class-name
 helper, which is a browser-side concern.
 
-The rules are enforced by six `forbidden` rules in `.dependency-cruiser.cjs`:
+The rules are enforced by nine `forbidden` rules in `.dependency-cruiser.cjs`:
 
 | Rule                                 | What it forbids                                                                                                                          |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `no-circular`                        | Import cycles under `src/` and `scripts/`                                                                                                |
 | `ui-must-not-import-node-builtins`   | The ui tier importing `node:*`                                                                                                           |
 | `ui-must-not-import-server-modules`  | The ui tier importing `src/cli.ts`, `src/main.ts`, `src/daemon.ts` or `src/server.ts`                                                    |
+| `ui-must-not-import-runtime`         | The ui tier importing `src/runtime/**`                                                                                                   |
 | `ui-must-not-import-server-packages` | The ui tier importing `express`, `cors`, `@modelcontextprotocol/express`, `@modelcontextprotocol/node` or `@modelcontextprotocol/server` |
 | `server-must-not-import-ui`          | The server tier importing the ui tier                                                                                                    |
+| `runtime-must-not-import-server`     | The runtime tier importing `src/cli.ts`, `src/main.ts`, `src/daemon.ts` or `src/server.ts`                                               |
+| `runtime-must-not-import-ui`         | The runtime tier importing the ui tier                                                                                                   |
 | `core-must-not-import-first-party`   | `src/config.ts` importing any other first-party module                                                                                   |
 
 **Why the ui tier is sealed.** The ui tier becomes the single self-contained
@@ -141,6 +145,15 @@ guarantees that the bundle stays self-contained and free of Node polyfills.
 The server tier owns the daemon and the CLI and runs in Node; `core` is the
 shared configuration leaf, so that both the server and the ui can rely on it
 without depending on each other.
+
+**Why there is a runtime tier.** The runtime tier holds the ACP client layer,
+the agent adapters, the agent registry and the scripted agent the tests use.
+It sits between the server tier and the core tier because the daemon talks to
+the agents through it, while it must not know anything about the daemon, the
+CLI or the MCP server: the adapters describe an agent, the client layer speaks
+the protocol, and neither of them needs the server. The server tier may use
+the runtime tier — the `wagvobot agents` command lists the agent kinds — but
+not the other way round.
 
 The dependency-cruiser configuration reads the TypeScript sources with the
 TypeScript compiler itself (`parser: "tsc"`), so the module graph is the real
@@ -246,26 +259,20 @@ server is driven through the in-memory transport pair of the MCP SDK.
 
 ### Coverage scope
 
-The denominator is fixed: `coverage.include` in `vitest.config.ts` lists
-exactly these seven files, whether or not a test imports them.
-
-```
-src/cli.ts
-src/config.ts
-src/daemon.ts
-src/main.ts
-src/server.ts
-src/lib/utils.ts
-src/ui/mcp-app.tsx
-```
+The denominator is fixed: `coverage.include` in `vitest.config.ts` holds the
+globs `src/**/*.ts` and `src/**/*.tsx`, so every first-party file under
+`src/` is always part of the report, whether or not a test imports it. A new
+file is therefore in the denominator from the moment it is written, and the
+denominator cannot silently shrink.
 
 Excluded, and why:
 
-| Excluded                    | Why                                                                                      |
-| --------------------------- | ---------------------------------------------------------------------------------------- |
-| `src/components/ui/**`      | shadcn-generated components                                                              |
-| `src/index.css`             | CSS                                                                                      |
-| `scripts/verify-client.mjs` | A manual end-to-end script that needs a live daemon; it is exercised by `npm run verify` |
+| Excluded                        | Why                                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------------------- |
+| `src/components/ui/**`          | shadcn-generated components                                                              |
+| `src/index.css`                 | CSS                                                                                      |
+| `scripts/verify-client.mjs`     | A manual end-to-end script that needs a live daemon; it is exercised by `npm run verify` |
+| `**/*.test.ts`, `**/*.test.tsx` | The tests themselves                                                                     |
 
 ### Thresholds
 
