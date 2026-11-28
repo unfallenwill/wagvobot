@@ -108,9 +108,8 @@ async function harness(prefix: string, trace = false): Promise<Harness> {
   const workspace = await gitRepository(directory);
   const tracePath = path.join(directory, "agent-trace.jsonl");
   const state = createRuntimeState({
-    stateDir: path.join(directory, "state"),
+    configDir: path.join(directory, "state"),
     withAgents: true,
-    env: { WAGVOBOT_CONFIG: path.join(directory, "missing.json") },
   });
   state.registry.addCustom("codex", fakeAdapter(trace ? tracePath : undefined));
   const session = await state.sessions.create({
@@ -212,13 +211,13 @@ describe("the flow of a worktree (FR-W-2, FR-W-3, FR-W-5, FR-W-6, FR-S-7)", () =
     const { workspace, state, facade, session } =
       await harness("wagvobot-wtflow-");
 
-    // FR-W-2: the branch and the worktree live under the state directory.
+    // FR-W-2: the branch and the worktree live under the configuration directory.
     const worker = await spawnWorktree(session, "worker");
     expect(session.tree.get(worker.path)?.worktree?.branch).toBe(
       `wagvobot/${session.id}/worker`,
     );
     expect(worker.worktreePath).toBe(
-      path.join(state.stateDir, "worktrees", session.id, "worker"),
+      path.join(state.configDir, "worktrees", session.id, "worker"),
     );
     expect(session.worktrees.map((tree) => tree.path)).toContain(
       worker.worktreePath,

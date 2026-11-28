@@ -85,7 +85,7 @@ async function sessionWithFakeAgent(): Promise<{
 }> {
   const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-events-"));
   directories.push(directory);
-  const state = createRuntimeState({ stateDir: directory, withAgents: true });
+  const state = createRuntimeState({ configDir: directory, withAgents: true });
   state.registry.addCustom("codex", fakeAdapter(""));
   const session = await state.sessions.create({
     agentKind: "codex",

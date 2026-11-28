@@ -40,7 +40,7 @@ function scratch(): string {
  * @returns The created record, before any agent is started.
  */
 async function session() {
-  const manager = new SessionManager({ stateDir: scratch() });
+  const manager = new SessionManager({ configDir: scratch() });
   return manager.create({ agentKind: "codex", workspace: "/tmp" });
 }
 

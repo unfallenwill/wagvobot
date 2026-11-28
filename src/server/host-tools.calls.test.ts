@@ -20,7 +20,7 @@ describe("every host tool answers", () => {
   it("answers with a text and a structured result", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -68,7 +68,7 @@ describe("every host tool answers", () => {
   it("registers the twenty tools on the server of the host", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-host-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const server = createHostServer(state);
     const registered = (
       server as unknown as {
@@ -83,7 +83,7 @@ describe("every host tool answers", () => {
   it("returns structured content as well as text over the transport", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-host-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const server = createHostServer(state);
     const [clientTransport, serverTransport] =
       InMemoryTransport.createLinkedPair();

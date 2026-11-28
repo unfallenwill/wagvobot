@@ -93,7 +93,7 @@ function stateWithFake(
   options: FakeStateOptions = {},
 ): RuntimeState {
   const state = createRuntimeState({
-    stateDir: directory,
+    configDir: directory,
     ...(options.withAgents === false ? {} : { withAgents: true }),
   });
   state.registry.addCustom(
@@ -128,7 +128,7 @@ function markResumeSupported(state: RuntimeState, kind = "codex"): void {
     ],
     notes: [],
   };
-  writeProbeCache(createProbeCache(state.stateDir), report);
+  writeProbeCache(createProbeCache(state.configDir), report);
 }
 
 /**
@@ -243,7 +243,7 @@ describe("the restart after the daemon stopped (FR-L-8, FR-L-9)", () => {
 
   it("kills only a process whose command line matches the record", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -400,7 +400,7 @@ describe("continuing a session (FR-S-5, FR-L-8)", () => {
 describe("the unread mail across a restart (FR-C-3)", () => {
   it("records the unread mail and puts it back", async () => {
     const directory = scratch();
-    const first = createRuntimeState({ stateDir: directory });
+    const first = createRuntimeState({ configDir: directory });
     const created = await first.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -416,7 +416,7 @@ describe("the unread mail across a restart (FR-C-3)", () => {
       created.log.readAll().filter((event) => event.type === "mailbox.unread"),
     ).toHaveLength(2);
 
-    const second = createRuntimeState({ stateDir: directory });
+    const second = createRuntimeState({ configDir: directory });
     const report = recoverState(second);
     expect(report.restoredMail).toBe(2);
     const restored = second.sessions.get(created.id);
@@ -516,8 +516,7 @@ describe("an agent that cannot be governed (FR-P-2)", () => {
       JSON.stringify({ agents: { "my-agent": ["my-agent", "--acp"] } }),
     );
     const state = createRuntimeState({
-      stateDir: path.join(directory, "state"),
-      env: { WAGVOBOT_CONFIG: configFile },
+      configDir: directory,
     });
     const facade = new RuntimeFacade(state);
 
@@ -553,7 +552,7 @@ describe("an agent that cannot be governed (FR-P-2)", () => {
   it("marks the session unmanaged when the mode cannot be confirmed", async () => {
     const directory = scratch();
     const state = createRuntimeState({
-      stateDir: directory,
+      configDir: directory,
       withAgents: true,
     });
     state.registry.addCustom("codex", {
@@ -586,8 +585,7 @@ describe("the global process limit (A-1)", () => {
       JSON.stringify({ limits: { globalProcessLimit: 1 } }),
     );
     const state = createRuntimeState({
-      stateDir: path.join(directory, "state"),
-      env: { WAGVOBOT_CONFIG: configFile },
+      configDir: directory,
     });
     expect(state.globalProcessLimit).toBe(1);
     expect(state.sessions.globalProcessLimit).toBe(1);
@@ -605,8 +603,7 @@ describe("the global process limit (A-1)", () => {
   it("defaults to sixteen when the configuration says nothing", () => {
     const directory = scratch();
     const state = createRuntimeState({
-      stateDir: directory,
-      env: { WAGVOBOT_CONFIG: path.join(directory, "missing.json") },
+      configDir: directory,
     });
     expect(state.globalProcessLimit).toBe(16);
   });
@@ -641,7 +638,7 @@ describe("the idle unload (FR-R-6)", () => {
 describe("the edges of the graceful stop", () => {
   it("kills a handle that outlives the overall window", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -665,7 +662,7 @@ describe("the edges of the graceful stop", () => {
 
   it("leaves an ended session alone and keeps an unknown record status", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const ended = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -695,7 +692,7 @@ describe("the edges of the graceful stop", () => {
 describe("the edges of continuing a session", () => {
   it("returns a paused session to idle when its limits allow it", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -710,7 +707,7 @@ describe("the edges of continuing a session", () => {
 
   it("keeps a paused session paused while it is still over budget", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -741,7 +738,7 @@ describe("the edges of continuing a session", () => {
 
   it("goes to idle without a starter and reports that it could not start", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -775,7 +772,7 @@ describe("the edges of continuing a session", () => {
 
   it("reports a resume that fails", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -795,7 +792,7 @@ describe("the edges of continuing a session", () => {
 
   it("continues the root when the user writes to an interrupted session", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -827,7 +824,7 @@ describe("the edges of continuing a session", () => {
 describe("the edges of the session creation", () => {
   it("takes a title and limits and refuses a target that is not there", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const created = await facade.sessionCreate({
       agentKind: "codex",
@@ -856,7 +853,7 @@ describe("the edges of the session creation", () => {
 describe("the edges of the idle unload", () => {
   it("skips a running agent, a missing node and an agent that just worked", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     markResumeSupported(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -885,7 +882,7 @@ describe("the edges of the idle unload", () => {
 describe("the edges of spawning", () => {
   it("refuses an unknown parent and records a start that fails", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -905,7 +902,7 @@ describe("the edges of spawning", () => {
 
   it("queues the task when there is no layer to start agents", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -919,7 +916,7 @@ describe("the edges of spawning", () => {
 describe("the edges of the event tools", () => {
   it("answers an empty page and a complete event", () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     return state.sessions
       .create({ agentKind: "codex", workspace: directory })
       .then((session) => {

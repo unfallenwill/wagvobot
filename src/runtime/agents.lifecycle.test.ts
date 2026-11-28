@@ -54,7 +54,7 @@ async function sessionWithAgent(mode: string): Promise<{
 }> {
   const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-turn-"));
   directories.push(directory);
-  const state = createRuntimeState({ stateDir: directory });
+  const state = createRuntimeState({ configDir: directory });
   state.registry.addCustom("codex", fakeAdapter(mode));
   const runtime = new AgentRuntime({
     state,

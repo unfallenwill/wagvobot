@@ -67,7 +67,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
   {
     name: "host_status",
     description:
-      "Reports the version of the daemon, the state directory it uses, the agent kinds it knows and the interface locale. Returns the version, the state directory, the kinds and the locale.",
+      "Reports the version of the daemon, the configuration directory it uses, the agent kinds it knows and the interface locale. Returns the version, the configuration directory, the kinds and the locale.",
     inputSchema: z.object({}),
     call: (_args, facade) => facade.hostStatus(),
   },

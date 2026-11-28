@@ -22,9 +22,9 @@ afterEach(() => {
 describe("the edges of the endpoint", () => {
   it("refuses a token of a session that is not there", async () => {
     const state = createRuntimeState({
-      stateDir: mkdtempSync(path.join(os.tmpdir(), "wagvobot-edge-")),
+      configDir: mkdtempSync(path.join(os.tmpdir(), "wagvobot-edge-")),
     });
-    directories.push(state.stateDir);
+    directories.push(state.configDir);
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: "/tmp",
@@ -65,9 +65,9 @@ describe("the edges of the endpoint", () => {
 
   it("refuses a header that is not a bearer token", () => {
     const state = createRuntimeState({
-      stateDir: mkdtempSync(path.join(os.tmpdir(), "wagvobot-edge-")),
+      configDir: mkdtempSync(path.join(os.tmpdir(), "wagvobot-edge-")),
     });
-    directories.push(state.stateDir);
+    directories.push(state.configDir);
     const handler = agentEndpointHandler({ state, tokens: state.tokens });
     expect(typeof handler).toBe("function");
   });

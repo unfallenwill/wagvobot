@@ -45,7 +45,10 @@ describe("a permission request the default rules approve", () => {
   it("answers at once and posts the approval to the runtime channel", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory, withAgents: true });
+    const state = createRuntimeState({
+      configDir: directory,
+      withAgents: true,
+    });
     state.registry.addCustom("codex", fakeAdapter(""));
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -74,7 +77,10 @@ describe("a permission request for a collaboration tool", () => {
   it("is approved without asking the user", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory, withAgents: true });
+    const state = createRuntimeState({
+      configDir: directory,
+      withAgents: true,
+    });
     state.registry.addCustom("codex", fakeAdapter(""));
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -101,7 +107,10 @@ describe("a permission request with no readable fields", () => {
   it("uses the tool-call update to judge it", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory, withAgents: true });
+    const state = createRuntimeState({
+      configDir: directory,
+      withAgents: true,
+    });
     state.registry.addCustom("codex", fakeAdapter(""));
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -128,7 +137,10 @@ describe("a permission request the rules ask about", () => {
   it("waits for the user and carries on", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory, withAgents: true });
+    const state = createRuntimeState({
+      configDir: directory,
+      withAgents: true,
+    });
     state.registry.addCustom("codex", fakeAdapter(""));
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
@@ -157,7 +169,10 @@ describe("a permission request the rules ask about", () => {
   it("cancels the request when the user gives no option", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory, withAgents: true });
+    const state = createRuntimeState({
+      configDir: directory,
+      withAgents: true,
+    });
     state.registry.addCustom("codex", fakeAdapter(""));
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -189,7 +204,10 @@ describe("the message of the user to an agent", () => {
   it("starts a turn in an idle agent", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-send-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory, withAgents: true });
+    const state = createRuntimeState({
+      configDir: directory,
+      withAgents: true,
+    });
     state.registry.addCustom("codex", fakeAdapter(""));
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
@@ -237,7 +255,7 @@ describe("the worktree of a task", () => {
     await runGit(["-C", workspace, "add", "."]);
     await runGit(["-C", workspace, "commit", "-q", "-m", "first"]);
     const state = createRuntimeState({
-      stateDir: path.join(directory, "state"),
+      configDir: path.join(directory, "state"),
       withAgents: true,
     });
     state.registry.addCustom("codex", fakeAdapter(""));
@@ -256,7 +274,10 @@ describe("the worktree of a task", () => {
   it("is refused when the working directory is not a git repository", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-worktree-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory, withAgents: true });
+    const state = createRuntimeState({
+      configDir: directory,
+      withAgents: true,
+    });
     state.registry.addCustom("codex", fakeAdapter(""));
     const session = await state.sessions.create({
       agentKind: "codex",

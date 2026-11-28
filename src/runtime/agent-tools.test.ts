@@ -87,7 +87,7 @@ describe("the tools in a session", () => {
     context: AgentToolContext;
     child: string;
   }> {
-    const manager = new SessionManager({ stateDir: scratch() });
+    const manager = new SessionManager({ configDir: scratch() });
     const session = await manager.create({
       agentKind: "codex",
       workspace: "/tmp",
@@ -253,7 +253,7 @@ describe("the lifecycle tools on a running agent", () => {
       resume: async (intent) => handleOf(intent.path),
     };
     return {
-      manager: new SessionManager({ stateDir: scratch(), starter }),
+      manager: new SessionManager({ configDir: scratch(), starter }),
       starts,
       actions,
     };

@@ -47,7 +47,7 @@ async function sessionWithChild(): Promise<{
   context: AgentToolContext;
   child: string;
 }> {
-  const manager = new SessionManager({ stateDir: scratch() });
+  const manager = new SessionManager({ configDir: scratch() });
   const session = await manager.create({
     agentKind: "codex",
     workspace: os.tmpdir(),
@@ -84,7 +84,7 @@ async function agentCall(
 
 describe("the default channels", () => {
   it("gives every new session general and runtime and records them", async () => {
-    const manager = new SessionManager({ stateDir: scratch() });
+    const manager = new SessionManager({ configDir: scratch() });
     const session = await manager.create({
       agentKind: "codex",
       workspace: os.tmpdir(),
@@ -407,7 +407,7 @@ describe("the runtime channel", () => {
 
   it("posts the pause of the budget", async () => {
     const { session } = await sessionWithChild();
-    const manager = new SessionManager({ stateDir: scratch() });
+    const manager = new SessionManager({ configDir: scratch() });
     const limited = await manager.create({
       agentKind: "codex",
       workspace: os.tmpdir(),
@@ -444,7 +444,7 @@ describe("the runtime channel", () => {
 describe("the board across a restart", () => {
   it("restores the channels and the posts from the event log", async () => {
     const directory = scratch();
-    const first = createRuntimeState({ stateDir: directory });
+    const first = createRuntimeState({ configDir: directory });
     const session = await first.sessions.create({
       agentKind: "codex",
       workspace: os.tmpdir(),
@@ -461,7 +461,7 @@ describe("the board across a restart", () => {
       body: "a reply",
     });
 
-    const second = createRuntimeState({ stateDir: directory });
+    const second = createRuntimeState({ configDir: directory });
     const report = recoverState(second);
     expect(report.restored).toBe(1);
     const restored = second.sessions.get(session.id);
@@ -482,7 +482,7 @@ describe("the board across a restart", () => {
 
   it("turns a legacy runtime-channel event into a post", async () => {
     const directory = scratch();
-    const first = createRuntimeState({ stateDir: directory });
+    const first = createRuntimeState({ configDir: directory });
     const session = await first.sessions.create({
       agentKind: "codex",
       workspace: os.tmpdir(),
@@ -492,7 +492,7 @@ describe("the board across a restart", () => {
       summary: "the legacy summary",
     });
 
-    const second = createRuntimeState({ stateDir: directory });
+    const second = createRuntimeState({ configDir: directory });
     recoverState(second);
     const restored = second.sessions.get(session.id);
     const threads =
@@ -504,7 +504,7 @@ describe("the board across a restart", () => {
 
   it("does not duplicate a summary that is both a post and a legacy event", async () => {
     const directory = scratch();
-    const first = createRuntimeState({ stateDir: directory });
+    const first = createRuntimeState({ configDir: directory });
     const session = await first.sessions.create({
       agentKind: "codex",
       workspace: os.tmpdir(),
@@ -515,7 +515,7 @@ describe("the board across a restart", () => {
     });
     session.postRuntimeSummary("the same summary", paused.seq);
 
-    const second = createRuntimeState({ stateDir: directory });
+    const second = createRuntimeState({ configDir: directory });
     recoverState(second);
     const restored = second.sessions.get(session.id);
     const threads =

@@ -1,25 +1,21 @@
 /**
  * The user-level configuration file (FR-X-1, FR-S-8).
  *
- * The file lives at `~/.config/wagvobot/config.json` and is read ONLY from
- * there. A file of the same name inside a repository has no effect: the path
- * is built from the home directory of the user and never from the working
- * directory (NFR-2).
- *
- * The path can be pointed elsewhere with WAGVOBOT_CONFIG, so that the tests
- * can use a file of their own without touching the home directory.
+ * The file is `config.json` inside the configuration directory, `~/.wagvobot`
+ * by default, and is read ONLY from there. A file of the same name inside a
+ * repository has no effect: the path is built from the configuration
+ * directory and never from the working directory (NFR-2).
  *
  * @file The user-level configuration file.
  */
 import { readFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { DEFAULT_LIMITS, type Limits } from "./types.js";
 
 /**
- * The environment variable that points at the configuration file.
+ * The name of the configuration file inside the configuration directory.
  */
-export const CONFIG_PATH_VARIABLE = "WAGVOBOT_CONFIG";
+export const CONFIG_FILE_NAME = "config.json";
 
 /**
  * The configuration of the user.
@@ -99,21 +95,16 @@ export function globalProcessLimit(config: UserConfig): number {
 }
 
 /**
- * The path of the configuration file.
+ * The path of the configuration file: `config.json` inside the configuration directory.
  *
- * The default is the user-level path; WAGVOBOT_CONFIG points it elsewhere.
  * The working directory is never consulted, so a file inside a repository
  * cannot take effect (FR-S-8).
  *
- * @param env - The environment of the process.
+ * @param configDir - The configuration directory of the runtime.
  * @returns The path of the configuration file.
  */
-export function configFilePath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env[CONFIG_PATH_VARIABLE];
-  if (override && override.trim().length > 0) {
-    return path.resolve(override.trim());
-  }
-  return path.join(os.homedir(), ".config", "wagvobot", "config.json");
+export function configFilePath(configDir: string): string {
+  return path.join(configDir, CONFIG_FILE_NAME);
 }
 
 /**
@@ -122,18 +113,15 @@ export function configFilePath(env: NodeJS.ProcessEnv = process.env): string {
  * A file that is not there, or that cannot be read, leaves the defaults in
  * force; the file is never created.
  *
- * @param env - The environment of the process.
+ * @param configDir - The configuration directory the file lives in.
  * @returns The configuration of the user.
  */
-export function readUserConfig(
-  env: NodeJS.ProcessEnv = process.env,
-): UserConfig {
+export function readUserConfig(configDir: string): UserConfig {
   let parsed: Record<string, unknown>;
   try {
-    parsed = JSON.parse(readFileSync(configFilePath(env), "utf-8")) as Record<
-      string,
-      unknown
-    >;
+    parsed = JSON.parse(
+      readFileSync(configFilePath(configDir), "utf-8"),
+    ) as Record<string, unknown>;
   } catch {
     return DEFAULT_USER_CONFIG;
   }

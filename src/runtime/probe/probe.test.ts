@@ -104,12 +104,12 @@ describe("the authorisation of the probe", () => {
   });
 
   it("refuses to start an agent that is not authorised", async () => {
-    const stateDir = scratch("wagvobot-probe-state-");
+    const configDir = scratch("wagvobot-probe-state-");
     await expect(
       runProbe({
         kind: "qoder",
         adapter: fakeAdapter(),
-        stateDir,
+        configDir,
         evidenceDir: scratch("wagvobot-probe-evidence-"),
       }),
     ).rejects.toThrow(/not authorised/);
@@ -117,15 +117,15 @@ describe("the authorisation of the probe", () => {
 });
 
 describe("the cache of the probe results", () => {
-  it("keeps the result under the state directory", () => {
+  it("keeps the result under the configuration directory", () => {
     const cache = createProbeCache("/tmp/state");
     expect(cache.directory).toBe("/tmp/state/probes");
     expect(probeCachePath(cache, "codex")).toBe("/tmp/state/probes/codex.json");
   });
 
   it("writes a result and reads it back", () => {
-    const stateDir = scratch("wagvobot-probe-state-");
-    const cache = createProbeCache(stateDir);
+    const configDir = scratch("wagvobot-probe-state-");
+    const cache = createProbeCache(configDir);
     const report: ProbeReport = {
       kind: "codex",
       signedIn: true,
@@ -145,8 +145,8 @@ describe("the cache of the probe results", () => {
   });
 
   it("reports a file it cannot read", () => {
-    const stateDir = scratch("wagvobot-probe-state-");
-    const cache = createProbeCache(stateDir);
+    const configDir = scratch("wagvobot-probe-state-");
+    const cache = createProbeCache(configDir);
     writeProbeCache(cache, {
       kind: "codex",
       signedIn: true,
@@ -159,11 +159,11 @@ describe("the cache of the probe results", () => {
     expect(readProbeCache(cache, "codex")).toBeNull();
   });
 
-  it("gives the cache directory and its files the state permissions", () => {
+  it("gives the cache directory and its files the permissions of the configuration directory", () => {
     // The directory and the file already exist with wider modes: writing the
     // cache must tighten them, because an existing path keeps its mode.
-    const stateDir = scratch("wagvobot-probe-state-");
-    const cache = createProbeCache(stateDir);
+    const configDir = scratch("wagvobot-probe-state-");
+    const cache = createProbeCache(configDir);
     mkdirSync(cache.directory, { recursive: true });
     chmodSync(cache.directory, 0o755);
     const file = probeCachePath(cache, "codex");
@@ -301,12 +301,12 @@ describe("the HTTP server of the probe", () => {
 
 describe("the probe against the scripted agent", () => {
   it("records a finding for every capability", async () => {
-    const stateDir = scratch("wagvobot-probe-state-");
+    const configDir = scratch("wagvobot-probe-state-");
     const evidenceDir = scratch("wagvobot-probe-evidence-");
     const report = await runProbe({
       kind: "codex",
       adapter: fakeAdapter(),
-      stateDir,
+      configDir,
       evidenceDir,
       prompts: {
         injectedServer: "@permission execute probe-echo",
@@ -327,16 +327,16 @@ describe("the probe against the scripted agent", () => {
       readFileSync(path.join(evidenceDir, "probe-raw.json"), "utf-8"),
     ) as { report: ProbeReport };
     expect(raw.report.kind).toBe("codex");
-    expect(readProbeCache(createProbeCache(stateDir), "codex")).not.toBeNull();
+    expect(readProbeCache(createProbeCache(configDir), "codex")).not.toBeNull();
   }, 60_000);
 
   it("leaves V-7 untested when the blocking tool is not called", async () => {
-    const stateDir = scratch("wagvobot-probe-state-");
+    const configDir = scratch("wagvobot-probe-state-");
     const evidenceDir = scratch("wagvobot-probe-evidence-");
     const report = await runProbe({
       kind: "codex",
       adapter: fakeAdapter(),
-      stateDir,
+      configDir,
       evidenceDir,
       prompts: {
         injectedServer: "@permission execute probe-echo",
@@ -351,7 +351,7 @@ describe("the probe against the scripted agent", () => {
   }, 60_000);
 
   it("refuses an agent that reports that it is not signed in", async () => {
-    const stateDir = scratch("wagvobot-probe-state-");
+    const configDir = scratch("wagvobot-probe-state-");
     const evidenceDir = scratch("wagvobot-probe-evidence-");
     const adapter = createAdapter({
       kind: "codex",
@@ -366,7 +366,7 @@ describe("the probe against the scripted agent", () => {
     const report = await runProbe({
       kind: "codex",
       adapter,
-      stateDir,
+      configDir,
       evidenceDir,
     });
     expect(report.outcome).toBe("needs_auth");
@@ -554,7 +554,7 @@ describe("the probe against an agent that behaves differently", () => {
     const report = await runProbe({
       kind: "codex",
       adapter: adapterIn("quiet"),
-      stateDir: scratch("wagvobot-probe-state-"),
+      configDir: scratch("wagvobot-probe-state-"),
       evidenceDir: scratch("wagvobot-probe-evidence-"),
     });
     const finding = report.findings.find((entry) => entry.capability === "V-2");
@@ -567,7 +567,7 @@ describe("the probe against an agent that behaves differently", () => {
     const report = await runProbe({
       kind: "codex",
       adapter: adapterIn(""),
-      stateDir: scratch("wagvobot-probe-state-"),
+      configDir: scratch("wagvobot-probe-state-"),
       evidenceDir: scratch("wagvobot-probe-evidence-"),
       env: { WAGVOBOT_FAKE_AGENT_MODE_ID: "plan" },
     });
@@ -581,7 +581,7 @@ describe("the probe against an agent that behaves differently", () => {
     const report = await runProbe({
       kind: "codex",
       adapter: adapterIn(""),
-      stateDir: scratch("wagvobot-probe-state-"),
+      configDir: scratch("wagvobot-probe-state-"),
       evidenceDir: scratch("wagvobot-probe-evidence-"),
       prompts: { permissions: "@permission execute rm -rf /" },
     });
@@ -604,7 +604,7 @@ describe("the probe against an agent that behaves differently", () => {
     const report = await runProbe({
       kind: "codex",
       adapter,
-      stateDir: scratch("wagvobot-probe-state-"),
+      configDir: scratch("wagvobot-probe-state-"),
       evidenceDir: scratch("wagvobot-probe-evidence-"),
       prompts: { permissions: "@permission execute ls" },
     });
@@ -700,7 +700,7 @@ describe("the probe against the other behaviours of the agent", () => {
     const report = await runProbe({
       kind: "codex",
       adapter: adapterIn("quiet"),
-      stateDir: scratch("wagvobot-probe-state-"),
+      configDir: scratch("wagvobot-probe-state-"),
       evidenceDir: scratch("wagvobot-probe-evidence-"),
     });
     const finding = report.findings.find((entry) => entry.capability === "V-4");
@@ -711,7 +711,7 @@ describe("the probe against the other behaviours of the agent", () => {
     const report = await runProbe({
       kind: "codex",
       adapter: adapterIn("no-load"),
-      stateDir: scratch("wagvobot-probe-state-"),
+      configDir: scratch("wagvobot-probe-state-"),
       evidenceDir: scratch("wagvobot-probe-evidence-"),
     });
     const finding = report.findings.find((entry) => entry.capability === "V-5");
@@ -722,7 +722,7 @@ describe("the probe against the other behaviours of the agent", () => {
     const report = await runProbe({
       kind: "codex",
       adapter: adapterIn("extensions"),
-      stateDir: scratch("wagvobot-probe-state-"),
+      configDir: scratch("wagvobot-probe-state-"),
       evidenceDir: scratch("wagvobot-probe-evidence-"),
     });
     const finding = report.findings.find((entry) => entry.capability === "V-6");
@@ -740,7 +740,7 @@ describe("the probe against the other behaviours of the agent", () => {
     const report = await runProbe({
       kind: "codex",
       adapter: adapterIn("auth-new"),
-      stateDir: scratch("wagvobot-probe-state-"),
+      configDir: scratch("wagvobot-probe-state-"),
       evidenceDir: scratch("wagvobot-probe-evidence-"),
     });
     expect(report.outcome).toBe("needs_auth");
@@ -748,8 +748,8 @@ describe("the probe against the other behaviours of the agent", () => {
   }, 60_000);
 
   it("reports a cache file that holds something else", () => {
-    const stateDir = scratch("wagvobot-probe-state-");
-    const cache = createProbeCache(stateDir);
+    const configDir = scratch("wagvobot-probe-state-");
+    const cache = createProbeCache(configDir);
     mkdirSync(cache.directory, { recursive: true });
     writeFileSync(probeCachePath(cache, "codex"), "{ not a report }");
     expect(readProbeCache(cache, "codex")).toBeNull();
@@ -777,7 +777,7 @@ describe("the consistency of a report", () => {
     const report = await runProbe({
       kind: "codex",
       adapter: fakeAdapter(),
-      stateDir: scratch("wagvobot-probe-state-"),
+      configDir: scratch("wagvobot-probe-state-"),
       evidenceDir: scratch("wagvobot-probe-evidence-"),
     });
     expect(checkReportConsistency(report)).toEqual([]);

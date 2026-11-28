@@ -7,8 +7,8 @@
  *
  * @file The resident state of the wagvobot runtime.
  */
-import os from "node:os";
 import path from "node:path";
+import { defaultConfigDir } from "../config.js";
 import { createRegistry, type AgentRegistry } from "./acp/registry.js";
 import {
   createProbeCache,
@@ -26,39 +26,38 @@ import { TokenStore } from "./tokens.js";
 import { WorktreeManager } from "./worktree.js";
 
 /**
- * The environment variable that points at the state directory.
+ * The environment variable that points at the configuration directory.
  */
-export const STATE_DIR_VARIABLE = "WAGVOBOT_STATE_DIR";
+export const CONFIG_DIR_VARIABLE = "WAGVOBOT_CONFIG_DIR";
 
 /**
- * The state directory of the runtime, when it is not named (A-7).
+ * The configuration directory of the runtime, when it is not named.
  *
- * @returns The path of the default state directory.
+ * It is the definition of the core tier (FR-L-10), so the daemon and the
+ * runtime cannot disagree about where the configuration lives.
  */
-export function defaultStateDir(): string {
-  return path.join(os.homedir(), ".local", "state", "wagvobot");
-}
+export { defaultConfigDir };
 
 /**
- * The state directory the runtime works in.
+ * The configuration directory the runtime works in.
  *
  * @param env - The environment of the process.
- * @returns The path of the state directory.
+ * @returns The path of the configuration directory.
  */
-export function resolveStateDir(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env[STATE_DIR_VARIABLE];
+export function resolveConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env[CONFIG_DIR_VARIABLE];
   return override && override.trim().length > 0
     ? path.resolve(override.trim())
-    : defaultStateDir();
+    : defaultConfigDir();
 }
 
 /**
  * How the resident state is set up.
  */
 export interface RuntimeStateOptions {
-  /** The state directory the runtime works in. */
-  readonly stateDir?: string;
-  /** The environment the runtime reads its settings from. */
+  /** The configuration directory the runtime works in. */
+  readonly configDir?: string;
+  /** The environment the configuration directory is read from, when `configDir` is not given. */
   readonly env?: NodeJS.ProcessEnv;
   /** The layer that starts the agents, when there is one. */
   readonly starter?: AgentStarter;
@@ -86,7 +85,7 @@ export interface RuntimeStateOptions {
  */
 export interface RuntimeState {
   /** The directory the runtime keeps its state in. */
-  readonly stateDir: string;
+  readonly configDir: string;
   /** The configuration of the user. */
   readonly config: UserConfig;
   /** The sessions of the runtime. */
@@ -151,12 +150,12 @@ export function createRuntimeState(
   options: RuntimeStateOptions = {},
 ): RuntimeState {
   const env = options.env ?? process.env;
-  const stateDir = options.stateDir ?? resolveStateDir(env);
-  const config = readUserConfig(env);
+  const configDir = options.configDir ?? resolveConfigDir(env);
+  const config = readUserConfig(configDir);
   const registry = createRegistry();
   addCustomAgents(registry, config);
-  const probeCache = createProbeCache(stateDir);
-  const worktrees = new WorktreeManager(stateDir);
+  const probeCache = createProbeCache(configDir);
+  const worktrees = new WorktreeManager(configDir);
   const supportsResume = (kind: string): boolean => {
     const report = readProbeCache(probeCache, kind);
     return (
@@ -167,7 +166,7 @@ export function createRuntimeState(
     );
   };
   const sessions = new SessionManager({
-    stateDir,
+    configDir,
     ...(options.starter ? { starter: options.starter } : {}),
     ...(options.now ? { now: options.now } : {}),
     resolveKind: (kind) => registry.get(kind),
@@ -176,7 +175,7 @@ export function createRuntimeState(
     worktrees,
   });
   const state: RuntimeState = {
-    stateDir,
+    configDir,
     config,
     registry,
     probeCache,

@@ -17,7 +17,7 @@ describe("the edges of the facade", () => {
   it("opens a session that is named", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-facade-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -31,7 +31,7 @@ describe("the edges of the facade", () => {
   it("holds at most two hundred events", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-facade-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -44,7 +44,7 @@ describe("the edges of the facade", () => {
   it("reports the capability matrix of the agents", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-facade-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const answer = facade.capabilityMatrix();
     expect(answer.text).toContain("capability finding");

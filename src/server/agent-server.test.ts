@@ -42,17 +42,14 @@ async function startEndpoint(instructions?: string): Promise<{
   url: string;
   close: () => Promise<void>;
 }> {
-  const stateDir = scratch();
-  const env: NodeJS.ProcessEnv = {};
+  const configDir = scratch();
   if (instructions) {
-    const configFile = path.join(stateDir, "config.json");
-    writeFileSync(configFile, JSON.stringify({ team: { instructions } }));
-    env.WAGVOBOT_CONFIG = configFile;
+    writeFileSync(
+      path.join(configDir, "config.json"),
+      JSON.stringify({ team: { instructions } }),
+    );
   }
-  const state = createRuntimeState({
-    stateDir,
-    ...(Object.keys(env).length > 0 ? { env } : {}),
-  });
+  const state = createRuntimeState({ configDir });
   const session = await state.sessions.create({
     agentKind: "codex",
     workspace: "/tmp",

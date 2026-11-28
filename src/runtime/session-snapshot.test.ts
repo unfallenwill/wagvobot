@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 /**
- * A fresh state directory for a test.
+ * A fresh configuration directory for a test.
  *
  * @returns The path of the directory.
  */
@@ -31,7 +31,7 @@ function scratch(): string {
 describe("the snapshot of a session", () => {
   it("carries the tree, usage, pending items, limits, markers and board", async () => {
     const state = createRuntimeState({
-      stateDir: scratch(),
+      configDir: scratch(),
       now: () => 1_000,
     });
     const session = await state.sessions.create({

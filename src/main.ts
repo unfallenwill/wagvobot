@@ -46,7 +46,7 @@ let residentState: RuntimeState | undefined;
 function stateOf(config: WagvobotConfig): RuntimeState {
   if (!residentState) {
     residentState = createRuntimeState({
-      stateDir: config.stateDir,
+      configDir: config.configDir,
       withAgents: true,
       // The agents reach the same loopback endpoint the daemon serves the
       // host on, one path over (FR-G-1, NFR-2).

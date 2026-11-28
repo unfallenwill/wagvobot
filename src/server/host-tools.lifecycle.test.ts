@@ -54,7 +54,7 @@ describe("the host tools and the lifecycle", () => {
   it("answers a pending permission and releases the blocked turn", async () => {
     const directory = scratch();
     const state = createRuntimeState({
-      stateDir: directory,
+      configDir: directory,
       withAgents: true,
     });
     state.registry.addCustom("codex", fakeAdapter());
@@ -93,7 +93,7 @@ describe("the host tools and the lifecycle", () => {
   it("answers an agent question and releases the blocked turn", async () => {
     const directory = scratch();
     const state = createRuntimeState({
-      stateDir: directory,
+      configDir: directory,
       withAgents: true,
     });
     state.registry.addCustom("codex", fakeAdapter());
@@ -153,8 +153,7 @@ describe("the host tools and the lifecycle", () => {
       JSON.stringify({ limits: { globalProcessLimit: 3 } }),
     );
     const state = createRuntimeState({
-      stateDir: directory,
-      env: { WAGVOBOT_CONFIG: configFile },
+      configDir: directory,
     });
     const status = HOST_TOOLS.find((tool) => tool.name === "host_status");
     const answer = await status?.call({}, new RuntimeFacade(state));
@@ -169,8 +168,7 @@ describe("the host tools and the lifecycle", () => {
     const configFile = path.join(directory, "config.json");
     writeFileSync(configFile, JSON.stringify({ ui: { locale: "zh-CN" } }));
     const state = createRuntimeState({
-      stateDir: directory,
-      env: { WAGVOBOT_CONFIG: configFile },
+      configDir: directory,
     });
     const facade = new RuntimeFacade(state);
     const status = HOST_TOOLS.find((tool) => tool.name === "host_status");
@@ -184,11 +182,8 @@ describe("the host tools and the lifecycle", () => {
       locale: "zh-CN",
     });
 
-    const defaultsFile = path.join(directory, "defaults.json");
-    writeFileSync(defaultsFile, JSON.stringify({}));
     const defaults = createRuntimeState({
-      stateDir: scratch(),
-      env: { WAGVOBOT_CONFIG: defaultsFile },
+      configDir: scratch(),
     });
     expect(new RuntimeFacade(defaults).hostStatus().structured.ui).toEqual({
       locale: "en-US",

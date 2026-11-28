@@ -27,15 +27,19 @@
  *   ac3-git.log           git status/log/branches after the run
  */
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 
-const ENDPOINT =
-  process.env.WAGVOBOT_MCP_URL ?? "http://127.0.0.1:3001/mcp";
+const ENDPOINT = process.env.WAGVOBOT_MCP_URL ?? "http://127.0.0.1:3001/mcp";
 const TEST_REPO =
   process.env.AC3_WORKSPACE ??
   "/var/tmp/wagvobot-v1-20261128/scratch/acme-repo";
@@ -175,7 +179,9 @@ function requestedWork() {
   const readme = readFileSync(path.join(TEST_REPO, "README.md"), "utf-8");
   const marker = "## Requested work";
   const index = readme.indexOf(marker);
-  return index === -1 ? readme.trim() : readme.slice(index + marker.length).trim();
+  return index === -1
+    ? readme.trim()
+    : readme.slice(index + marker.length).trim();
 }
 
 /**
@@ -304,7 +310,7 @@ function messageText(event) {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return content
-      .map((block) => (block?.type === "text" ? block.text ?? "" : ""))
+      .map((block) => (block?.type === "text" ? (block.text ?? "") : ""))
       .join("");
   }
   if (typeof event.data?.text === "string") return event.data.text;
@@ -399,8 +405,7 @@ const EVENT_HANDLERS = {
   "agent.turn_ended": handleTurnEnded,
   "agent.message": handleMessage,
   "agent.tool_call": handleToolCall,
-  "permission.decided": (event) =>
-    state.permissionDecisions.push(event.data),
+  "permission.decided": (event) => state.permissionDecisions.push(event.data),
   "question.decided": (event) => state.questions.push(event.data),
 };
 
@@ -648,7 +653,9 @@ try {
   const tools = await client.listTools();
   log(`tools/list: ${tools.tools.length} tool(s)`);
   if (DRY_RUN) {
-    log("dry run: connected, initialized, host_status and tools/list read; no session created");
+    log(
+      "dry run: connected, initialized, host_status and tools/list read; no session created",
+    );
     exitCode = 0;
   } else {
     const prompt = buildPrompt();
@@ -721,7 +728,8 @@ try {
         state.spawns.length >= 1 &&
         facts.children.length > 0 &&
         facts.children.every(
-          (child) => child.status !== "running" && child.status !== "pending_init",
+          (child) =>
+            child.status !== "running" && child.status !== "pending_init",
         );
       if (!nudged && childrenDone && facts.root?.status !== "running") {
         nudged = true;
@@ -759,7 +767,9 @@ try {
         merged &&
         state.turnEnded.some((turn) => turn.agent === "/root")
       ) {
-        log("the run reached its goal: two children, one worktree, a merged branch, npm test passing");
+        log(
+          "the run reached its goal: two children, one worktree, a merged branch, npm test passing",
+        );
         break;
       }
       if (

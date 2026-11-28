@@ -19,7 +19,7 @@ describe("the server of the host", () => {
   it("answers a call over the MCP transport", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-host-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const server = createHostServer(state);
     const [clientTransport, serverTransport] =
       InMemoryTransport.createLinkedPair();
@@ -45,7 +45,7 @@ describe("the server of the host", () => {
   it("shows what the last probe found", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-host-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const cache = path.join(directory, "probes");
     mkdirSync(cache, { recursive: true });
     writeFileSync(

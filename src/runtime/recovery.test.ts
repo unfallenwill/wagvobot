@@ -60,7 +60,7 @@ describe("the edges of the recovery", () => {
   it("does nothing when there is no session directory", () => {
     const directory = scratch();
     const state = createRuntimeState({
-      stateDir: path.join(directory, "nothing-here"),
+      configDir: path.join(directory, "nothing-here"),
     });
     expect(recoverState(state)).toEqual({
       restored: 0,
@@ -72,7 +72,7 @@ describe("the edges of the recovery", () => {
 
   it("rebuilds a tree from the events and drops what it cannot use", () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const sessionDir = path.join(state.sessions.directory, "s-rich");
     const log = new EventLog(sessionDir);
     log.append("session.created", undefined, {});
@@ -121,7 +121,7 @@ describe("the edges of the recovery", () => {
 
   it("keeps an ended session ended and skips an empty directory", () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const empty = path.join(state.sessions.directory, "s-empty");
     mkdirSync(empty, { recursive: true });
     const endedDir = path.join(state.sessions.directory, "s-ended");
@@ -144,7 +144,7 @@ describe("the edges of the recovery", () => {
 
   it("checks every shape a leftover record can have", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,

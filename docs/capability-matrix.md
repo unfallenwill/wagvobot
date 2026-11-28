@@ -97,4 +97,4 @@ npm install
 npm run probe -- codex
 ```
 
-各次探测的报告写在 `/var/tmp/wagvobot-v1-20261128/probe/reports`，缓存写在状态目录的 `probes/` 下。
+各次探测的报告写在 `/var/tmp/wagvobot-v1-20261128/probe/reports`，缓存写在配置目录的 `probes/` 下。

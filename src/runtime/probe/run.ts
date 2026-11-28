@@ -10,7 +10,7 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createStateDirectory } from "../events.js";
+import { createPrivateDirectory } from "../events.js";
 import type { AgentAdapter, AgentKind } from "../types.js";
 import { createProbeCache, writeProbeCache } from "./cache.js";
 import { probeAgent, isProbeAuthorised, type ProbePrompts } from "./probe.js";
@@ -24,8 +24,8 @@ export interface RunProbeOptions {
   readonly kind: AgentKind;
   /** The adapter that describes the agent. */
   readonly adapter: AgentAdapter;
-  /** The state directory the result is cached in. */
-  readonly stateDir: string;
+  /** The configuration directory the result is cached in. */
+  readonly configDir: string;
   /** The directory the evidence is written into. */
   readonly evidenceDir: string;
   /** The directory the scratch directories are created in. */
@@ -49,7 +49,7 @@ export async function runProbe(options: RunProbeOptions): Promise<ProbeReport> {
       `The kind "${options.kind}" is not authorised for probing; only an authorised kind may be started.`,
     );
   }
-  createStateDirectory(options.evidenceDir);
+  createPrivateDirectory(options.evidenceDir);
   const scratchRoot = options.scratchRoot ?? os.tmpdir();
   mkdirSync(scratchRoot, { recursive: true });
   const scratchDir = mkdtempSync(path.join(scratchRoot, "wagvobot-probe-"));
@@ -62,7 +62,7 @@ export async function runProbe(options: RunProbeOptions): Promise<ProbeReport> {
       env: options.env,
       prompts: options.prompts,
     });
-    const cache = createProbeCache(options.stateDir);
+    const cache = createProbeCache(options.configDir);
     writeProbeCache(cache, report);
     return report;
   } finally {

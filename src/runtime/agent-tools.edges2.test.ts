@@ -23,7 +23,7 @@ describe("the tools without arguments", () => {
   it("answers instead of throwing", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
     directories.push(directory);
-    const manager = new SessionManager({ stateDir: directory });
+    const manager = new SessionManager({ configDir: directory });
     const session = await manager.create({
       agentKind: "codex",
       workspace: os.tmpdir(),

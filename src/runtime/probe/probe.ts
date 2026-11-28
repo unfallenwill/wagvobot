@@ -15,7 +15,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { projectRoot } from "../../config.js";
-import { createStateDirectory, writeStateFile } from "../events.js";
+import { createPrivateDirectory, writeStateFile } from "../events.js";
 import { AcpConnection } from "../acp/connection.js";
 import type {
   AcpEvent,
@@ -1034,7 +1034,7 @@ export async function probeAgent(
  */
 export function reportPathFor(evidenceDir: string): string {
   const directory = path.join(evidenceDir, "reports");
-  createStateDirectory(directory);
+  createPrivateDirectory(directory);
   let runs = 0;
   try {
     runs = readdirSync(directory).filter((name) =>

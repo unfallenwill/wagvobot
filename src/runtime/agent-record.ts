@@ -6,7 +6,7 @@
  * the runtime knows about its process: the canonical path, the launch vector,
  * the process and process-group ids, when it started, and the ACP session id
  * that can be loaded again. It is written atomically with the permissions of
- * the state directory (FR-L-11).
+ * the configuration directory (FR-L-11).
  *
  * The record is what makes a crash recoverable: the next daemon reads it and
  * can tell a leftover agent process from an unrelated one before it signals
@@ -16,7 +16,7 @@
  */
 import { readFileSync, renameSync } from "node:fs";
 import path from "node:path";
-import { createStateDirectory, writeStateFile } from "./events.js";
+import { createPrivateDirectory, writeStateFile } from "./events.js";
 import type { AgentStatus } from "./types.js";
 
 /** The name of the agent record inside the session directory. */
@@ -99,7 +99,7 @@ export function writeAgentRecords(
   directory: string,
   records: readonly AgentProcessRecord[],
 ): string {
-  createStateDirectory(directory);
+  createPrivateDirectory(directory);
   const file = agentRecordPath(directory);
   const temporary = `${file}.tmp`;
   writeStateFile(temporary, `${JSON.stringify(records, null, 2)}\n`);

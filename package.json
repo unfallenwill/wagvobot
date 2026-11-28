@@ -1,7 +1,7 @@
 {
   "name": "wagvobot",
   "version": "1.0.0",
-  "description": "WagvoBot MCP App scaffold: MCP server with a demo app tool + UI resource, runnable as a background daemon over MCP Streamable HTTP.",
+  "description": "WagvoBot: a local agent-team runtime plus an MCP App UI, runnable as a background daemon over MCP Streamable HTTP.",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "npm run typecheck && npm run build:server && npm run build:ui",

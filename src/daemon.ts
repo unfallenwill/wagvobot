@@ -14,7 +14,7 @@ import path from "node:path";
 import { projectRoot, type WagvobotConfig } from "./config.js";
 import {
   FILE_MODE,
-  createStateDirectory,
+  createPrivateDirectory,
   writeStateFile,
 } from "./runtime/events.js";
 
@@ -41,7 +41,7 @@ export interface DaemonInfo {
  * @returns Where the daemon records the process id of its group leader.
  */
 export function pidFilePath(config: WagvobotConfig): string {
-  return path.join(config.stateDir, `wagvobot-${config.port}.pid`);
+  return path.join(config.configDir, `wagvobot-${config.port}.pid`);
 }
 
 /**
@@ -51,7 +51,7 @@ export function pidFilePath(config: WagvobotConfig): string {
  * @returns Where the daemon writes its log output.
  */
 export function logFilePath(config: WagvobotConfig): string {
-  return path.join(config.stateDir, `wagvobot-${config.port}.log`);
+  return path.join(config.configDir, `wagvobot-${config.port}.log`);
 }
 
 /**
@@ -73,7 +73,7 @@ export function readDaemonInfo(config: WagvobotConfig): DaemonInfo | null {
 }
 
 function writeDaemonInfo(config: WagvobotConfig, info: DaemonInfo): void {
-  createStateDirectory(config.stateDir);
+  createPrivateDirectory(config.configDir);
   writeStateFile(pidFilePath(config), `${JSON.stringify(info, null, 2)}\n`);
 }
 
@@ -253,7 +253,7 @@ export async function startDaemon(config: WagvobotConfig): Promise<void> {
   const root = projectRoot();
   const { command, args } = resolveServerEntry(root);
 
-  createStateDirectory(config.stateDir);
+  createPrivateDirectory(config.configDir);
   const logFile = logFilePath(config);
   const logFd = fs.openSync(logFile, "a", FILE_MODE);
   // An existing log file keeps the mode it had; the log holds agent output.
@@ -273,7 +273,7 @@ export async function startDaemon(config: WagvobotConfig): Promise<void> {
       WAGVOBOT_HOST: config.host,
       WAGVOBOT_PORT: String(config.port),
       WAGVOBOT_PATH: config.path,
-      WAGVOBOT_STATE_DIR: config.stateDir,
+      WAGVOBOT_CONFIG_DIR: config.configDir,
     },
   });
   child.on("error", (error: Error) => {

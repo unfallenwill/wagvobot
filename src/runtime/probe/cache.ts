@@ -1,8 +1,8 @@
 /**
  * The cache of the probe results (FR-S-9).
  *
- * The results are cached by the agent's version under the state directory, not
- * in the repository. The state directory is injected, so that the runtime
+ * The results are cached by the agent's version under the configuration directory, not
+ * in the repository. The configuration directory is injected, so that the runtime
  * core can wire it to the real one (FR-L-10) without this module changing.
  *
  * The probe is only ever triggered by hand: nothing here runs on its own.
@@ -11,7 +11,7 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { createStateDirectory, writeStateFile } from "../events.js";
+import { createPrivateDirectory, writeStateFile } from "../events.js";
 import type { ProbeReport } from "./types.js";
 
 /**
@@ -25,11 +25,11 @@ export interface ProbeCache {
 /**
  * Builds the cache of the probe results.
  *
- * @param stateDir - The state directory of the runtime.
+ * @param configDir - The configuration directory of the runtime.
  * @returns The cache that keeps the results under it.
  */
-export function createProbeCache(stateDir: string): ProbeCache {
-  return { directory: path.join(stateDir, "probes") };
+export function createProbeCache(configDir: string): ProbeCache {
+  return { directory: path.join(configDir, "probes") };
 }
 
 /**
@@ -75,7 +75,7 @@ export function writeProbeCache(
   cache: ProbeCache,
   report: ProbeReport,
 ): string {
-  createStateDirectory(cache.directory);
+  createPrivateDirectory(cache.directory);
   const file = probeCachePath(cache, report.kind);
   writeStateFile(file, `${JSON.stringify(report, null, 2)}\n`);
   return file;

@@ -228,7 +228,7 @@ export async function renderCapabilityMatrix(
   lines.push("```");
   lines.push("");
   lines.push(
-    `各次探测的报告写在 \`${options.evidenceDir}\`，缓存写在状态目录的 \`probes/\` 下。`,
+    `各次探测的报告写在 \`${options.evidenceDir}\`，缓存写在配置目录的 \`probes/\` 下。`,
   );
   lines.push("");
   return formatMatrix(lines.join("\n"));

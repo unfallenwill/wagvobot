@@ -7,7 +7,8 @@ dist/
 # test coverage report (produced by `npm run test:coverage`)
 coverage/
 
-# runtime state of the daemon (pid file, log file)
+# runtime state of the daemon, when --config or WAGVOBOT_CONFIG_DIR points
+# inside the repository (the default is ~/.wagvobot, outside of it)
 .wagvobot/
 
 # logs and local environment

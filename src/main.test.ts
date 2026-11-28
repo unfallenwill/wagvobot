@@ -25,12 +25,12 @@ vi.mock("./config.js", async (importOriginal) => {
 });
 
 /** Builds a configuration that asks the operating system for a free port. */
-function ephemeralConfig(stateDir: string): WagvobotConfig {
+function ephemeralConfig(configDir: string): WagvobotConfig {
   return {
     host: "127.0.0.1",
     port: 0,
     path: "/mcp",
-    stateDir,
+    configDir,
     url: "http://127.0.0.1:0/mcp",
   };
 }
@@ -78,10 +78,10 @@ function fakeMcpServer(connect?: () => Promise<void>) {
   };
 }
 
-let stateDir: string;
+let configDir: string;
 
 beforeEach(() => {
-  stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "wagvobot-main-test-"));
+  configDir = fs.mkdtempSync(path.join(os.tmpdir(), "wagvobot-main-test-"));
   vi.mocked(createHostServer).mockReset();
   vi.mocked(StdioServerTransport).mockReset();
   vi.mocked(NodeStreamableHTTPServerTransport).mockReset();
@@ -94,27 +94,27 @@ beforeEach(() => {
     } as never;
   });
   vi.mocked(resolveConfig).mockImplementation((overrides = {}) => ({
-    ...ephemeralConfig(stateDir),
+    ...ephemeralConfig(configDir),
     ...(overrides as Partial<WagvobotConfig>),
   }));
 });
 
 afterEach(() => {
-  fs.rmSync(stateDir, { recursive: true, force: true });
+  fs.rmSync(configDir, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
 
 describe("startHttpServer", () => {
   it("listens on an ephemeral port and returns the http server", async () => {
     vi.mocked(createHostServer).mockReturnValue(fakeMcpServer() as never);
-    const server = await startHttpServer(ephemeralConfig(stateDir));
+    const server = await startHttpServer(ephemeralConfig(configDir));
     expect(await waitForListening(server)).toBeGreaterThan(0);
     await closeServer(server);
   });
 
   it("answers a request through the MCP transport", async () => {
     vi.mocked(createHostServer).mockReturnValue(fakeMcpServer() as never);
-    const server = await startHttpServer(ephemeralConfig(stateDir));
+    const server = await startHttpServer(ephemeralConfig(configDir));
     const port = await waitForListening(server);
 
     const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
@@ -139,7 +139,7 @@ describe("startHttpServer", () => {
       .spyOn(process, "exit")
       .mockImplementation(() => undefined as never);
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const server = await startHttpServer(ephemeralConfig(stateDir));
+    const server = await startHttpServer(ephemeralConfig(configDir));
     await waitForListening(server);
 
     server.emit("error", new Error("the port is taken"));
@@ -168,7 +168,7 @@ describe("startHttpServer", () => {
     vi.useFakeTimers();
 
     try {
-      const server = await startHttpServer(ephemeralConfig(stateDir));
+      const server = await startHttpServer(ephemeralConfig(configDir));
       await waitForListening(server);
       expect(shutdown).toBeDefined();
       const closed = new Promise<void>((resolve) => {
@@ -192,7 +192,7 @@ describe("startHttpServer", () => {
       ) as never,
     );
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const server = await startHttpServer(ephemeralConfig(stateDir));
+    const server = await startHttpServer(ephemeralConfig(configDir));
     const port = await waitForListening(server);
     const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",

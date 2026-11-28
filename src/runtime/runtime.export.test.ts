@@ -69,7 +69,10 @@ describe("the Markdown export of a session", () => {
   it("holds every section of FR-U-11 with its content", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-export-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory, withAgents: true });
+    const state = createRuntimeState({
+      configDir: directory,
+      withAgents: true,
+    });
     state.registry.addCustom("codex", fakeAdapter());
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
@@ -195,7 +198,7 @@ describe("the Markdown export of a session", () => {
   it("says so when there is no conversation, worktree or pending item", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-export-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",

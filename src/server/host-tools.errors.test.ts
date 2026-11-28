@@ -18,7 +18,7 @@ describe("the host tools refuse what is not there", () => {
   it("answers with an error for a session that does not exist", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const argumentsFor: Record<string, Record<string, unknown>> = {
       wagvobot: { session_id: "nope" },
@@ -55,7 +55,7 @@ describe("the host tools refuse what is not there", () => {
   it("refuses an agent that is not in the tree", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -78,7 +78,7 @@ describe("the host tools refuse what is not there", () => {
   it("refuses an event and an item that are not there", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -101,7 +101,7 @@ describe("the host tools refuse what is not there", () => {
   it("keeps and discards a worktree", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -124,7 +124,7 @@ describe("the host tools refuse what is not there", () => {
   it("closes an agent whose worktree is not recorded", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -143,7 +143,7 @@ describe("the host tools refuse what is not there", () => {
   it("answers a question of a user with the fields", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",

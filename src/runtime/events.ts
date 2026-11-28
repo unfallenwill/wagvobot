@@ -38,10 +38,10 @@ export const SNAPSHOT_NAME = "meta.json";
 /** How long the text of an event may be in the list view (FR-L-4). */
 export const MAX_TEXT_BYTES = 8192;
 
-/** The permission a directory of the state directory gets (FR-L-11). */
+/** The permission a directory of the configuration directory gets (FR-L-11). */
 export const DIRECTORY_MODE = 0o700;
 
-/** The permission a file of the state directory gets (FR-L-11). */
+/** The permission a file of the configuration directory gets (FR-L-11). */
 export const FILE_MODE = 0o600;
 
 /**
@@ -66,20 +66,20 @@ export interface EventRecord {
 }
 
 /**
- * Creates a directory with the permissions of the state directory.
+ * Creates a directory with the permissions of the configuration directory.
  *
  * The mode is set again afterwards, because a directory that already existed
  * keeps the mode it had (FR-L-11).
  *
  * @param directory - The directory to create.
  */
-export function createStateDirectory(directory: string): void {
+export function createPrivateDirectory(directory: string): void {
   mkdirSync(directory, { recursive: true, mode: DIRECTORY_MODE });
   chmodSync(directory, DIRECTORY_MODE);
 }
 
 /**
- * Writes a file with the permissions of the state directory.
+ * Writes a file with the permissions of the configuration directory.
  *
  * @param file - The file to write.
  * @param content - What to write into it.
@@ -124,7 +124,7 @@ export class EventLog {
   constructor(directory: string) {
     this.directory = directory;
     this.file = path.join(directory, EVENT_LOG_NAME);
-    createStateDirectory(directory);
+    createPrivateDirectory(directory);
     if (!existsSync(this.file)) {
       writeStateFile(this.file, "");
     }
@@ -288,7 +288,7 @@ export function writeSnapshot(
   directory: string,
   metadata: SessionMetadata,
 ): string {
-  createStateDirectory(directory);
+  createPrivateDirectory(directory);
   const file = path.join(directory, SNAPSHOT_NAME);
   const temporary = `${file}.tmp`;
   writeStateFile(temporary, `${JSON.stringify(metadata, null, 2)}\n`);
@@ -315,7 +315,7 @@ export function readSnapshot(directory: string): SessionMetadata | null {
 }
 
 /**
- * Appends a line to a file of the state directory.
+ * Appends a line to a file of the configuration directory.
  *
  * @param file - The file to append to.
  * @param line - The line to append.

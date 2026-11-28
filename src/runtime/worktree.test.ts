@@ -47,36 +47,38 @@ async function gitRepository(): Promise<string> {
 }
 
 describe("the worktrees", () => {
-  it("creates the branch and the directory under the state directory", async () => {
-    const stateDir = scratch();
+  it("creates the branch and the directory under the configuration directory", async () => {
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     expect(worktree.branch).toBe("wagvobot/s-1/auth");
-    expect(worktree.path).toBe(path.join(stateDir, "worktrees", "s-1", "auth"));
+    expect(worktree.path).toBe(
+      path.join(configDir, "worktrees", "s-1", "auth"),
+    );
     expect(statSync(worktree.path).isDirectory()).toBe(true);
   });
 
   it("gives the directory of the worktree the permissions of the state", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     expect(statSync(worktree.path).mode & 0o777).toBe(0o700);
   });
 
   it("refuses a working directory that is not a git repository", async () => {
-    const stateDir = scratch();
-    const manager = new WorktreeManager(stateDir);
+    const configDir = scratch();
+    const manager = new WorktreeManager(configDir);
     await expect(manager.create("s-1", "auth", scratch())).rejects.toThrow(
       /not a git repository/,
     );
   });
 
   it("lists the files that changed in the worktree", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     expect(await manager.changedFiles(worktree)).toEqual([]);
     writeFileSync(path.join(worktree.path, "new.txt"), "x\n");
@@ -84,9 +86,9 @@ describe("the worktrees", () => {
   });
 
   it("removes the worktree when nothing changed and keeps the branch", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     const cleanup = await manager.cleanup(worktree);
     expect(cleanup.removed).toBe(true);
@@ -102,9 +104,9 @@ describe("the worktrees", () => {
   });
 
   it("keeps everything when the worktree still has changes", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     writeFileSync(path.join(worktree.path, "new.txt"), "x\n");
     const cleanup = await manager.cleanup(worktree);
@@ -114,18 +116,18 @@ describe("the worktrees", () => {
   });
 
   it("records the commit the worktree was created from", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
     const head = await runGit(["-C", workspace, "rev-parse", "HEAD"]);
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     expect(worktree.startCommit).toBe(head.stdout.trim());
   });
 
   it("lists the files changed since the start commit, committed or not", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     writeFileSync(path.join(worktree.path, "untracked.txt"), "x\n");
     writeFileSync(path.join(worktree.path, "README.md"), "changed\n");
@@ -147,9 +149,9 @@ describe("the worktrees", () => {
   });
 
   it("discards the worktree and its branch", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     writeFileSync(path.join(worktree.path, "new.txt"), "x\n");
     const discard = await manager.discard(worktree);
@@ -168,9 +170,9 @@ describe("the worktrees", () => {
   });
 
   it("works when a pre-commit hook has exported its git environment", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     // Git exports these into the environment of the commands its hooks run.
     vi.stubEnv("GIT_DIR", ".git");
     vi.stubEnv("GIT_INDEX_FILE", ".git/index");
@@ -192,9 +194,9 @@ describe("the worktrees", () => {
   });
 
   it("falls back to the uncommitted files when no start commit is known", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     writeFileSync(path.join(worktree.path, "new.txt"), "x\n");
     const { startCommit: _startCommit, ...withoutStart } = worktree;
@@ -209,9 +211,9 @@ describe("the worktrees", () => {
   });
 
   it("keeps everything when git refuses to remove a worktree", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     // A directory that is not a registered worktree: git refuses to remove it.
     rmSync(worktree.path, { recursive: true, force: true });
@@ -223,9 +225,9 @@ describe("the worktrees", () => {
   });
 
   it("keeps the branch when git refuses to delete it", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     const worktree = await manager.create("s-1", "auth", workspace);
     // The branch is checked out, so git refuses to delete it.
     rmSync(worktree.path, { recursive: true, force: true });
@@ -236,26 +238,26 @@ describe("the worktrees", () => {
   });
 
   it("makes sure the directory of the worktrees exists", () => {
-    const stateDir = scratch();
-    ensureWorktreeRoot(stateDir);
-    const root = path.join(stateDir, "worktrees");
+    const configDir = scratch();
+    ensureWorktreeRoot(configDir);
+    const root = path.join(configDir, "worktrees");
     expect(statSync(root).isDirectory()).toBe(true);
     expect(statSync(root).mode & 0o777).toBe(0o700);
   });
 
   it("tightens the mode of a worktree root that already existed", () => {
-    const stateDir = scratch();
-    const root = path.join(stateDir, "worktrees");
+    const configDir = scratch();
+    const root = path.join(configDir, "worktrees");
     mkdirSync(root, { recursive: true });
     chmodSync(root, 0o755);
-    ensureWorktreeRoot(stateDir);
+    ensureWorktreeRoot(configDir);
     expect(statSync(root).mode & 0o777).toBe(0o700);
   });
 
   it("lists the worktrees of a session", async () => {
-    const stateDir = scratch();
+    const configDir = scratch();
     const workspace = await gitRepository();
-    const manager = new WorktreeManager(stateDir);
+    const manager = new WorktreeManager(configDir);
     await manager.create("s-1", "auth", workspace);
     expect(manager.list("s-1").map((item) => item.taskName)).toEqual(["auth"]);
     expect(manager.list("s-2")).toEqual([]);

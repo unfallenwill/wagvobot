@@ -15,7 +15,7 @@ import {
   EventLog,
   MAX_TEXT_BYTES,
   appendStateLine,
-  createStateDirectory,
+  createPrivateDirectory,
   readSnapshot,
   writeSnapshot,
 } from "./events.js";
@@ -160,11 +160,11 @@ describe("the metadata snapshot", () => {
   });
 });
 
-describe("the permissions of the state directory", () => {
+describe("the permissions of the configuration directory", () => {
   it("gives the directories 0700 and the files 0600", () => {
     const directory = scratch();
     const session = path.join(directory, "sessions", "s-1");
-    createStateDirectory(session);
+    createPrivateDirectory(session);
     const log = new EventLog(session);
     log.append("session.created", undefined, {});
     writeSnapshot(session, metadata("s-1"));
@@ -179,7 +179,7 @@ describe("the permissions of the state directory", () => {
   it("takes the mode of a directory that already existed", () => {
     const directory = scratch();
     chmodSync(directory, 0o755);
-    createStateDirectory(directory);
+    createPrivateDirectory(directory);
     expect(statSync(directory).mode & 0o777).toBe(0o700);
   });
 

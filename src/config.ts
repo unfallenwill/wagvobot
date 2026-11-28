@@ -3,8 +3,10 @@
  *
  * Every value can be overridden by an environment variable or by a CLI flag.
  * The defaults are deliberately conservative: the server binds to the loopback
- * interface only, and the runtime state (pid file / log file) lives inside the
- * project directory.
+ * interface only, and the configuration directory, which holds the
+ * configuration file and the runtime state (pid file, sessions, log file),
+ * lives inside the home directory of the user, wherever the service is
+ * started from.
  *
  * @file Runtime configuration of the wagvobot MCP server.
  */
@@ -21,8 +23,8 @@ export const DEFAULT_PORT = 3001;
 /** Default HTTP path of the MCP endpoint. */
 export const DEFAULT_PATH = "/mcp";
 
-/** Runtime state directory, relative to the project root. */
-export const DEFAULT_STATE_DIR_NAME = ".wagvobot";
+/** Name of the default configuration directory, inside the home directory of the user. */
+export const DEFAULT_CONFIG_DIR_NAME = ".wagvobot";
 
 /** Effective runtime configuration of the wagvobot server. */
 export interface WagvobotConfig {
@@ -32,8 +34,8 @@ export interface WagvobotConfig {
   port: number;
   /** HTTP path of the MCP Streamable HTTP endpoint. */
   path: string;
-  /** Directory holding the pid file and the log file. */
-  stateDir: string;
+  /** Directory holding the configuration file, the pid file and the log file. */
+  configDir: string;
   /** Full URL of the MCP endpoint. */
   url: string;
 }
@@ -43,7 +45,7 @@ export interface ConfigOverrides {
   host?: string;
   port?: string | number;
   path?: string;
-  stateDir?: string;
+  configDir?: string;
 }
 
 /**
@@ -61,12 +63,16 @@ export function projectRoot(): string {
 }
 
 /**
- * Default runtime state directory: `<project root>/.wagvobot`.
+ * Default configuration directory: `<home directory>/.wagvobot`.
  *
- * @returns The absolute path of the default state directory.
+ * It holds `config.json` next to the runtime state (sessions, logs, the pid
+ * file). It depends neither on the project root nor on the working directory
+ * the service is started from, so one user has one configuration directory.
+ *
+ * @returns The absolute path of the default configuration directory.
  */
-export function defaultStateDir(): string {
-  return path.join(projectRoot(), DEFAULT_STATE_DIR_NAME);
+export function defaultConfigDir(): string {
+  return path.join(os.homedir(), DEFAULT_CONFIG_DIR_NAME);
 }
 
 /**
@@ -165,17 +171,17 @@ export function resolveConfig(overrides: ConfigOverrides = {}): WagvobotConfig {
     process.env.WAGVOBOT_PATH,
   );
   assertPath(urlPath);
-  const stateDir = firstDefined(
-    defaultStateDir(),
-    overrides.stateDir,
-    process.env.WAGVOBOT_STATE_DIR,
+  const configDir = firstDefined(
+    defaultConfigDir(),
+    overrides.configDir,
+    process.env.WAGVOBOT_CONFIG_DIR,
   );
 
   return {
     host,
     port,
     path: urlPath,
-    stateDir: path.resolve(stateDir),
+    configDir: path.resolve(configDir),
     url: endpointUrl(host, port, urlPath),
   };
 }

@@ -141,7 +141,7 @@ export class RuntimeFacade {
       `WagvoBot is running with ${kinds.length} agent kind(s): ${kinds.join(", ")}.`,
       {
         version: "1.0.0",
-        stateDir: this.#state.stateDir,
+        configDir: this.#state.configDir,
         agentKinds: kinds,
         globalProcessLimit: this.#state.globalProcessLimit,
         ui: this.#ui(),
@@ -461,14 +461,14 @@ export class RuntimeFacade {
       const report = await runProbe({
         kind: adapter.kind,
         adapter,
-        stateDir: this.#state.stateDir,
-        evidenceDir: path.join(this.#state.stateDir, "probe"),
+        configDir: this.#state.configDir,
+        evidenceDir: path.join(this.#state.configDir, "probe"),
       });
       return success(`The kind ${probe} was probed: ${report.outcome}.`, {
         report,
       });
     }
-    const cache = createProbeCache(this.#state.stateDir);
+    const cache = createProbeCache(this.#state.configDir);
     const kinds = this.#state.registry.list().map((adapter) => {
       const report = readProbeCache(cache, adapter.kind);
       const unmanaged = adapter.askFirst.source === "none";
@@ -495,7 +495,7 @@ export class RuntimeFacade {
    * @returns The answer.
    */
   capabilityMatrix(): OperationResult {
-    const directory = path.join(this.#state.stateDir, "probe", "reports");
+    const directory = path.join(this.#state.configDir, "probe", "reports");
     const merged = mergeProbeReports(readReports(readReportFiles(directory)));
     return success(
       `The matrix holds ${merged.findings.length} capability finding(s).`,

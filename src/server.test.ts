@@ -50,7 +50,7 @@ async function connected(): Promise<{
 }> {
   const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-server-"));
   directories.push(directory);
-  const state = createRuntimeState({ stateDir: directory });
+  const state = createRuntimeState({ configDir: directory });
   const server = createHostServer(state);
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
@@ -142,7 +142,7 @@ describe("the App entry of the host server", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-server-"));
     directories.push(directory);
     const server = createHostServer(
-      createRuntimeState({ stateDir: directory }),
+      createRuntimeState({ configDir: directory }),
     );
     const registered = (
       server as unknown as {
@@ -161,7 +161,7 @@ describe("registerAppEntry", () => {
   it("registers the entry tool and its resource on a bare server", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-server-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const server = createHostServer(state);
     const registered = (
       server as unknown as {

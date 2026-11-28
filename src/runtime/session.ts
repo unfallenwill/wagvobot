@@ -17,7 +17,7 @@ import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import {
   EventLog,
-  createStateDirectory,
+  createPrivateDirectory,
   readSnapshot,
   truncateText,
   writeSnapshot,
@@ -747,8 +747,8 @@ export class Session {
  * How the manager of the sessions is set up.
  */
 export interface SessionManagerOptions {
-  /** The state directory the sessions live in. */
-  readonly stateDir: string;
+  /** The configuration directory the sessions live in. */
+  readonly configDir: string;
   /** The layer that starts the agents, when there is one. */
   readonly starter?: AgentStarter;
   /** The clock, so that the tests can decide what time it is. */
@@ -779,8 +779,8 @@ export interface ShutdownOptions {
  * The manager of the sessions of the runtime.
  */
 export class SessionManager {
-  /** The state directory the sessions live in. */
-  readonly #stateDir: string;
+  /** The configuration directory the sessions live in. */
+  readonly #configDir: string;
   /** The layer that starts the agents, when there is one. */
   starter: AgentStarter | undefined;
 
@@ -807,14 +807,14 @@ export class SessionManager {
    * @param options - How the manager is set up.
    */
   constructor(options: SessionManagerOptions) {
-    this.#stateDir = options.stateDir;
+    this.#configDir = options.configDir;
     this.starter = options.starter;
     this.#now = options.now ?? Date.now;
     this.#resolveKind = options.resolveKind;
     this.#globalProcessLimit =
       options.globalProcessLimit ?? Number.POSITIVE_INFINITY;
     this.#supportsResume = options.supportsResume;
-    this.#worktrees = options.worktrees ?? new WorktreeManager(this.#stateDir);
+    this.#worktrees = options.worktrees ?? new WorktreeManager(this.#configDir);
   }
 
   /**
@@ -867,7 +867,7 @@ export class SessionManager {
    * @returns The path of the directory.
    */
   get directory(): string {
-    return path.join(this.#stateDir, "sessions");
+    return path.join(this.#configDir, "sessions");
   }
 
   /**
@@ -884,9 +884,9 @@ export class SessionManager {
   async create(input: CreateSessionInput): Promise<Session> {
     const adapter = this.#admitKind(input);
     const id = this.#newId();
-    createStateDirectory(this.directory);
+    createPrivateDirectory(this.directory);
     const directory = path.join(this.directory, id);
-    createStateDirectory(directory);
+    createPrivateDirectory(directory);
     const log = new EventLog(directory);
     const limits: Limits = { ...DEFAULT_LIMITS, ...input.limits };
     const git = readWorkspaceGitState(input.workspace);

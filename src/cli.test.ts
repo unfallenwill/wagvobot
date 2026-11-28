@@ -26,7 +26,7 @@ const ENV_KEYS = [
   "WAGVOBOT_HOST",
   "WAGVOBOT_PORT",
   "WAGVOBOT_PATH",
-  "WAGVOBOT_STATE_DIR",
+  "WAGVOBOT_CONFIG_DIR",
 ];
 
 const savedEnv: Record<string, string | undefined> = {};
@@ -101,10 +101,10 @@ describe("parseArgs", () => {
   });
 
   it("reads a command together with its flags", () => {
-    expect(parseArgs(["daemon", "--state-dir", "/tmp/state"])).toEqual({
+    expect(parseArgs(["daemon", "--config", "/tmp/state"])).toEqual({
       command: "daemon",
       args: ["daemon"],
-      flags: { "state-dir": "/tmp/state" },
+      flags: { config: "/tmp/state" },
     });
   });
 });
@@ -116,13 +116,13 @@ describe("toOverrides", () => {
         host: "0.0.0.0",
         port: "4000",
         path: "/custom",
-        "state-dir": "/tmp/state",
+        config: "/tmp/state",
       }),
     ).toEqual({
       host: "0.0.0.0",
       port: "4000",
       path: "/custom",
-      stateDir: "/tmp/state",
+      configDir: "/tmp/state",
     });
   });
 
@@ -285,11 +285,11 @@ describe("the probe commands of the CLI", () => {
 
   it("probes a kind and prints the report", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    const stateDir = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
+    const configDir = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
     try {
       await probeKind(
         "codex",
-        { ...resolveConfig(), stateDir },
+        { ...resolveConfig(), configDir },
         fakeRegistry(),
       );
       const printed = log.mock.calls.map((call) => String(call[0])).join("\n");
@@ -300,7 +300,7 @@ describe("the probe commands of the CLI", () => {
       expect(report.kind).toBe("codex");
       expect(report.findings.length).toBe(8);
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(configDir, { recursive: true, force: true });
     }
   }, 60_000);
 
@@ -360,7 +360,7 @@ describe("the agents command of the CLI", () => {
         notes: [],
       });
       await listAgents(
-        { ...resolveConfig(), stateDir: directory },
+        { ...resolveConfig(), configDir: directory },
         {},
         createRegistry(),
       );
@@ -485,12 +485,12 @@ describe("the commands of the CLI", () => {
     }
   });
 
-  it("lists the sessions of the state directory", async () => {
+  it("lists the sessions of the configuration directory", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-"));
     const originalArgv = process.argv;
-    const stateDir = process.env.WAGVOBOT_STATE_DIR;
-    process.env.WAGVOBOT_STATE_DIR = directory;
+    const configDir = process.env.WAGVOBOT_CONFIG_DIR;
+    process.env.WAGVOBOT_CONFIG_DIR = directory;
     try {
       process.argv = [originalArgv[0], "cli.ts", "sessions"];
       await run();
@@ -499,10 +499,10 @@ describe("the commands of the CLI", () => {
     } finally {
       process.argv = originalArgv;
       rmSync(directory, { recursive: true, force: true });
-      if (stateDir === undefined) {
-        delete process.env.WAGVOBOT_STATE_DIR;
+      if (configDir === undefined) {
+        delete process.env.WAGVOBOT_CONFIG_DIR;
       } else {
-        process.env.WAGVOBOT_STATE_DIR = stateDir;
+        process.env.WAGVOBOT_CONFIG_DIR = configDir;
       }
     }
   });

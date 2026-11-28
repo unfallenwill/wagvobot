@@ -35,7 +35,7 @@ async function session(): Promise<{
   session: Awaited<ReturnType<SessionManager["create"]>>;
   context: AgentToolContext;
 }> {
-  const manager = new SessionManager({ stateDir: scratch() });
+  const manager = new SessionManager({ configDir: scratch() });
   const created = await manager.create({
     agentKind: "codex",
     workspace: "/tmp",

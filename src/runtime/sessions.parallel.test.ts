@@ -62,9 +62,8 @@ describe("two sessions at once (FR-S-3, FR-S-4)", () => {
     mkdirSync(firstWorkspace);
     mkdirSync(secondWorkspace);
     const state = createRuntimeState({
-      stateDir: path.join(directory, "state"),
+      configDir: directory,
       withAgents: true,
-      env: { WAGVOBOT_CONFIG: configFile },
     });
     state.registry.addCustom("codex", fakeAdapter());
     const facade = new RuntimeFacade(state);

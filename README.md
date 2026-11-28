@@ -91,7 +91,8 @@ MCP host (Claude Code) ── Streamable HTTP ──► /mcp   host tools + MCP 
   approved automatically: they are the control plane, bound to the token. Every
   decision is written to the event log with the rule that produced it.
 - **Worktrees**: a spawn may ask for a worktree. The branch is
-  `wagvobot/<session>/<task>` and the directory is under the state directory.
+  `wagvobot/<session>/<task>` and the directory is under the configuration
+  directory.
   The runtime never merges; the root reviews the handoff and merges with its
   own git tools. A worktree can be kept or discarded; ending a session does not
   delete it.
@@ -150,15 +151,20 @@ in its own process group, so it survives the shell that started it.
 
 Precedence is **CLI flag > environment variable > default**.
 
-| Setting          | Flag          | Environment                   | Default                          |
-| ---------------- | ------------- | ----------------------------- | -------------------------------- |
-| Bind address     | `--host`      | `WAGVOBOT_HOST`               | `127.0.0.1`                      |
-| Port             | `--port`      | `WAGVOBOT_PORT`               | `3001`                           |
-| MCP path         | `--path`      | `WAGVOBOT_PATH`               | `/mcp`                           |
-| State directory  | `--state-dir` | `WAGVOBOT_STATE_DIR`          | `<project>/.wagvobot`            |
-| User config file | —             | `WAGVOBOT_CONFIG`             | `~/.config/wagvobot/config.json` |
-| Probe evidence   | —             | `WAGVOBOT_PROBE_EVIDENCE_DIR` | `<tmp>/wagvobot-probe`           |
-| Probe scratch    | —             | `WAGVOBOT_PROBE_SCRATCH_DIR`  | `<tmp>`                          |
+| Setting                 | Flag       | Environment                   | Default                   |
+| ----------------------- | ---------- | ----------------------------- | ------------------------- |
+| Bind address            | `--host`   | `WAGVOBOT_HOST`               | `127.0.0.1`               |
+| Port                    | `--port`   | `WAGVOBOT_PORT`               | `3001`                    |
+| MCP path                | `--path`   | `WAGVOBOT_PATH`               | `/mcp`                    |
+| Configuration directory | `--config` | `WAGVOBOT_CONFIG_DIR`         | `~/.wagvobot`             |
+| User config file        | —          | —                             | `~/.wagvobot/config.json` |
+| Probe evidence          | —          | `WAGVOBOT_PROBE_EVIDENCE_DIR` | `<tmp>/wagvobot-probe`    |
+| Probe scratch           | —          | `WAGVOBOT_PROBE_SCRATCH_DIR`  | `<tmp>`                   |
+
+The configuration directory is the same whatever directory the service is
+started from. It holds the configuration file next to the runtime data, so
+pointing `--config` or `WAGVOBOT_CONFIG_DIR` at another directory selects
+another configuration and another set of data.
 
 The user-level configuration file is optional:
 
@@ -178,9 +184,10 @@ The user-level configuration file is optional:
 }
 ```
 
-The state directory holds the pid/log files, `probes/<kind>.json`, and one
-directory per session with `events.jsonl`, snapshots and agent records.
-Worktrees live under `<state>/worktrees/<session>/<task>/`.
+The configuration directory holds `config.json`, the pid/log files,
+`probes/<kind>.json`, and one directory per session with `events.jsonl`,
+snapshots and agent records. Worktrees live under
+`<config>/worktrees/<session>/<task>/`.
 
 ## Connecting an MCP host
 
@@ -263,7 +270,7 @@ rejected. See [docs/quality-gates.md](docs/quality-gates.md).
 - [First-version specification](docs/spec.md) (Chinese, with an English
   summary): scope, concepts, requirements, acceptance criteria and decisions.
 - [Scaffold guide](docs/scaffold.md) (Chinese): the architecture, commands,
-  configuration, state directory, permissions, limits, worktrees, board, UI,
+  configuration directory, permissions, limits, worktrees, board, UI,
   probe and quality gates as implemented.
 - [Capability matrix](docs/capability-matrix.md) (Chinese): the probe evidence
   per agent and capability.

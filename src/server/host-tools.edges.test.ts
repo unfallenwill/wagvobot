@@ -22,7 +22,7 @@ afterEach(() => {
 function facade(): RuntimeFacade {
   const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-edges-"));
   directories.push(directory);
-  return new RuntimeFacade(createRuntimeState({ stateDir: directory }));
+  return new RuntimeFacade(createRuntimeState({ configDir: directory }));
 }
 
 describe("the last edges of the tools", () => {

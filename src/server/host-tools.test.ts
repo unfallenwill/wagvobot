@@ -25,7 +25,7 @@ function stateWithFacade(): {
 } {
   const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-host-"));
   directories.push(directory);
-  const state = createRuntimeState({ stateDir: directory });
+  const state = createRuntimeState({ configDir: directory });
   return { state, facade: new RuntimeFacade(state) };
 }
 

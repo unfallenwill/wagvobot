@@ -41,7 +41,7 @@ import {
   type WagvobotConfig,
 } from "./config.js";
 
-const HELP = `WagvoBot — MCP App scaffold
+const HELP = `WagvoBot — agent-team runtime and MCP App
 
 Usage:
   wagvobot daemon [options]     Start the MCP server as a background daemon and return.
@@ -59,7 +59,7 @@ Options:
   --host <host>        Interface to bind to            (default 127.0.0.1, env WAGVOBOT_HOST)
   --port <port>        TCP port                        (default 3001, env WAGVOBOT_PORT)
   --path <path>        HTTP path of the MCP endpoint   (default /mcp, env WAGVOBOT_PATH)
-  --state-dir <dir>    Runtime state directory         (default <project>/.wagvobot, env WAGVOBOT_STATE_DIR)
+  --config <dir>      Configuration directory         (default ~/.wagvobot, env WAGVOBOT_CONFIG_DIR)
   --stdio              serve over stdio instead of HTTP (serve only)
   --probe <kind>       probe the capabilities of a kind (agents only)
   -h, --help           show this help
@@ -150,8 +150,8 @@ export function toOverrides(
   if (typeof flags.host === "string") overrides.host = flags.host;
   if (typeof flags.port === "string") overrides.port = flags.port;
   if (typeof flags.path === "string") overrides.path = flags.path;
-  if (typeof flags["state-dir"] === "string")
-    overrides.stateDir = flags["state-dir"];
+  if (typeof flags["config"] === "string")
+    overrides.configDir = flags["config"];
   return overrides;
 }
 
@@ -286,7 +286,7 @@ export async function listAgents(
     return;
   }
   const descriptors = registry.describe(process.env);
-  const cache = createProbeCache(config.stateDir);
+  const cache = createProbeCache(config.configDir);
   const idWidth = Math.max(...descriptors.map((entry) => entry.id.length));
   const titleWidth = Math.max(
     ...descriptors.map((entry) => entry.title.length),
@@ -334,7 +334,7 @@ export async function probeKind(
   const report = await runProbe({
     kind: adapter.kind,
     adapter,
-    stateDir: config.stateDir,
+    configDir: config.configDir,
     evidenceDir: directories.evidence,
     scratchRoot: directories.scratch,
   });
@@ -433,7 +433,7 @@ const AGENT_COMMANDS = new Set([
  * @returns Nothing; the list is printed on the console.
  */
 async function listSessions(config: WagvobotConfig): Promise<void> {
-  const manager = new SessionManager({ stateDir: config.stateDir });
+  const manager = new SessionManager({ configDir: config.configDir });
   const sessions = manager.listPersisted();
   if (sessions.length === 0) {
     console.log("[wagvobot] there is no session yet.");

@@ -2,7 +2,7 @@
  * The worktrees the runtime creates for the agents that work in one
  * (FR-W-2, FR-W-3, FR-W-5, FR-W-6, A-20).
  *
- * The branch and the directory are created under the state directory, and the
+ * The branch and the directory are created under the configuration directory, and the
  * branch name carries the session and the task name. The runtime never merges
  * anything: the root reviews and merges with its own tools (FR-W-4).
  *
@@ -10,7 +10,7 @@
  */
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { createStateDirectory } from "./events.js";
+import { createPrivateDirectory } from "./events.js";
 import { runGit } from "./git-environment.js";
 
 /**
@@ -49,16 +49,16 @@ export interface WorktreeCleanup {
  * The manager of the worktrees.
  */
 export class WorktreeManager {
-  /** The state directory the worktrees live under. */
-  readonly #stateDir: string;
+  /** The configuration directory the worktrees live under. */
+  readonly #configDir: string;
 
   /**
    * Builds the manager.
    *
-   * @param stateDir - The state directory of the runtime.
+   * @param configDir - The configuration directory of the runtime.
    */
-  constructor(stateDir: string) {
-    this.#stateDir = stateDir;
+  constructor(configDir: string) {
+    this.#configDir = configDir;
   }
 
   /**
@@ -68,7 +68,7 @@ export class WorktreeManager {
    * @returns The path of the directory.
    */
   directoryFor(sessionId: string): string {
-    return path.join(this.#stateDir, "worktrees", sessionId);
+    return path.join(this.#configDir, "worktrees", sessionId);
   }
 
   /**
@@ -93,8 +93,8 @@ export class WorktreeManager {
     }
     const branch = `wagvobot/${sessionId}/${taskName}`;
     const directory = path.join(this.directoryFor(sessionId), taskName);
-    createStateDirectory(path.dirname(directory));
-    createStateDirectory(directory);
+    createPrivateDirectory(path.dirname(directory));
+    createPrivateDirectory(directory);
     const { stdout } = await runGit(["-C", workspace, "rev-parse", "HEAD"]);
     const startCommit = stdout.trim();
     await runGit(["-C", workspace, "worktree", "add", "-b", branch, directory]);
@@ -309,8 +309,8 @@ export class WorktreeManager {
 /**
  * Makes sure the directory of the worktrees exists.
  *
- * @param stateDir - The state directory of the runtime.
+ * @param configDir - The configuration directory of the runtime.
  */
-export function ensureWorktreeRoot(stateDir: string): void {
-  createStateDirectory(path.join(stateDir, "worktrees"));
+export function ensureWorktreeRoot(configDir: string): void {
+  createPrivateDirectory(path.join(configDir, "worktrees"));
 }

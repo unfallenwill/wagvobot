@@ -7,8 +7,8 @@ import {
   DEFAULT_HOST,
   DEFAULT_PATH,
   DEFAULT_PORT,
-  DEFAULT_STATE_DIR_NAME,
-  defaultStateDir,
+  DEFAULT_CONFIG_DIR_NAME,
+  defaultConfigDir,
   endpointUrl,
   isEntryModule,
   osTempDir,
@@ -20,7 +20,7 @@ const ENV_KEYS = [
   "WAGVOBOT_HOST",
   "WAGVOBOT_PORT",
   "WAGVOBOT_PATH",
-  "WAGVOBOT_STATE_DIR",
+  "WAGVOBOT_CONFIG_DIR",
 ];
 
 const savedEnv: Record<string, string | undefined> = {};
@@ -49,7 +49,7 @@ describe("resolveConfig", () => {
     expect(config.host).toBe(DEFAULT_HOST);
     expect(config.port).toBe(DEFAULT_PORT);
     expect(config.path).toBe(DEFAULT_PATH);
-    expect(config.stateDir).toBe(defaultStateDir());
+    expect(config.configDir).toBe(defaultConfigDir());
     expect(config.url).toBe(
       `http://${DEFAULT_HOST}:${DEFAULT_PORT}${DEFAULT_PATH}`,
     );
@@ -59,12 +59,12 @@ describe("resolveConfig", () => {
     process.env.WAGVOBOT_HOST = "0.0.0.0";
     process.env.WAGVOBOT_PORT = "4242";
     process.env.WAGVOBOT_PATH = "/custom";
-    process.env.WAGVOBOT_STATE_DIR = "/tmp/wagvobot-state";
+    process.env.WAGVOBOT_CONFIG_DIR = "/tmp/wagvobot-state";
     const config = resolveConfig();
     expect(config.host).toBe("0.0.0.0");
     expect(config.port).toBe(4242);
     expect(config.path).toBe("/custom");
-    expect(config.stateDir).toBe("/tmp/wagvobot-state");
+    expect(config.configDir).toBe("/tmp/wagvobot-state");
     expect(config.url).toBe("http://0.0.0.0:4242/custom");
   });
 
@@ -76,12 +76,12 @@ describe("resolveConfig", () => {
       host: "127.0.0.2",
       port: "5555",
       path: "/override",
-      stateDir: "/tmp/override",
+      configDir: "/tmp/override",
     });
     expect(config.host).toBe("127.0.0.2");
     expect(config.port).toBe(5555);
     expect(config.path).toBe("/override");
-    expect(config.stateDir).toBe("/tmp/override");
+    expect(config.configDir).toBe("/tmp/override");
     expect(config.url).toBe("http://127.0.0.2:5555/override");
   });
 
@@ -89,10 +89,12 @@ describe("resolveConfig", () => {
     expect(resolveConfig({ port: 8080 }).port).toBe(8080);
   });
 
-  it("resolves the state directory to an absolute path", () => {
-    const config = resolveConfig({ stateDir: "relative/state" });
-    expect(path.isAbsolute(config.stateDir)).toBe(true);
-    expect(config.stateDir.endsWith(path.join("relative", "state"))).toBe(true);
+  it("resolves the configuration directory to an absolute path", () => {
+    const config = resolveConfig({ configDir: "relative/state" });
+    expect(path.isAbsolute(config.configDir)).toBe(true);
+    expect(config.configDir.endsWith(path.join("relative", "state"))).toBe(
+      true,
+    );
   });
 
   it("rejects a port that is not an integer", () => {
@@ -135,11 +137,32 @@ describe("projectRoot", () => {
   });
 });
 
-describe("defaultStateDir", () => {
-  it("is the .wagvobot folder inside the project root", () => {
-    expect(defaultStateDir()).toBe(
-      path.join(projectRoot(), DEFAULT_STATE_DIR_NAME),
+describe("defaultConfigDir", () => {
+  it("is the .wagvobot folder inside the home directory of the user", () => {
+    expect(defaultConfigDir()).toBe(
+      path.join(os.homedir(), DEFAULT_CONFIG_DIR_NAME),
     );
+  });
+
+  it("is not inside the project root", () => {
+    const root = projectRoot();
+    expect(defaultConfigDir().startsWith(`${root}${path.sep}`)).toBe(false);
+  });
+
+  it("is the configuration directory of the configuration from any working directory", () => {
+    const previous = process.cwd();
+    const saved = process.env.WAGVOBOT_CONFIG_DIR;
+    delete process.env.WAGVOBOT_CONFIG_DIR;
+    process.chdir(os.tmpdir());
+    try {
+      expect(process.cwd()).not.toBe(previous);
+      expect(resolveConfig({}).configDir).toBe(
+        path.resolve(defaultConfigDir()),
+      );
+    } finally {
+      process.chdir(previous);
+      if (saved !== undefined) process.env.WAGVOBOT_CONFIG_DIR = saved;
+    }
   });
 });
 

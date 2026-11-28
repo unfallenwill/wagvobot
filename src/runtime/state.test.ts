@@ -2,11 +2,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { defaultConfigDir as coreDefaultConfigDir } from "../config.js";
 import {
-  STATE_DIR_VARIABLE,
+  CONFIG_DIR_VARIABLE,
   createRuntimeState,
-  defaultStateDir,
-  resolveStateDir,
+  defaultConfigDir,
+  resolveConfigDir,
 } from "./state.js";
 
 const directories: string[] = [];
@@ -17,45 +18,47 @@ afterEach(() => {
   }
 });
 
-describe("the state directory", () => {
-  it("is the directory of the user by default", () => {
-    expect(defaultStateDir()).toContain(
-      path.join(".local", "state", "wagvobot"),
-    );
+describe("the configuration directory", () => {
+  it("is the .wagvobot directory of the user by default", () => {
+    expect(defaultConfigDir()).toBe(path.join(os.homedir(), ".wagvobot"));
+  });
+
+  it("is the one definition of the core tier", () => {
+    expect(defaultConfigDir()).toBe(coreDefaultConfigDir());
   });
 
   it("can be pointed somewhere else", () => {
     expect(
-      resolveStateDir({ [STATE_DIR_VARIABLE]: "/tmp/wagvobot-state" }),
+      resolveConfigDir({ [CONFIG_DIR_VARIABLE]: "/tmp/wagvobot-state" }),
     ).toBe("/tmp/wagvobot-state");
   });
 
   it("falls back to the directory of the user", () => {
-    expect(resolveStateDir({})).toBe(defaultStateDir());
+    expect(resolveConfigDir({})).toBe(defaultConfigDir());
   });
 });
 
 describe("the resident state", () => {
-  it("gives the probe cache the state directory", () => {
+  it("gives the probe cache the configuration directory", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-state-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     expect(state.probeCache.directory).toBe(path.join(directory, "probes"));
   });
 
-  it("reads the state directory from the environment", () => {
+  it("reads the configuration directory from the environment", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-state-"));
     directories.push(directory);
     const state = createRuntimeState({
-      env: { [STATE_DIR_VARIABLE]: directory },
+      env: { [CONFIG_DIR_VARIABLE]: directory },
     });
-    expect(state.stateDir).toBe(directory);
+    expect(state.configDir).toBe(directory);
   });
 
   it("holds the sessions of the runtime", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-state-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     expect(state.sessions.directory).toBe(path.join(directory, "sessions"));
   });
 
@@ -63,8 +66,7 @@ describe("the resident state", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-state-"));
     directories.push(directory);
     const state = createRuntimeState({
-      stateDir: directory,
-      env: { WAGVOBOT_CONFIG: "/nowhere/there-is-no-file.json" },
+      configDir: directory,
     });
     expect(state.config.defaults.agentKind).toBe("codex");
   });
@@ -78,8 +80,7 @@ describe("the resident state", () => {
       JSON.stringify({ agents: { "my-agent": ["my-agent", "acp"] } }),
     );
     const state = createRuntimeState({
-      stateDir: directory,
-      env: { WAGVOBOT_CONFIG: configFile },
+      configDir: directory,
     });
     expect(state.registry.get("my-agent")?.launch.argv).toEqual([
       "my-agent",
@@ -98,8 +99,7 @@ describe("the edges of the resident state", () => {
       JSON.stringify({ agents: { empty: [], good: ["good"] } }),
     );
     const state = createRuntimeState({
-      stateDir: directory,
-      env: { WAGVOBOT_CONFIG: configFile },
+      configDir: directory,
     });
     expect(state.registry.get("empty")).toBeNull();
     expect(state.registry.get("good")?.launch.argv).toEqual(["good"]);
@@ -109,7 +109,7 @@ describe("the edges of the resident state", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-state-"));
     directories.push(directory);
     const state = createRuntimeState({
-      stateDir: directory,
+      configDir: directory,
       starter: {
         start: async (intent) => ({
           path: intent.path,

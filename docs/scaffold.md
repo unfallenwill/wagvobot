@@ -75,12 +75,14 @@ npm run gate          # 全部质量门禁
 | 监听地址 | `--host` | `WAGVOBOT_HOST` | `127.0.0.1` |
 | 端口 | `--port` | `WAGVOBOT_PORT` | `3001` |
 | MCP 路径 | `--path` | `WAGVOBOT_PATH` | `/mcp` |
-| 状态目录 | `--state-dir` | `WAGVOBOT_STATE_DIR` | `<项目目录>/.wagvobot` |
-| 用户配置文件 | — | `WAGVOBOT_CONFIG` | `~/.config/wagvobot/config.json` |
+| 配置目录 | `--config` | `WAGVOBOT_CONFIG_DIR` | `~/.wagvobot` |
+| 用户配置文件 | — | — | 配置目录里的 `config.json` |
 | 探测证据目录 | — | `WAGVOBOT_PROBE_EVIDENCE_DIR` | `<临时目录>/wagvobot-probe` |
 | 探测 scratch | — | `WAGVOBOT_PROBE_SCRATCH_DIR` | `<临时目录>` |
 
-用户配置文件是可选的，只从用户级路径读取（仓库里的同名文件不生效），用来放默认 agent、限额、自定义 agent、权限规则、团队说明和界面语言：
+配置目录的默认值是用户目录下的 `~/.wagvobot`，与从哪个目录启动服务无关。配置文件是配置目录里的 `config.json`，运行数据也放在同一个目录：用 `--config` 或 `WAGVOBOT_CONFIG_DIR` 换一个目录，等于同时换一套配置和一套数据。
+
+用户配置文件是可选的，只从配置目录读取（仓库里的同名文件不生效），用来放默认 agent、限额、自定义 agent、权限规则、团队说明和界面语言。它原先在 `~/.config/wagvobot/config.json`，现在在 `~/.wagvobot/config.json`；旧位置的文件不会被读取，需要的话请手动移过去：
 
 ```json
 {
@@ -96,10 +98,11 @@ npm run gate          # 全部质量门禁
 }
 ```
 
-状态目录里是：
+配置目录里是：
 
 ```
-<state>/
+<config>/
+├── config.json            # 用户配置文件（可选）
 ├── wagvobot-<port>.pid
 ├── wagvobot-<port>.log
 ├── probes/<kind>.json
@@ -158,7 +161,7 @@ Codex 的适配器把「先询问」模式放在启动环境里，因为探测�
 
 ## 9. worktree
 
-派生时可以带 `worktree: true`。运行时在状态目录下创建 worktree，分支名 `wagvobot/<session>/<task>`。agent 只在自己的 worktree 里工作（权限范围也是 worktree）。turn 正常结束时写 `agent.worktree_handoff`，带上分支、路径和改动文件，并通知父 agent。**运行时从不自动合并**：由 root 用 `git merge` 等自己的工具合并（FR-W-4）。worktree 可以保留或丢弃；结束会话不删除 worktree。
+派生时可以带 `worktree: true`。运行时在配置目录下创建 worktree，分支名 `wagvobot/<session>/<task>`。agent 只在自己的 worktree 里工作（权限范围也是 worktree）。turn 正常结束时写 `agent.worktree_handoff`，带上分支、路径和改动文件，并通知父 agent。**运行时从不自动合并**：由 root 用 `git merge` 等自己的工具合并（FR-W-4）。worktree 可以保留或丢弃；结束会话不删除 worktree。
 
 ## 10. 消息板
 
@@ -182,15 +185,15 @@ MCP App，入口 `src/ui/mcp-app.tsx`，React 19 + Tailwind CSS v4 + shadcn/ui�
 
 ```bash
 WAGVOBOT_PROBE_EVIDENCE_DIR=/path/to/evidence \
-  WAGVOBOT_STATE_DIR=/path/to/state \
+  WAGVOBOT_CONFIG_DIR=/path/to/config \
   npm run probe -- codex
 
 WAGVOBOT_PROBE_EVIDENCE_DIR=/path/to/evidence \
-  WAGVOBOT_STATE_DIR=/path/to/state \
+  WAGVOBOT_CONFIG_DIR=/path/to/config \
   npm run matrix
 ```
 
-探测真的启动 agent，在 `session/new` 注入我们自己的 MCP server，记录服务器实际收到的调用、权限请求、用量和握手；结论不依赖 agent 的自述。报告写到 `<evidence>/reports/run-N.json`，缓存写到状态目录的 `probes/`。`npm run matrix` 合并报告并生成 [能力矩阵](capability-matrix.md)。
+探测真的启动 agent，在 `session/new` 注入我们自己的 MCP server，记录服务器实际收到的调用、权限请求、用量和握手；结论不依赖 agent 的自述。报告写到 `<evidence>/reports/run-N.json`，缓存写到配置目录的 `probes/`。`npm run matrix` 合并报告并生成 [能力矩阵](capability-matrix.md)。
 
 当前结论（详见能力矩阵）：
 
@@ -246,6 +249,7 @@ adapters only and have not been started.
 | Quality gates | `npm run gate` |
 
 Host endpoint: `http://127.0.0.1:3001/mcp` (loopback only, stateless). Agent
-endpoint: `/agent`, bearer token bound to the caller. State directory:
-`<project>/.wagvobot` by default, overridable with `WAGVOBOT_STATE_DIR`. User
-configuration: `~/.config/wagvobot/config.json` or `WAGVOBOT_CONFIG`.
+endpoint: `/agent`, bearer token bound to the caller. Configuration directory:
+`~/.wagvobot` by default, whatever directory the service is started from,
+selected otherwise with `--config <dir>` or `WAGVOBOT_CONFIG_DIR`. It holds
+`config.json`, the user configuration, next to the runtime data.

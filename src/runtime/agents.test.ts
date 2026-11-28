@@ -46,14 +46,14 @@ describe("the spawn of an agent", () => {
   it("starts the agent, hands out a token and goes to idle", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-agents-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     state.registry.addCustom("codex", fakeAdapter(""));
     const runtime = new AgentRuntime({
       state,
       worktrees: new WorktreeManager(directory),
     });
     const manager = new SessionManager({
-      stateDir: directory,
+      configDir: directory,
       starter: runtime.starter(),
     });
     const session = await manager.create({
@@ -73,14 +73,14 @@ describe("the spawn of an agent", () => {
   it("goes to error when the agent is not signed in", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-agents-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     state.registry.addCustom("codex", fakeAdapter("auth"));
     const runtime = new AgentRuntime({
       state,
       worktrees: new WorktreeManager(directory),
     });
     const manager = new SessionManager({
-      stateDir: directory,
+      configDir: directory,
       starter: runtime.starter(),
     });
     const session = await manager.create({
@@ -94,7 +94,7 @@ describe("the spawn of an agent", () => {
   it("hands the token over in the environment, never on the command line", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-agents-"));
     directories.push(directory);
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const adapter = fakeAdapter("");
     state.registry.addCustom("codex", adapter);
     const runtime = new AgentRuntime({
@@ -102,7 +102,7 @@ describe("the spawn of an agent", () => {
       worktrees: new WorktreeManager(directory),
     });
     const manager = new SessionManager({
-      stateDir: directory,
+      configDir: directory,
       starter: runtime.starter(),
     });
     const session = await manager.create({

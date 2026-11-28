@@ -46,7 +46,7 @@ async function hostCall(
 describe("the board tools of the host", () => {
   it("posts as the user and reads the post", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -76,7 +76,7 @@ describe("the board tools of the host", () => {
 
   it("lists the channels and the threads and searches", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -113,7 +113,7 @@ describe("the board tools of the host", () => {
 
   it("answers an error for a missing session or target", async () => {
     const directory = scratch();
-    const state = createRuntimeState({ stateDir: directory });
+    const state = createRuntimeState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const missing = await hostCall(
       "board_read",

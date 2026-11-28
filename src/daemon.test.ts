@@ -98,26 +98,26 @@ function mockHealthyDaemon(): void {
   vi.spyOn(console, "log").mockImplementation(() => {});
 }
 
-let stateDir: string;
+let configDir: string;
 let config: WagvobotConfig;
 
 beforeEach(() => {
-  stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "wagvobot-daemon-test-"));
-  config = resolveConfig({ port: 3001, stateDir });
+  configDir = fs.mkdtempSync(path.join(os.tmpdir(), "wagvobot-daemon-test-"));
+  config = resolveConfig({ port: 3001, configDir });
   vi.mocked(net.createConnection).mockReset();
   vi.mocked(spawn).mockReset();
 });
 
 afterEach(() => {
-  fs.rmSync(stateDir, { recursive: true, force: true });
+  fs.rmSync(configDir, { recursive: true, force: true });
   vi.restoreAllMocks();
   process.exitCode = 0;
 });
 
 describe("pidFilePath and logFilePath", () => {
   it("name the state files after the port", () => {
-    expect(pidFilePath(config)).toBe(path.join(stateDir, "wagvobot-3001.pid"));
-    expect(logFilePath(config)).toBe(path.join(stateDir, "wagvobot-3001.log"));
+    expect(pidFilePath(config)).toBe(path.join(configDir, "wagvobot-3001.pid"));
+    expect(logFilePath(config)).toBe(path.join(configDir, "wagvobot-3001.log"));
   });
 });
 
@@ -250,7 +250,7 @@ describe("startDaemon", () => {
     const env = options?.env ?? {};
     expect(env.WAGVOBOT_PORT).toBe("3001");
     expect(env.WAGVOBOT_PATH).toBe("/mcp");
-    expect(env.WAGVOBOT_STATE_DIR).toBe(stateDir);
+    expect(env.WAGVOBOT_CONFIG_DIR).toBe(configDir);
   });
 
   it("writes the pid file of the started daemon", async () => {
@@ -266,10 +266,10 @@ describe("startDaemon", () => {
     expect(log).toHaveBeenCalled();
   });
 
-  it("gives the state directory and its files the state permissions", async () => {
+  it("gives the configuration directory and its files the permissions of the configuration directory", async () => {
     // The directory and the files already exist with wider modes: the daemon
     // must tighten them, because an existing path keeps the mode it had.
-    fs.chmodSync(stateDir, 0o755);
+    fs.chmodSync(configDir, 0o755);
     fs.writeFileSync(pidFilePath(config), "{}\n", { mode: 0o644 });
     fs.writeFileSync(logFilePath(config), "an old log line\n", { mode: 0o644 });
     fs.chmodSync(pidFilePath(config), 0o644);
@@ -278,7 +278,7 @@ describe("startDaemon", () => {
 
     await startDaemon(config);
 
-    expect(fs.statSync(stateDir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(configDir).mode & 0o777).toBe(0o700);
     expect(fs.statSync(pidFilePath(config)).mode & 0o777).toBe(0o600);
     expect(fs.statSync(logFilePath(config)).mode & 0o777).toBe(0o600);
   });

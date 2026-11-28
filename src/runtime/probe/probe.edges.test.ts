@@ -49,14 +49,14 @@ describe("the edges of the configuration file", () => {
     const directory = scratch();
     const file = path.join(directory, "config.json");
     writeFileSync(file, "null");
-    const config = readUserConfig({ WAGVOBOT_CONFIG: file });
+    const config = readUserConfig(directory);
     expect(config.defaults.agentKind).toBe("codex");
   });
 });
 
 describe("the edges of the sessions", () => {
   it("skips a directory that holds no snapshot", async () => {
-    const manager = new SessionManager({ stateDir: scratch() });
+    const manager = new SessionManager({ configDir: scratch() });
     await manager.create({ agentKind: "codex", workspace: "/tmp" });
     const orphan = path.join(manager.directory, "s-orphan");
     mkdirSync(orphan, { recursive: true });
@@ -64,7 +64,7 @@ describe("the edges of the sessions", () => {
   });
 
   it("deletes a session that is only on disk", async () => {
-    const manager = new SessionManager({ stateDir: scratch() });
+    const manager = new SessionManager({ configDir: scratch() });
     expect(await manager.delete("s-nothing")).toBe(false);
   });
 });

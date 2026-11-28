@@ -20,9 +20,9 @@ afterEach(() => {
 
 describe("the bridge against the endpoint", () => {
   it("asks the runtime which tools the agent may use", async () => {
-    const stateDir = mkdtempSync(path.join(os.tmpdir(), "wagvobot-bridge-"));
-    directories.push(stateDir);
-    const state = createRuntimeState({ stateDir });
+    const configDir = mkdtempSync(path.join(os.tmpdir(), "wagvobot-bridge-"));
+    directories.push(configDir);
+    const state = createRuntimeState({ configDir });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: "/tmp",

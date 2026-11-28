@@ -88,8 +88,7 @@ function stateWith(
   const configFile = path.join(directory, "config.json");
   writeFileSync(configFile, JSON.stringify({ team: { instructions: EXTRA } }));
   const state = createRuntimeState({
-    stateDir: path.join(directory, "state"),
-    env: { WAGVOBOT_CONFIG: configFile },
+    configDir: directory,
     agentEndpoint: ENDPOINT,
   });
   state.registry.addCustom("codex", fakeAdapter(mode, trace));
@@ -105,7 +104,7 @@ function stateWith(
 function managerOf(state: RuntimeState): SessionManager {
   const runtime = new AgentRuntime({
     state,
-    worktrees: new WorktreeManager(state.stateDir),
+    worktrees: new WorktreeManager(state.configDir),
   });
   state.sessions.setStarter(runtime.starter());
   return state.sessions;
@@ -180,7 +179,7 @@ function markResumeSupported(state: RuntimeState): void {
     ],
     notes: [],
   };
-  writeProbeCache(createProbeCache(state.stateDir), report);
+  writeProbeCache(createProbeCache(state.configDir), report);
 }
 
 /** The shape the fake agent records for a session request. */
