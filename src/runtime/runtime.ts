@@ -138,7 +138,7 @@ export class RuntimeFacade {
   hostStatus(): OperationResult {
     const kinds = this.#state.registry.list().map((adapter) => adapter.kind);
     return success(
-      `WagvobBot is running with ${kinds.length} agent kind(s): ${kinds.join(", ")}.`,
+      `WagvoBot is running with ${kinds.length} agent kind(s): ${kinds.join(", ")}.`,
       {
         version: "1.0.0",
         stateDir: this.#state.stateDir,

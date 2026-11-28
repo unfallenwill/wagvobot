@@ -1,7 +1,7 @@
 /**
  * The registry of the agents the runtime knows (FR-S-8).
  *
- * Five agents ship with WagvobBot. The user may add custom ones in the
+ * Five agents ship with WagvoBot. The user may add custom ones in the
  * user-level configuration file; their launch command is read from there
  * only, never from a file inside a repository (NFR-2).
  *
@@ -20,7 +20,7 @@ import { findExecutable } from "./path.js";
 import type { AgentAdapter, AgentDescriptor } from "../types.js";
 
 /**
- * The agents that ship with WagvobBot (FR-D-2).
+ * The agents that ship with WagvoBot (FR-D-2).
  *
  * The order is the order of the table in the specification.
  */

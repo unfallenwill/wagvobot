@@ -1,4 +1,4 @@
-# WagvobBot 第一版需求规格
+# WagvoBot 第一版需求规格
 
 > **状态**：草案，待评审。
 > **日期**：2026-11-28。
@@ -6,7 +6,7 @@
 
 ## English summary
 
-WagvobBot v1 is a local agent-team runtime plus an MCP App UI, for one user,
+WagvoBot v1 is a local agent-team runtime plus an MCP App UI, for one user,
 rendered by any host that supports MCP Apps. A session is a tree of agents: a
 root agent (Codex by default, chosen when the session starts) decomposes the
 work and spawns children of the same kind, by default in one shared working
@@ -26,7 +26,7 @@ a scripted agent, and one real run with Codex observed in Claude Code.
 
 ## 1. 这份文档怎么读
 
-这份 spec 定义 WagvobBot **第一版**要做什么，不定义代码怎么写。
+这份 spec 定义 WagvoBot **第一版**要做什么，不定义代码怎么写。
 
 全文用三种标注区分三类内容，评审时请区别对待：
 
@@ -45,7 +45,7 @@ a scripted agent, and one real run with Codex observed in Claude Code.
 
 ### 2.1 背景
 
-README 把 WagvobBot 定为「没有 Main Agent、没有固定角色」的 Agent Team，并写明方向已定、实现未定。仓库里现在只有一个脚手架：一个无状态的 MCP server、一个演示用的 MCP
+README 把 WagvoBot 定为「没有 Main Agent、没有固定角色」的 Agent Team，并写明方向已定、实现未定。仓库里现在只有一个脚手架：一个无状态的 MCP server、一个演示用的 MCP
 App 界面，没有任何团队相关的代码。
 
 第一版**保留一个 root agent**，由它拆解任务、派生子 agent、汇总结果【决定
@@ -62,7 +62,7 @@ Agent，先得有机制把协调工作从单个 agent 的脑子里搬出来。�
 
 ### 2.2 第一版要达到的目标
 
-1. **一个入口面对整个团队。** 你在 WagvobBot 的界面里说话，由团队里的 agent
+1. **一个入口面对整个团队。** 你在 WagvoBot 的界面里说话，由团队里的 agent
    回答，默认是 root；不需要挑选跟哪个模型说话【决定 D-1、D-7】。
 2. **换宿主不换体验。** 界面在任意支持 MCP Apps 的宿主里渲染，对话不依赖宿主自己的模型【决定
    D-4、D-7】。
@@ -81,8 +81,8 @@ Agent，先得有机制把协调工作从单个 agent 的脑子里搬出来。�
 | 混合团队                    | root 和子 agent 默认是同一种 agent【决定 D-9】；由 root 挑选子 agent 的种类也不做   |
 | 非 ACP 的接入方式           | 各家自己的 SDK、app-server 协议                                                     |
 | 远端执行者                  | 通过 MCP 或 HTTP 接入的远端 agent                                                   |
-| 宿主模型驱动团队            | 宿主自己的模型在技术上能调用 WagvobBot 的工具，但第一版不为它设计，也不验收         |
-| WagvobBot 自己调用模型      | 运行时没有自己的对话循环                                                            |
+| 宿主模型驱动团队            | 宿主自己的模型在技术上能调用 WagvoBot 的工具，但第一版不为它设计，也不验收          |
+| WagvoBot 自己调用模型       | 运行时没有自己的对话循环                                                            |
 | 多用户、分发、安装向导      | 只给你自己在本机用【决定 D-4】                                                      |
 | 重新打开已关闭的 agent      | codex 的 `resume_agent`                                                             |
 | 消息板的访问控制            | codex 的频道级权限                                                                  |
@@ -95,7 +95,7 @@ Agent，先得有机制把协调工作从单个 agent 的脑子里搬出来。�
 | 守护进程 | 常驻后台的 `wagvobot` 进程，持有全部运行时状态，通过 HTTP 提供 MCP 端点                   |
 | 运行时   | 守护进程里管理团队的那部分代码：会话、agent 树、mailbox、消息板、限额、权限规则、事件日志 |
 | 宿主     | 渲染 MCP App 并连接 MCP server 的程序，例如 Claude Code                                   |
-| 界面     | WagvobBot 的 MCP App，一个打包成单文件的 HTML 页面                                        |
+| 界面     | WagvoBot 的 MCP App，一个打包成单文件的 HTML 页面                                         |
 | 会话     | 一次完整的团队协作：一棵 agent 树、一个消息板、一组限额、一份事件日志                     |
 | ACP 会话 | ACP 协议里 agent 进程的那一层会话。一个 agent 进程对应一个 ACP 会话                       |
 | agent    | 团队的一个成员，是一个通过 ACP 协议通信的独立进程                                         |
@@ -152,7 +152,7 @@ root 发一句话，它接上之前的上下文继续。
 ```
 宿主（任意支持 MCP Apps 的宿主，例如 Claude Code）
 ├─ 宿主自己的对话模型        第一版不依赖它
-└─ WagvobBot 界面（单文件 HTML）
+└─ WagvoBot 界面（单文件 HTML）
    └─ 通过宿主桥调用工具
         │ HTTP  /mcp（现有端点）
         ▼
@@ -207,7 +207,7 @@ D-3】。它值得参照的地方：
 - 测试方法：用一个脚本化的假 agent 把整条链路测通，不依赖真实 agent。
 
 不照搬的地方：handoff 的主从关系（Claude Code 当 lead、supervisor agent
-盯着对方）。WagvobBot 里没有 supervisor agent，权限由运行时的规则处理。
+盯着对方）。WagvoBot 里没有 supervisor agent，权限由运行时的规则处理。
 
 handoff 的代码不进入本仓库，运行时也不依赖它。ACP 客户端层在本仓库用
 TypeScript 重写。
@@ -766,9 +766,9 @@ A-8】：
 ## 8. 借鉴 codex 的对照
 
 codex 里这一套在它的代码里叫多 agent（`multi_agent_v2`）。下表左边是我在 codex
-源码里读到的机制和出处，中间是 WagvobBot 第一版对应的做法。
+源码里读到的机制和出处，中间是 WagvoBot 第一版对应的做法。
 
-| codex 的机制                                                 | 出处（`codex-rs/` 下）                                                                 | WagvobBot 第一版                      | 差异                               |
+| codex 的机制                                                 | 出处（`codex-rs/` 下）                                                                 | WagvoBot 第一版                       | 差异                               |
 | ------------------------------------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------- | ---------------------------------- |
 | agent 树与规范任务路径                                       | `core/src/tools/handlers/multi_agents_spec.rs`                                         | 采纳（FR-T-1）                        | 无                                 |
 | 生命周期工具：派生、发消息、追加任务、等待、列出、关闭、中断 | 同上                                                                                   | 采纳七个（6.10）                      | `resume_agent` 不做                |

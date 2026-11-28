@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * WagvobBot command line interface.
+ * WagvoBot command line interface.
  *
  *   wagvobot daemon   start the MCP server as a background daemon and return
  *   wagvobot status   show the PID, endpoint and log file of the daemon
@@ -41,7 +41,7 @@ import {
   type WagvobotConfig,
 } from "./config.js";
 
-const HELP = `WagvobBot — MCP App scaffold
+const HELP = `WagvoBot — MCP App scaffold
 
 Usage:
   wagvobot daemon [options]     Start the MCP server as a background daemon and return.

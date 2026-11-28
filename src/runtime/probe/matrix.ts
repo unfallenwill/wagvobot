@@ -217,7 +217,7 @@ export async function renderCapabilityMatrix(
   lines.push("");
   lines.push(
     "V-9 是宿主对 MCP Apps 的支持面，要在 Claude Code 的界面里核对，不是这一层能测的。",
-    "需要做的：在 Claude Code 里挂上 WagvobBot 的界面，看它能不能渲染、能不能下载、能不能全屏。",
+    "需要做的：在 Claude Code 里挂上 WagvoBot 的界面，看它能不能渲染、能不能下载、能不能全屏。",
   );
   lines.push("");
   lines.push("## 怎么复现");

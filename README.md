@@ -1,6 +1,6 @@
-# WagvobBot
+# WagvoBot
 
-WagvobBot is a local **agent-team runtime plus an MCP App UI**. One root agent
+WagvoBot is a local **agent-team runtime plus an MCP App UI**. One root agent
 coordinates a tree of coding agents in the same working directory, or in git
 worktrees. A rule-based permission engine, resource limits, a mailbox, a message
 board and an event log live in the runtime, not in any agent.
@@ -23,7 +23,7 @@ aggregates results and makes the final decisions. That is controllable and keeps
 responsibility easy to trace, but that agent's context capacity, reasoning
 ability and decision quality become the bottleneck of the whole team.
 
-WagvobBot moves coordination out of any single agent and into the Harness — the
+WagvoBot moves coordination out of any single agent and into the Harness — the
 runtime environment and rules around the agents — and the collaboration
 protocol. Only when the goal is clear enough, the environment gives reliable
 feedback and the protocol is mature enough can the Main Agent be dropped.

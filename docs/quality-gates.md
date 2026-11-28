@@ -1,6 +1,6 @@
 # Quality gates
 
-WagvobBot ships with a set of automated quality gates. One command runs all of
+WagvoBot ships with a set of automated quality gates. One command runs all of
 them:
 
 ```bash

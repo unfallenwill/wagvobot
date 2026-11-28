@@ -1,7 +1,7 @@
 /**
- * The WagvobBot MCP App (FR-U-1..FR-U-8, FR-U-13, FR-U-16..FR-U-18).
+ * The WagvoBot MCP App (FR-U-1..FR-U-8, FR-U-13, FR-U-16..FR-U-18).
  *
- * The page is the only part of WagvobBot the user sees. It is a single-file
+ * The page is the only part of WagvoBot the user sees. It is a single-file
  * React page rendered by any host that supports MCP Apps. It talks to the
  * runtime exclusively through the standard host bridge (`app.callServerTool`),
  * so it uses no host-specific API (NFR-1).
@@ -11,7 +11,7 @@
  * since (FR-L-6). A hidden document pauses the pull; becoming visible again
  * catches up at once (FR-U-13).
  *
- * @file The root component of the WagvobBot MCP App.
+ * @file The root component of the WagvoBot MCP App.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -355,7 +355,7 @@ function InspectorColumn(props: {
 }
 
 /**
- * The WagvobBot MCP App.
+ * The WagvoBot MCP App.
  *
  * @param props - The polling interval, for tests.
  * @returns The page.
@@ -389,7 +389,7 @@ export function WagvobotApp(props: WagvobotAppProps = {}) {
     isConnected,
     error: connectionError,
   } = useApp({
-    appInfo: { name: "WagvobBot", version: "1.0.0" },
+    appInfo: { name: "WagvoBot", version: "1.0.0" },
     capabilities: {},
     onAppCreated: (created) => {
       created.ontoolinput = (params) => {

@@ -55,7 +55,7 @@ export const HOST_TOOLS: readonly HostToolDefinition[] = [
   {
     name: "wagvobot",
     description:
-      "Opens the WagvobBot interface. With a session id it opens that session; without one it lists the sessions and their states. Returns the interface of the session.",
+      "Opens the WagvoBot interface. With a session id it opens that session; without one it lists the sessions and their states. Returns the interface of the session.",
     inputSchema: z.object({
       session_id: z.string().optional().describe("The session to open."),
     }),

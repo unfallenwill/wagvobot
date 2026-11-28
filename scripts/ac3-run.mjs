@@ -184,10 +184,10 @@ function requestedWork() {
  */
 function buildPrompt() {
   return [
-    "You are the root agent of a WagvobBot session. The repository you work in is:",
+    "You are the root agent of a WagvoBot session. The repository you work in is:",
     TEST_REPO,
     "",
-    "Use the WagvobBot collaboration tools (the MCP server named `wagvobot`, with the tools `spawn_agent`, `wait_agent`, `list_agents`, `send_message` and `followup_task`) for this task. Do not use any built-in sub-agent feature of your own.",
+    "Use the WagvoBot collaboration tools (the MCP server named `wagvobot`, with the tools `spawn_agent`, `wait_agent`, `list_agents`, `send_message` and `followup_task`) for this task. Do not use any built-in sub-agent feature of your own.",
     "",
     "Required way of working:",
     "1. Call `spawn_agent` at least twice, so that at least two child agents work in parallel. Give one of them `worktree: true`.",

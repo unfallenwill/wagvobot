@@ -434,7 +434,7 @@ export interface Messages {
 /** The English dictionary. */
 export const en: Messages = {
   app: {
-    title: "WagvobBot",
+    title: "WagvoBot",
     subtitle:
       "A local agent team. The runtime keeps working when this page closes.",
     connected: "connected",
@@ -659,7 +659,7 @@ export const en: Messages = {
 /** The Chinese dictionary. */
 export const zh: Messages = {
   app: {
-    title: "WagvobBot",
+    title: "WagvoBot",
     subtitle: "本地 agent 团队。关闭此页面后，运行时仍会继续工作。",
     connected: "已连接",
     connecting: "连接中…",

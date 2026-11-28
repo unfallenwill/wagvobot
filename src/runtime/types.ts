@@ -13,7 +13,7 @@
  * @file Domain types shared by the wagvobot runtime tier.
  */
 
-/** The kinds of agent that ship with WagvobBot (FR-D-2). */
+/** The kinds of agent that ship with WagvoBot (FR-D-2). */
 export type BuiltinAgentKind = "codex" | "codebuddy" | "mcode" | "qoder" | "pi";
 
 /** A kind of agent: one of the built-in ones, or a custom one from the config. */
@@ -52,7 +52,7 @@ export interface AgentLaunch {
  * How the "ask before executing" mode of an agent kind is set and read back.
  *
  * The three sources mirror the three shapes the setting takes in the agents
- * that WagvobBot knows: a session mode, a session configuration option, or
+ * that WagvoBot knows: a session mode, a session configuration option, or
  * nothing at all.
  */
 export type AskFirstSource = "mode" | "config" | "launch_env" | "none";

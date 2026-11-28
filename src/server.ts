@@ -69,9 +69,9 @@ export function registerAppEntry(
     server,
     APP_TOOL_NAME,
     {
-      title: "WagvobBot",
+      title: "WagvoBot",
       description:
-        "Opens the WagvobBot interface. With a session id it opens that session; without one it lists the sessions and their states. A host without the interface gets the same text answer.",
+        "Opens the WagvoBot interface. With a session id it opens that session; without one it lists the sessions and their states. A host without the interface gets the same text answer.",
       inputSchema: z.object({
         session_id: z.string().optional().describe("The session to open."),
       }),
@@ -87,11 +87,11 @@ export function registerAppEntry(
 
   registerAppResource(
     server,
-    "WagvobBot UI",
+    "WagvoBot UI",
     UI_RESOURCE_URI,
     {
       mimeType: RESOURCE_MIME_TYPE,
-      description: "Single-file HTML interface of WagvobBot.",
+      description: "Single-file HTML interface of WagvoBot.",
       _meta: { ui: { csp: UI_CSP, prefersBorder: false } },
     },
     async (): Promise<ReadResourceResult> => {

@@ -290,7 +290,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("the WagvobBot page", () => {
+describe("the WagvoBot page", () => {
   it("restores the session list, the snapshot and the tree", async () => {
     const { WagvobotApp } = await loadApp();
     render(<WagvobotApp pollIntervalMs={60_000} />);
