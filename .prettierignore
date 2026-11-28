@@ -17,7 +17,3 @@ package-lock.json
 
 # shadcn component registry configuration
 components.json
-
-# the Chinese implementation guide: hand-written, and Prettier would re-align
-# the tables of its East Asian text
-docs/guide.md

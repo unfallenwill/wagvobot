@@ -70,15 +70,15 @@ npm run gate          # 全部质量门禁
 
 优先级：**命令行参数 > 环境变量 > 默认值**。
 
-| 配置 | 参数 | 环境变量 | 默认值 |
-| --- | --- | --- | --- |
-| 监听地址 | `--host` | `WAGVOBOT_HOST` | `127.0.0.1` |
-| 端口 | `--port` | `WAGVOBOT_PORT` | `3001` |
-| MCP 路径 | `--path` | `WAGVOBOT_PATH` | `/mcp` |
-| 配置目录 | `--config` | `WAGVOBOT_CONFIG_DIR` | `~/.wagvobot` |
-| 用户配置文件 | — | — | 配置目录里的 `config.json` |
-| 探测证据目录 | — | `WAGVOBOT_PROBE_EVIDENCE_DIR` | `<临时目录>/wagvobot-probe` |
-| 探测 scratch | — | `WAGVOBOT_PROBE_SCRATCH_DIR` | `<临时目录>` |
+| 配置         | 参数       | 环境变量                      | 默认值                      |
+| ------------ | ---------- | ----------------------------- | --------------------------- |
+| 监听地址     | `--host`   | `WAGVOBOT_HOST`               | `127.0.0.1`                 |
+| 端口         | `--port`   | `WAGVOBOT_PORT`               | `3001`                      |
+| MCP 路径     | `--path`   | `WAGVOBOT_PATH`               | `/mcp`                      |
+| 配置目录     | `--config` | `WAGVOBOT_CONFIG_DIR`         | `~/.wagvobot`               |
+| 用户配置文件 | —          | —                             | 配置目录里的 `config.json`  |
+| 探测证据目录 | —          | `WAGVOBOT_PROBE_EVIDENCE_DIR` | `<临时目录>/wagvobot-probe` |
+| 探测 scratch | —          | `WAGVOBOT_PROBE_SCRATCH_DIR`  | `<临时目录>`                |
 
 配置目录的默认值是用户目录下的 `~/.wagvobot`，与从哪个目录启动服务无关。配置文件是配置目录里的 `config.json`，运行数据也放在同一个目录：用 `--config` 或 `WAGVOBOT_CONFIG_DIR` 换一个目录，等于同时换一套配置和一套数据。
 
@@ -117,13 +117,13 @@ npm run gate          # 全部质量门禁
 
 ## 5. agent 种类与适配器
 
-| 种类 | 启动命令 | 探测过 | 说明 |
-| --- | --- | --- | --- |
-| `codex` | `npx -y @agentclientprotocol/codex-acp` | 是 | 用 `INITIAL_AGENT_MODE=workspace-write` 启动；协作工具走 stdio 桥 |
-| `codebuddy` | `codebuddy --acp` | 否（未授权） | 只有适配器 |
-| `mcode` | `mcode acp` | 否（未授权） | 只有适配器 |
-| `pi` | `npx -y pi-acp` | 否（未授权） | 只有适配器 |
-| `qoder` | `qoder --acp` | 否（未授权） | 只有适配器 |
+| 种类        | 启动命令                                | 探测过       | 说明                                                              |
+| ----------- | --------------------------------------- | ------------ | ----------------------------------------------------------------- |
+| `codex`     | `npx -y @agentclientprotocol/codex-acp` | 是           | 用 `INITIAL_AGENT_MODE=workspace-write` 启动；协作工具走 stdio 桥 |
+| `codebuddy` | `codebuddy --acp`                       | 否（未授权） | 只有适配器                                                        |
+| `mcode`     | `mcode acp`                             | 否（未授权） | 只有适配器                                                        |
+| `pi`        | `npx -y pi-acp`                         | 否（未授权） | 只有适配器                                                        |
+| `qoder`     | `qoder --acp`                           | 否（未授权） | 只有适配器                                                        |
 
 自定义 agent 只能在用户级配置文件里加；启动命令也只从那里读（NFR-2）。`wagvobot agents` 只检查启动命令是否在 PATH 上，不启动 agent。
 
@@ -147,15 +147,15 @@ Codex 的适配器把「先询问」模式放在启动环境里，因为探测�
 
 默认值照搬 Codex 和 handoff：
 
-| 限额 | 默认 |
-| --- | --- |
-| 并发 turn | 4 |
-| 存活 agent | 6 |
-| 树深度 | 1 |
-| 单 turn | 30 分钟 |
-| 活跃时间 | 180 分钟 |
-| `wait_agent` | 10 秒–1 小时，默认 30 秒 |
-| 守护进程全局进程数 | 16 |
+| 限额               | 默认                     |
+| ------------------ | ------------------------ |
+| 并发 turn          | 4                        |
+| 存活 agent         | 6                        |
+| 树深度             | 1                        |
+| 单 turn            | 30 分钟                  |
+| 活跃时间           | 180 分钟                 |
+| `wait_agent`       | 10 秒–1 小时，默认 30 秒 |
+| 守护进程全局进程数 | 16                       |
 
 超限在准入时直接拒绝，不排队。用量来自 agent 的 usage 更新；没上报的显示「未上报」。活跃时间只在有 turn 执行时累计，等用户处理待办时不计。预算用尽会暂停会话（`session.paused`），`session_set_limits` 提高上限或 `session_resume` 后恢复。空闲卸载默认关闭。
 
@@ -236,17 +236,17 @@ WAGVOBOT_MCP_URL=http://127.0.0.1:3001/mcp node scripts/ac3-run.mjs
 Codex has been probed and exercised end to end; the other four kinds have
 adapters only and have not been started.
 
-| Task | Command |
-| --- | --- |
-| Install | `npm install` |
-| Build (typecheck + compile + single-file UI) | `npm run build` |
-| Start the daemon | `npm run daemon` |
-| Status / stop | `npm run status` / `npm run stop` |
-| Foreground / stdio | `npm run serve` / `npm run serve -- --stdio` |
-| Verify the MCP endpoint | `npm run verify` |
-| Agent kinds / sessions | `npm run agents` / `npm run sessions` |
-| Probe / matrix | `npm run probe -- codex` / `npm run matrix` |
-| Quality gates | `npm run gate` |
+| Task                                         | Command                                      |
+| -------------------------------------------- | -------------------------------------------- |
+| Install                                      | `npm install`                                |
+| Build (typecheck + compile + single-file UI) | `npm run build`                              |
+| Start the daemon                             | `npm run daemon`                             |
+| Status / stop                                | `npm run status` / `npm run stop`            |
+| Foreground / stdio                           | `npm run serve` / `npm run serve -- --stdio` |
+| Verify the MCP endpoint                      | `npm run verify`                             |
+| Agent kinds / sessions                       | `npm run agents` / `npm run sessions`        |
+| Probe / matrix                               | `npm run probe -- codex` / `npm run matrix`  |
+| Quality gates                                | `npm run gate`                               |
 
 Host endpoint: `http://127.0.0.1:3001/mcp` (loopback only, stateless). Agent
 endpoint: `/agent`, bearer token bound to the caller. Configuration directory:
