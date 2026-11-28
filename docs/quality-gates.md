@@ -161,9 +161,11 @@ the protocol, and neither of them needs the server. The server tier may use
 the runtime tier — the `wagvobot agents` command lists the agent kinds — but
 not the other way round.
 
-The dependency-cruiser configuration reads the TypeScript sources with the
-TypeScript compiler itself (`parser: "tsc"`), so the module graph is the real
-one.
+The dependency-cruiser configuration deliberately leaves the `parser` option
+unset. dependency-cruiser therefore transpiles the TypeScript sources with the
+project's TypeScript compiler and parses the resulting JavaScript with its
+default `acorn` parser, so the graph holds the runtime dependencies. The
+`tsConfig` option is still read, for the `@/*` path alias.
 
 ## Documentation comments
 
@@ -228,8 +230,8 @@ configuration in `eslint.config.mjs`:
 
 The linters need the TypeScript compiler API. TypeScript 7 is the native port
 and does not expose it, so the project uses TypeScript 6.0.3. With the
-compiler API available again, dependency-cruiser reads the TypeScript sources
-with the TypeScript parser of its own, and no second parser is needed.
+compiler available, dependency-cruiser transpiles the TypeScript sources with
+it, so no second transpiler is needed.
 
 `tsdoc.json` declares the `@file` and the `@template` tags as known block
 tags, so that the file-overview tag and the type-parameter tag do not
