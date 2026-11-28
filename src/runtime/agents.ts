@@ -18,7 +18,11 @@ import {
   type AgentProcessRecord,
 } from "./agent-record.js";
 import type { McpServer, SystemPrompt } from "@agentclientprotocol/sdk";
-import { AcpConnection, type InitializeOutcome } from "./acp/connection.js";
+import {
+  AcpConnection,
+  type AcpConnectionOptions,
+  type InitializeOutcome,
+} from "./acp/connection.js";
 import { messageTextOf } from "./acp/events.js";
 import { AGENT_TOOLS, agentDepth, agentToolsFor } from "./agent-tools.js";
 import {
@@ -62,6 +66,18 @@ import type { WorktreeInfo, WorktreeManager } from "./worktree.js";
 export { AGENT_TOKEN_VARIABLE };
 
 /**
+ * Builds the connection to one agent (FR-K-5).
+ *
+ * The default builds an ACP connection over the process the adapter's launch
+ * command starts. A scripted run passes a factory that answers with a
+ * connection over in-process streams instead, so that the whole runtime can
+ * be driven without a child process.
+ */
+export type AgentConnectionFactory = (
+  options: AcpConnectionOptions,
+) => Promise<AcpConnection>;
+
+/**
  * What the wiring needs to know.
  */
 export interface AgentRuntimeOptions {
@@ -71,6 +87,13 @@ export interface AgentRuntimeOptions {
   readonly worktrees: WorktreeManager;
   /** How long a turn may take before it is interrupted. */
   readonly turnTimeoutMs?: number;
+  /**
+   * Builds the connection to an agent.
+   *
+   * When it is absent the connection is the ACP one over a spawned process,
+   * exactly as before.
+   */
+  readonly driverFactory?: AgentConnectionFactory;
 }
 
 /**
@@ -275,6 +298,8 @@ export class AgentRuntime {
   readonly #worktrees: WorktreeManager;
   /** How long a turn may take. */
   readonly #turnTimeoutMs: number;
+  /** Builds the connection to an agent. */
+  readonly #driverFactory: AgentConnectionFactory;
   /** What each agent has streamed in its current turn, by session and path. */
   readonly #replies = new Map<string, ReplyBuffer>();
 
@@ -287,6 +312,7 @@ export class AgentRuntime {
     this.#state = options.state;
     this.#worktrees = options.worktrees;
     this.#turnTimeoutMs = options.turnTimeoutMs ?? 30 * 60 * 1000;
+    this.#driverFactory = options.driverFactory ?? AcpConnection.launch;
   }
 
   /**
@@ -352,7 +378,7 @@ export class AgentRuntime {
     const adapter = this.#adapterOf(intent.kind);
     const session = this.#state.sessions.get(intent.sessionId) ?? undefined;
     const token = this.#state.tokens.issue(intent.sessionId, intent.path);
-    const connection = await AcpConnection.launch({
+    const connection = await this.#driverFactory({
       command: adapter.launch.argv,
       cwd: intent.cwd,
       env: {
@@ -435,7 +461,7 @@ export class AgentRuntime {
     const worktree = intent.worktree
       ? await this.#createWorktree(intent)
       : undefined;
-    const connection = await AcpConnection.launch({
+    const connection = await this.#driverFactory({
       command: adapter.launch.argv,
       cwd: worktree?.path ?? intent.cwd,
       env: {

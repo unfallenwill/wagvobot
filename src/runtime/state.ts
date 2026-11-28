@@ -20,7 +20,7 @@ import {
   readUserConfig,
   type UserConfig,
 } from "./config-file.js";
-import { AgentRuntime } from "./agents.js";
+import { AgentRuntime, type AgentConnectionFactory } from "./agents.js";
 import { SessionManager, type AgentStarter } from "./session.js";
 import { TokenStore } from "./tokens.js";
 import { WorktreeManager } from "./worktree.js";
@@ -78,6 +78,13 @@ export interface RuntimeStateOptions {
   readonly withAgents?: boolean;
   /** The clock, so that the tests can decide what time it is. */
   readonly now?: () => number;
+  /**
+   * Builds the connection to an agent, when the runtime starts them.
+   *
+   * A scripted run passes a factory that answers with an in-process
+   * connection; the daemon passes nothing and the ACP process is used.
+   */
+  readonly driverFactory?: AgentConnectionFactory;
 }
 
 /**
@@ -189,7 +196,13 @@ export function createRuntimeState(
   // manager, so the starter is given after both are built. Building the state
   // never starts an agent by itself: only the daemon asks for the wiring.
   if (options.withAgents) {
-    const runtime = new AgentRuntime({ state, worktrees });
+    const runtime = new AgentRuntime({
+      state,
+      worktrees,
+      ...(options.driverFactory
+        ? { driverFactory: options.driverFactory }
+        : {}),
+    });
     sessions.setStarter(runtime.starter());
   }
   return state;
