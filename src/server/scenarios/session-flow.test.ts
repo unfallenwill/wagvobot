@@ -109,6 +109,7 @@ describe("scenario 1: creating a session", () => {
       agentInfo: { name: "fake-agent", version: "1.0.0" },
     });
     expect(scenario.session.tree.get("/root")?.status).toBe("completed");
+    expect(scenario.state.registry.get("codex")?.isInstalled({})).toBe(true);
   });
 
   it("reports an agent that is not signed in", async () => {

@@ -143,6 +143,27 @@ function toolAnswer(
 }
 
 /**
+ * A client or a server, as far as closing it is concerned.
+ */
+interface Closeable {
+  /** Closes the client or the server. */
+  close(): Promise<void>;
+}
+
+/**
+ * Closes a client or a server that may already be closed.
+ *
+ * @param closeable - The client or server to close.
+ */
+async function closeQuietly(closeable: Closeable): Promise<void> {
+  try {
+    await closeable.close();
+  } catch {
+    // A client or server that is already gone has nothing left to close.
+  }
+}
+
+/**
  * Replaces the machine paths a scenario knows with readable placeholders.
  *
  * @param value - The value to normalise.
@@ -402,12 +423,12 @@ export class Scenario {
    */
   async #closeClients(): Promise<void> {
     for (const client of this.#agents.values()) {
-      await client.close().catch(() => undefined);
+      await closeQuietly(client);
     }
     this.#agents.clear();
-    await this.#host?.close().catch(() => undefined);
+    await closeQuietly(this.#host);
     for (const server of this.#servers.splice(0)) {
-      await server.close().catch(() => undefined);
+      await closeQuietly(server);
     }
   }
 

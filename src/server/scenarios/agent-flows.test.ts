@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MailItem } from "../../runtime/mailbox.js";
 import {
   Scenario,
   type ScenarioEvent,
@@ -82,6 +83,31 @@ async function waitForTurns(
       .filter((type) => type === "agent.turn_ended");
     expect(ended).toHaveLength(times);
   });
+}
+
+/**
+ * Waits until a kind of mail is in the mailbox of an agent.
+ *
+ * @param scenario - The scenario to watch.
+ * @param agentPath - The agent whose mailbox is read.
+ * @param kind - The kind of mail to wait for.
+ * @returns The piece of mail.
+ */
+async function waitForMail(
+  scenario: Scenario,
+  agentPath: string,
+  kind: MailItem["kind"],
+): Promise<MailItem> {
+  let found: MailItem | undefined;
+  await vi.waitFor(() => {
+    found = scenario.session
+      .mailbox(agentPath)
+      .peek()
+      .find((item) => item.kind === kind);
+    expect(found).toBeDefined();
+  });
+  if (!found) throw new Error(`No ${kind} mail arrived.`);
+  return found;
 }
 
 /**
@@ -256,9 +282,7 @@ describe("scenario 4: a child turn ending while the parent is busy and idle", ()
     expect(answer.isError).toBe(false);
     await waitForTurns(scenario, "/root/child", 1);
     expect(scenario.session.tree.get("/root")?.status).toBe("running");
-    const mail = scenario.session.mailbox("/root").peek();
-    const notice = mail.find((item) => item.kind === "turn_ended");
-    expect(notice).toBeDefined();
+    const notice = await waitForMail(scenario, "/root", "turn_ended");
     expect(notice).toMatchObject({ atBoundary: true, wakes: false });
     await waitForTurns(scenario, "/root", 1);
   });
@@ -271,11 +295,7 @@ describe("scenario 4: a child turn ending while the parent is busy and idle", ()
     });
     await waitForTurns(scenario, "/root/child", 1);
     expect(scenario.session.tree.get("/root")?.status).toBe("completed");
-    const notice = scenario.session
-      .mailbox("/root")
-      .peek()
-      .find((item) => item.kind === "turn_ended");
-    expect(notice).toBeDefined();
+    const notice = await waitForMail(scenario, "/root", "turn_ended");
     expect(notice).toMatchObject({ atBoundary: false, wakes: true });
   });
 });

@@ -247,7 +247,11 @@ function startScriptedAgent(
     options: connectionOptions,
     trace,
     stop: async () => {
-      await connection.close().catch(() => undefined);
+      try {
+        await connection.close();
+      } catch {
+        // A connection that is already closed leaves nothing to end.
+      }
       toAgent.end();
       toClient.end();
     },
