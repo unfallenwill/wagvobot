@@ -102,7 +102,12 @@ const TRIGGER_EVENT_TYPES: ReadonlySet<string> = new Set([
  * The keys a replay cannot reproduce and the comparison drops.
  *
  * Timestamps, process ids, tokens and the recorded machine paths fall in
- * here. Anything else stays, so that the comparison is exact where it can be.
+ * here. The profile hash is configuration, not behaviour: a recording made
+ * before profiles existed does not carry one, and a replay records the hash
+ * of the profile it happened to run under. Dropping it lets the comparison
+ * stay exact about what the runtime did rather than which configuration it
+ * did it with. Anything else stays, so that the comparison is exact where it
+ * can be.
  */
 const DROPPED_KEYS: ReadonlySet<string> = new Set([
   "ts",
@@ -119,6 +124,7 @@ const DROPPED_KEYS: ReadonlySet<string> = new Set([
   "startedAt",
   "endedAt",
   "lastActivityAt",
+  "profileHash",
 ]);
 
 /**

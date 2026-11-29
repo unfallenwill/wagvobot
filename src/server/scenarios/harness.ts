@@ -40,6 +40,7 @@ import {
   type ScriptedDriverOptions,
 } from "../../runtime/testing/scripted-driver.js";
 import type { AgentAdapter, Limits } from "../../runtime/types.js";
+import { DEFAULT_PROFILE_NAME } from "../../runtime/profile.js";
 import { createAgentMcpServer } from "../agent-server.js";
 import { createHostServer } from "../host-server.js";
 
@@ -66,6 +67,16 @@ export interface ScenarioOptions {
   readonly clock?: Clock;
   /** The source of the random identifiers, when the scenario fixes one. */
   readonly random?: RandomSource;
+  /**
+   * A profile to write into the configuration directory's `profiles/`.
+   *
+   * The scenario writes it before the state is built, so the state loads it
+   * exactly the way a regular run loads a profile from its configuration
+   * directory (S-8).
+   */
+  readonly profile?: unknown;
+  /** The name of the profile; `default` when the scenario names none. */
+  readonly profileName?: string;
 }
 
 /**
@@ -481,6 +492,17 @@ export class Scenario {
         JSON.stringify(options.config),
       );
     }
+    if (options.profile !== undefined) {
+      const profiles = path.join(this.configDir, "profiles");
+      mkdirSync(profiles, { recursive: true });
+      writeFileSync(
+        path.join(
+          profiles,
+          `${options.profileName ?? DEFAULT_PROFILE_NAME}.json`,
+        ),
+        JSON.stringify(options.profile),
+      );
+    }
     this.driver = createScriptedDriver(options.driver ?? {});
     this.state = this.#buildState();
   }
@@ -509,6 +531,9 @@ export class Scenario {
       driverFactory: this.driver.factory,
       ...(this.options.clock ? { clock: this.options.clock } : {}),
       ...(this.options.random ? { random: this.options.random } : {}),
+      ...(this.options.profileName
+        ? { profileName: this.options.profileName }
+        : {}),
     });
     state.registry.addCustom(SCENARIO_KIND, scriptedAdapter());
     return state;

@@ -71,6 +71,12 @@ export const EVENT_SCHEMAS = {
       limits: z.unknown().optional(),
       unmanaged: z.boolean().optional(),
       unmanagedReason: z.string().optional(),
+      profileHash: z
+        .string()
+        .optional()
+        .describe(
+          "The hash of the experiment profile the session runs under (FR-K-7).",
+        ),
     })
     .describe("A session was created."),
   "session.state": z

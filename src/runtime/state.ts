@@ -31,6 +31,7 @@ import type { Clock } from "./ports/clock.js";
 import type { RandomSource } from "./ports/random.js";
 import { TokenStore } from "./tokens.js";
 import type { PermissionPolicy } from "./permissions.js";
+import { profileHash, resolveProfile, type Profile } from "./profile.js";
 import { WorktreeManager } from "./worktree.js";
 
 /**
@@ -112,6 +113,17 @@ export interface RuntimeStateOptions {
    * connection; the daemon passes nothing and the ACP process is used.
    */
   readonly driverFactory?: AgentConnectionFactory;
+  /** The experiment profile the state runs with, when the caller built one. */
+  readonly profile?: Profile;
+  /**
+   * The path an evaluation run loads its profile from (A-33).
+   *
+   * A regular run never sets it, so it reads profiles only from the
+   * configuration directory's `profiles/`.
+   */
+  readonly profilePath?: string;
+  /** The name of the profile inside the configuration directory. */
+  readonly profileName?: string;
 }
 
 /**
@@ -122,6 +134,10 @@ export interface RuntimeState {
   readonly configDir: string;
   /** The configuration of the user. */
   readonly config: UserConfig;
+  /** The experiment profile the sessions of the state run under (FR-K-7). */
+  readonly profile: Profile;
+  /** The hash of that profile, recorded in every `session.created`. */
+  readonly profileHash: string;
   /** The sessions of the runtime. */
   readonly sessions: SessionManager;
   /** The registry of the agent kinds. */
@@ -219,6 +235,13 @@ export function createRuntimeState(
   const env = options.env ?? process.env;
   const configDir = options.configDir ?? resolveConfigDir(env);
   const config = readUserConfig(configDir);
+  const profile = resolveProfile({
+    configDir,
+    profile: options.profile,
+    profilePath: options.profilePath,
+    profileName: options.profileName,
+  });
+  const hashOfProfile = profileHash(profile);
   const registry = createRegistry();
   addCustomAgents(registry, config);
   const probeCache = createProbeCache(configDir);
@@ -243,10 +266,13 @@ export function createRuntimeState(
     globalProcessLimit: globalProcessLimit(config),
     supportsResume,
     worktrees,
+    profileHash: hashOfProfile,
   });
   const state: RuntimeState = {
     configDir,
     config,
+    profile,
+    profileHash: hashOfProfile,
     registry,
     probeCache,
     tokens: new TokenStore(random),

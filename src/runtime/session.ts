@@ -1383,6 +1383,11 @@ export interface SessionManagerOptions {
   readonly supportsResume?: (kind: string) => boolean;
   /** The manager of the worktrees, so a delete can check and discard them. */
   readonly worktrees?: WorktreeManager;
+  /**
+   * The hash of the experiment profile the sessions are created under
+   * (FR-K-7), recorded in every `session.created`.
+   */
+  readonly profileHash?: string;
 }
 
 /**
@@ -1422,6 +1427,8 @@ export class SessionManager {
   readonly #supportsResume: ((kind: string) => boolean) | undefined;
   /** The manager of the worktrees (FR-W-5, FR-S-7). */
   readonly #worktrees: WorktreeManager;
+  /** The hash of the profile every new session records (FR-K-7). */
+  readonly #profileHash: string | undefined;
 
   /**
    * Builds the manager.
@@ -1438,6 +1445,7 @@ export class SessionManager {
       options.globalProcessLimit ?? Number.POSITIVE_INFINITY;
     this.#supportsResume = options.supportsResume;
     this.#worktrees = options.worktrees ?? new WorktreeManager(this.#configDir);
+    this.#profileHash = options.profileHash;
   }
 
   /**
@@ -1531,6 +1539,9 @@ export class SessionManager {
       gitRepository: git.gitRepository,
       ...(git.branch === undefined ? {} : { branch: git.branch }),
       limits: { ...limits },
+      ...(this.#profileHash === undefined
+        ? {}
+        : { profileHash: this.#profileHash }),
       ...(metadata.unmanaged === true
         ? {
             unmanaged: true,

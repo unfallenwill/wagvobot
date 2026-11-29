@@ -1,0 +1,423 @@
+/**
+ * The experiment profile (design 4.7, FR-K-7, S-8).
+ *
+ * A profile is the part of an experiment that may change without touching the
+ * code: the words an agent is told, the descriptions of the tools, and the
+ * rules. The profile is data, so it lives in a JSON file rather than in a
+ * module.
+ *
+ * The file is read from `profiles/` inside the configuration directory and
+ * nowhere else. An evaluation run may hand the loader an explicit path, and
+ * only then can a profile outside the configuration directory be used
+ * (A-33): the working directory is never consulted, so a profile checked into
+ * a repository has no effect on a regular run.
+ *
+ * A profile cannot carry a launch command. The loader copies only the fields
+ * this module names, so a `launch`, `argv` or `command` in the file is
+ * ignored rather than obeyed; the launch commands of the custom agents still
+ * come from the user-level configuration file alone (NFR-2, A-33).
+ *
+ * The hash of the effective profile is recorded in `session.created`, so that
+ * every trajectory says which version of the configuration produced it.
+ *
+ * @file The experiment profile and its loader.
+ */
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+/** The directory of the profiles inside the configuration directory. */
+export const PROFILES_DIRECTORY_NAME = "profiles";
+
+/** The profile a run uses when it names none. */
+export const DEFAULT_PROFILE_NAME = "default";
+
+/** The extension of a profile file. */
+export const PROFILE_FILE_EXTENSION = ".json";
+
+/** The coordination policy the default profile uses. */
+export const DEFAULT_COORDINATION = "root-tree";
+
+/**
+ * The paragraphs a profile may put in front of an agent (FR-K-7).
+ *
+ * Only the two opening fields are read by this step (S-8a); the others are
+ * the texts S-8b moves out of the code. They are part of the effective
+ * profile, and therefore of its hash, as soon as they are set.
+ */
+export interface ProfilePrompts {
+  /** The paragraph appended to the root's opening prompt. */
+  readonly rootOpening?: string;
+  /** The paragraph appended to a child's opening prompt. */
+  readonly childOpening?: string;
+  /** How the task of a spawned agent is wrapped. */
+  readonly taskWrapper?: string;
+  /** The template of the digest a resumed agent is given. */
+  readonly resumeDigest?: string;
+  /** The paragraph that opens the input of an agent woken by mail. */
+  readonly wakeUp?: string;
+}
+
+/**
+ * The tools a profile may shape (FR-K-7).
+ */
+export interface ProfileTools {
+  /** The descriptions that replace the built-in ones, by tool name. */
+  readonly descriptions: Readonly<Record<string, string>>;
+  /** The tools the profile hides. */
+  readonly disable: readonly string[];
+}
+
+/**
+ * The rules a profile may shape (FR-K-7).
+ *
+ * The concrete shapes of `mail`, `permissions` and `limits` belong to the
+ * steps that wire them (S-8b and S-9). They are kept as data here so that the
+ * profile hash covers them from the moment they are set.
+ */
+export interface ProfileRules {
+  /** Which kinds of mail wake an idle agent. */
+  readonly mail?: Readonly<Record<string, unknown>>;
+  /** The rules of the permission engine. */
+  readonly permissions?: Readonly<Record<string, unknown>>;
+  /** The limits a session starts with. */
+  readonly limits?: Readonly<Record<string, unknown>>;
+  /** The unattended policy the profile selects. */
+  readonly unattended?: "conservative" | "sandbox";
+}
+
+/**
+ * The experiment profile (FR-K-7).
+ */
+export interface Profile {
+  /** The name of the profile, for a report. */
+  readonly name: string;
+  /** The words the agents are told. */
+  readonly prompts: ProfilePrompts;
+  /** The tools the profile shapes. */
+  readonly tools: ProfileTools;
+  /** The rules the profile shapes. */
+  readonly rules: ProfileRules;
+  /** The name of the coordination policy. */
+  readonly coordination: string;
+}
+
+/**
+ * The profile a run uses when the configuration directory holds none.
+ *
+ * It carries no text of its own, so the opening an agent receives is the one
+ * the runtime builds by itself: the default profile changes nothing (S-8).
+ */
+export const DEFAULT_PROFILE: Profile = {
+  name: DEFAULT_PROFILE_NAME,
+  prompts: {},
+  tools: { descriptions: {}, disable: [] },
+  rules: {},
+  coordination: DEFAULT_COORDINATION,
+};
+
+/**
+ * Reads a value as a plain JSON object.
+ *
+ * @param value - The value to read.
+ * @returns The object, or undefined when the value is not one.
+ */
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * Reads a value as a string when it is one.
+ *
+ * @param value - The value to read.
+ * @returns The string, or undefined.
+ */
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * Copies the string-valued entries of an object.
+ *
+ * @param value - The value to read.
+ * @returns The string entries, or an empty object.
+ */
+function stringMap(value: unknown): Record<string, string> {
+  const raw = asRecord(value);
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const [key, entry] of Object.entries(raw)) {
+    if (typeof entry === "string") out[key] = entry;
+  }
+  return out;
+}
+
+/**
+ * Copies the string entries of an array.
+ *
+ * @param value - The value to read.
+ * @returns The strings, or an empty array.
+ */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : [];
+}
+
+/**
+ * Reads the prompts of a profile.
+ *
+ * @param value - The raw `prompts` value.
+ * @returns The prompts that are strings.
+ */
+function promptsOf(value: unknown): ProfilePrompts {
+  const raw = asRecord(value) ?? {};
+  const prompts: {
+    rootOpening?: string;
+    childOpening?: string;
+    taskWrapper?: string;
+    resumeDigest?: string;
+    wakeUp?: string;
+  } = {};
+  const rootOpening = asString(raw.rootOpening);
+  if (rootOpening !== undefined) prompts.rootOpening = rootOpening;
+  const childOpening = asString(raw.childOpening);
+  if (childOpening !== undefined) prompts.childOpening = childOpening;
+  const taskWrapper = asString(raw.taskWrapper);
+  if (taskWrapper !== undefined) prompts.taskWrapper = taskWrapper;
+  const resumeDigest = asString(raw.resumeDigest);
+  if (resumeDigest !== undefined) prompts.resumeDigest = resumeDigest;
+  const wakeUp = asString(raw.wakeUp);
+  if (wakeUp !== undefined) prompts.wakeUp = wakeUp;
+  return prompts;
+}
+
+/**
+ * Reads the tools of a profile.
+ *
+ * @param value - The raw `tools` value.
+ * @returns The descriptions and the disabled tools.
+ */
+function toolsOf(value: unknown): ProfileTools {
+  const raw = asRecord(value) ?? {};
+  return {
+    descriptions: stringMap(raw.descriptions),
+    disable: stringList(raw.disable),
+  };
+}
+
+/**
+ * Reads the rules of a profile.
+ *
+ * @param value - The raw `rules` value.
+ * @returns The rules this step keeps.
+ */
+function rulesOf(value: unknown): ProfileRules {
+  const raw = asRecord(value) ?? {};
+  const rules: Record<string, unknown> = {};
+  for (const key of ["mail", "permissions", "limits"]) {
+    const entry = asRecord(raw[key]);
+    if (entry !== undefined) rules[key] = entry;
+  }
+  if (raw.unattended === "conservative" || raw.unattended === "sandbox") {
+    rules.unattended = raw.unattended;
+  }
+  return rules as ProfileRules;
+}
+
+/**
+ * Builds the effective profile from what a file holds.
+ *
+ * Only the fields this module names survive, so a launch command in the file
+ * cannot travel any further (A-33). A missing name falls back to the name the
+ * file was found under.
+ *
+ * @param value - The parsed JSON of the profile.
+ * @param fallbackName - The name to use when the file names none.
+ * @returns The effective profile.
+ */
+export function normaliseProfile(
+  value: unknown,
+  fallbackName: string,
+): Profile {
+  const raw = asRecord(value) ?? {};
+  const name = asString(raw.name)?.trim();
+  const coordination = asString(raw.coordination)?.trim();
+  return {
+    name: name && name.length > 0 ? name : fallbackName,
+    prompts: promptsOf(raw.prompts),
+    tools: toolsOf(raw.tools),
+    rules: rulesOf(raw.rules),
+    coordination:
+      coordination && coordination.length > 0
+        ? coordination
+        : DEFAULT_COORDINATION,
+  };
+}
+
+/**
+ * Parses the text of a profile.
+ *
+ * @param text - The text of the profile file.
+ * @param fallbackName - The name to use when the profile names none.
+ * @returns The effective profile.
+ * @throws Error when the text is not JSON.
+ */
+export function parseProfile(text: string, fallbackName: string): Profile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`The profile "${fallbackName}" is not valid JSON.`);
+  }
+  return normaliseProfile(parsed, fallbackName);
+}
+
+/**
+ * The directory the profiles of a configuration directory live in.
+ *
+ * @param configDir - The configuration directory.
+ * @returns The path of the profiles directory.
+ */
+export function profileDirectory(configDir: string): string {
+  return path.join(configDir, PROFILES_DIRECTORY_NAME);
+}
+
+/**
+ * The path of a named profile inside a configuration directory.
+ *
+ * @param configDir - The directory whose `profiles/` holds the profile.
+ * @param name - The name of the profile, without the file extension.
+ * @returns The path of its file.
+ */
+export function profileFilePath(configDir: string, name: string): string {
+  return path.join(
+    profileDirectory(configDir),
+    `${name}${PROFILE_FILE_EXTENSION}`,
+  );
+}
+
+/**
+ * Loads a profile from a file the caller names.
+ *
+ * This is the explicit-path seam of the evaluation layer. A regular run never
+ * calls it, so a profile in a repository cannot take effect (A-33).
+ *
+ * @param file - The path of the profile file.
+ * @returns The effective profile.
+ * @throws Error when the file cannot be read or is not JSON.
+ */
+export function loadProfileFile(file: string): Profile {
+  const fallbackName = path.basename(file, PROFILE_FILE_EXTENSION);
+  let text: string;
+  try {
+    text = readFileSync(file, "utf-8");
+  } catch {
+    throw new Error(`The profile "${fallbackName}" cannot be read.`);
+  }
+  return parseProfile(text, fallbackName);
+}
+
+/**
+ * Loads a named profile from the configuration directory.
+ *
+ * A missing `default` profile is the built-in one; a missing profile with any
+ * other name is an error, because the caller asked for it by name.
+ *
+ * @param configDir - The configuration directory.
+ * @param name - The name of the profile; `default` when absent.
+ * @returns The effective profile.
+ * @throws Error when the named profile is not there or cannot be read.
+ */
+export function loadProfile(
+  configDir: string,
+  name: string = DEFAULT_PROFILE_NAME,
+): Profile {
+  const file = profileFilePath(configDir, name);
+  if (name === DEFAULT_PROFILE_NAME && !existsSync(file)) {
+    return DEFAULT_PROFILE;
+  }
+  return loadProfileFile(file);
+}
+
+/**
+ * How a state picks the profile it runs with.
+ */
+export interface ProfileSelection {
+  /** The configuration directory, which holds `profiles/`. */
+  readonly configDir: string;
+  /** A profile the caller built directly. */
+  readonly profile?: Profile;
+  /** An explicit path, used only by the evaluation layer (A-33). */
+  readonly profilePath?: string;
+  /** The name of the profile inside the configuration directory. */
+  readonly profileName?: string;
+}
+
+/**
+ * Picks the profile a state runs with.
+ *
+ * A profile given directly wins; then an explicit path; then a named profile
+ * from the configuration directory. A regular run reaches the last case, so
+ * it reads only the configuration directory (A-33).
+ *
+ * @param selection - Where to look.
+ * @returns The effective profile.
+ */
+export function resolveProfile(selection: ProfileSelection): Profile {
+  if (selection.profile) return selection.profile;
+  if (selection.profilePath) return loadProfileFile(selection.profilePath);
+  return loadProfile(selection.configDir, selection.profileName);
+}
+
+/**
+ * Builds a canonical value, with the keys of every object sorted.
+ *
+ * Two profiles that differ only in the order of their fields produce the same
+ * text, so they hash the same.
+ *
+ * @param value - The value to canonicalise.
+ * @returns The canonical value.
+ */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  const record = asRecord(value);
+  if (!record) return value;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(record).sort()) {
+    if (record[key] !== undefined) out[key] = canonical(record[key]);
+  }
+  return out;
+}
+
+/**
+ * The hash of an effective profile (FR-K-7).
+ *
+ * The hash covers what the profile says, not how its file is laid out: two
+ * files with the same fields hash the same, and any change to a field changes
+ * the hash.
+ *
+ * @param profile - The effective profile.
+ * @returns The lowercase hex sha256 of its canonical JSON.
+ */
+export function profileHash(profile: Profile): string {
+  return createHash("sha256")
+    .update(JSON.stringify(canonical(profile)))
+    .digest("hex");
+}
+
+/**
+ * The paragraph a profile appends to an agent's opening.
+ *
+ * @param profile - The effective profile.
+ * @param root - Whether the agent is the root.
+ * @returns The paragraph, or undefined when the profile names none.
+ */
+export function openingParagraph(
+  profile: Profile,
+  root: boolean,
+): string | undefined {
+  return root ? profile.prompts.rootOpening : profile.prompts.childOpening;
+}

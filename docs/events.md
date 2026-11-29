@@ -21,6 +21,7 @@ Fields:
 - `limits (optional)`
 - `unmanaged (optional)`
 - `unmanagedReason (optional)`
+- `profileHash (optional)`
 
 ## `session.state`
 

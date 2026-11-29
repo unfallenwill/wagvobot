@@ -289,6 +289,15 @@ describe("the trace comparison", () => {
     expect(left).toBe(right);
   });
 
+  it("drops the profile hash, which is configuration rather than behaviour", () => {
+    const recorded = ev(1, "session.created", { agentKind: "codex" });
+    const produced = ev(1, "session.created", {
+      agentKind: "codex",
+      profileHash: "0".repeat(64),
+    });
+    expect(normaliseEvent(recorded, "")).toBe(normaliseEvent(produced, ""));
+  });
+
   it("leaves strings alone when the workspace is empty", () => {
     expect(
       normaliseEvent(ev(1, "agent.other", { text: "/work/space" }), ""),

@@ -57,6 +57,7 @@ import {
   type PermissionRequestInput,
 } from "./permissions.js";
 import type { TimerHandle } from "./ports/clock.js";
+import { openingParagraph } from "./profile.js";
 import {
   pendingOptions,
   type PendingAnswer,
@@ -72,6 +73,24 @@ import type { WorktreeInfo, WorktreeManager } from "./worktree.js";
  * The token is never written to the command line (FR-G-2).
  */
 export { AGENT_TOKEN_VARIABLE };
+
+/**
+ * The paragraph the opening of an agent appends.
+ *
+ * A paragraph the profile names wins. When the profile names none, the root
+ * keeps the legacy user-level paragraph and a child gets none, which is what
+ * the runtime did before the profile existed (S-8).
+ *
+ * @param state - The resident state.
+ * @param root - Whether the agent is the root.
+ * @returns The paragraph, or undefined when there is none.
+ */
+function openingExtra(state: RuntimeState, root: boolean): string | undefined {
+  return (
+    openingParagraph(state.profile, root) ??
+    (root ? state.config.team.instructions : undefined)
+  );
+}
 
 /**
  * Builds the connection to one agent (FR-K-5).
@@ -614,10 +633,8 @@ export class AgentRuntime {
     const limits = session?.tracker.limits ?? DEFAULT_LIMITS;
     const depth = agentDepth(session, intent.path);
     const tools = agentToolsFor(depth, limits.depth).map((tool) => tool.name);
-    const extra =
-      intent.path === "/root"
-        ? this.#state.config.team.instructions
-        : undefined;
+    const root = intent.path === "/root";
+    const extra = openingExtra(this.#state, root);
     const text = agentEnvironmentText({
       path: intent.path,
       parent: node?.parent ?? parentPathOf(intent.path),

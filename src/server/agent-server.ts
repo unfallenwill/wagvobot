@@ -25,6 +25,7 @@ import {
   agentEnvironmentText,
   parentPathOf,
 } from "../runtime/agent-environment.js";
+import { openingParagraph } from "../runtime/profile.js";
 import type { RuntimeState } from "../runtime/state.js";
 import type { Session } from "../runtime/session.js";
 import type { TokenStore } from "../runtime/tokens.js";
@@ -117,7 +118,9 @@ function instructionsForRequest(
     agentDepth(session, identity.agentPath),
     limits.depth,
   ).map((tool) => tool.name);
-  const extra = state.config.team.instructions;
+  const root = identity.agentPath === "/root";
+  const extra =
+    openingParagraph(state.profile, root) ?? state.config.team.instructions;
   return agentEnvironmentText({
     path: identity.agentPath,
     parent: node?.parent ?? parentPathOf(identity.agentPath),
