@@ -772,15 +772,19 @@ export class RecordedAgentChannel implements AgentChannel {
   }
 
   /**
-   * Settles when the replayed agent exits.
+   * Reports the exit of the replayed agent.
    *
-   * It never settles: no process runs, and the recorded outcome decides how
-   * a turn ended.
+   * No process runs, so the promise settles at once. A failed prompt must not
+   * wait on an exit that will never come.
    *
-   * @returns A promise that stays pending.
+   * @returns The exit information of a process that never ran.
    */
-  get exitSeen(): Promise<never> {
-    return new Promise<never>(() => undefined);
+  get exitSeen(): Promise<{
+    readonly code: null;
+    readonly signal: null;
+    readonly stderrTail: string;
+  }> {
+    return Promise.resolve({ code: null, signal: null, stderrTail: "" });
   }
 
   /**

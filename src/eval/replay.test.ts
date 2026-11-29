@@ -324,7 +324,11 @@ describe("the replay channel", () => {
     expect(channel.exited).toBe(false);
     expect(channel.exitInfo).toBeUndefined();
     expect(channel.stderrTail).toBe("");
-    expect(channel.exitSeen).toBeInstanceOf(Promise);
+    await expect(channel.exitSeen).resolves.toEqual({
+      code: null,
+      signal: null,
+      stderrTail: "",
+    });
     expect((await channel.initialize()).protocolVersion).toBe(1);
     expect((await channel.newSession()).sessionId).toBe("replay-session");
     expect((await channel.applyAskFirst()).verified).toBe(true);
