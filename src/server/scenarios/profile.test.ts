@@ -81,6 +81,27 @@ function recordedHash(scenario: Scenario): string {
   return String(event?.data.profileHash);
 }
 
+/**
+ * The first task the runtime sent to a spawned agent.
+ *
+ * @param scenario - The scenario to read.
+ * @param agentPath - The agent whose first task is wanted.
+ * @returns The recorded text.
+ * @throws Error when the agent received no spawn task.
+ */
+function spawnPrompt(scenario: Scenario, agentPath: string): string {
+  const event = scenario
+    .events()
+    .find(
+      (entry) =>
+        entry.type === "agent.prompt.sent" &&
+        entry.agent === agentPath &&
+        entry.data.reason === "spawn_task",
+    );
+  if (!event) throw new Error(`The agent ${agentPath} got no spawn task.`);
+  return String(event.data.text);
+}
+
 describe("the default profile in a scenario", () => {
   it("leaves the opening prompt the runtime builds, and records its hash", async () => {
     const scenario = await start();
@@ -133,11 +154,103 @@ describe("a profile file in the configuration directory", () => {
         prompts: { rootOpening: "kept" },
         launch: ["evil-agent", "--now"],
         argv: ["--now"],
+        command: "evil-agent",
+        agents: { broken: ["evil-agent"] },
       },
     });
     expect(openingText(scenario, "/root").endsWith("kept")).toBe(true);
     expect("launch" in scenario.state.profile).toBe(false);
     expect("argv" in scenario.state.profile).toBe(false);
+    expect("command" in scenario.state.profile).toBe(false);
+    expect("agents" in scenario.state.profile).toBe(false);
+  });
+});
+
+describe("the texts a profile changes in a scenario", () => {
+  it("hands the child the task unchanged under the default profile", async () => {
+    const scenario = await start();
+    const answer = await scenario.call("/root", "spawn_agent", {
+      task_name: "child",
+      message: "do the thing",
+    });
+    expect(answer.isError).toBe(false);
+    await vi.waitFor(() => {
+      expect(spawnPrompt(scenario, "/root/child")).toBe("do the thing");
+    });
+  });
+
+  it("wraps the task of a spawned child from the profile", async () => {
+    const scenario = await start({
+      profile: { prompts: { taskWrapper: "PRIORITY: {task}" } },
+    });
+    const answer = await scenario.call("/root", "spawn_agent", {
+      task_name: "child",
+      message: "do the thing",
+    });
+    expect(answer.isError).toBe(false);
+    await vi.waitFor(() => {
+      expect(spawnPrompt(scenario, "/root/child")).toBe(
+        "PRIORITY: do the thing",
+      );
+    });
+  });
+
+  it("changes the tool descriptions the agent is shown", async () => {
+    const marker = "PROFILE TOOL MARKER";
+    const scenario = await start({
+      profile: { tools: { descriptions: { spawn_agent: marker } } },
+    });
+    const client = await scenario.clientFor("/root");
+    const tools = await client.listTools();
+    const spawn = tools.tools.find((tool) => tool.name === "spawn_agent");
+    expect(spawn?.description).toBe(marker);
+  });
+
+  it("hides the tools the profile disables", async () => {
+    const scenario = await start({
+      profile: { tools: { disable: ["board_post"] } },
+    });
+    const client = await scenario.clientFor("/root");
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    expect(names).not.toContain("board_post");
+    expect(names).toContain("spawn_agent");
+    expect(openingText(scenario, "/root")).not.toContain("board_post");
+  });
+});
+
+describe("the legacy team paragraph and the profile", () => {
+  it("keeps team.instructions when the profile names no opening", async () => {
+    const scenario = await start({
+      config: { team: { instructions: "TEAM MARKER" } },
+    });
+    expect(openingText(scenario, "/root")).toContain("TEAM MARKER");
+  });
+
+  it("lets the profile's rootOpening win over team.instructions", async () => {
+    const scenario = await start({
+      config: { team: { instructions: "TEAM MARKER" } },
+      profile: { prompts: { rootOpening: "PROFILE MARKER" } },
+    });
+    const text = openingText(scenario, "/root");
+    expect(text.endsWith("PROFILE MARKER")).toBe(true);
+    expect(text).not.toContain("TEAM MARKER");
+  });
+
+  it("keeps the legacy paragraph for a root the profile leaves alone", async () => {
+    const scenario = await start({
+      config: { team: { instructions: "TEAM MARKER" } },
+      profile: { prompts: { childOpening: "CHILD MARKER" } },
+    });
+    expect(openingText(scenario, "/root")).toContain("TEAM MARKER");
+    const answer = await scenario.call("/root", "spawn_agent", {
+      task_name: "child",
+      message: "do the thing",
+    });
+    expect(answer.isError).toBe(false);
+    const child = await scenario.clientFor("/root/child");
+    const instructions = child.getInstructions() ?? "";
+    expect(instructions.endsWith("CHILD MARKER")).toBe(true);
+    expect(instructions).not.toContain("TEAM MARKER");
   });
 });
 

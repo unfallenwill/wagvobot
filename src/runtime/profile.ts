@@ -41,9 +41,9 @@ export const DEFAULT_COORDINATION = "root-tree";
 /**
  * The paragraphs a profile may put in front of an agent (FR-K-7).
  *
- * Only the two opening fields are read by this step (S-8a); the others are
- * the texts S-8b moves out of the code. They are part of the effective
- * profile, and therefore of its hash, as soon as they are set.
+ * Every field is optional: a profile names only what it changes, and the
+ * runtime keeps the built-in text for the rest (S-8). The fields are part of
+ * the effective profile, and therefore of its hash, as soon as they are set.
  */
 export interface ProfilePrompts {
   /** The paragraph appended to the root's opening prompt. */
@@ -115,6 +115,51 @@ export const DEFAULT_PROFILE: Profile = {
   rules: {},
   coordination: DEFAULT_COORDINATION,
 };
+
+/** The placeholder a task wrapper puts the task into. */
+export const TASK_PLACEHOLDER = "{task}";
+
+/**
+ * The task wrapper that leaves a spawned task exactly as it was written.
+ *
+ * Without a wrapper the child's first input is the task itself, which is what
+ * the runtime did before the profile existed (S-8).
+ */
+export const DEFAULT_TASK_WRAPPER = TASK_PLACEHOLDER;
+
+/**
+ * The template of the digest a fresh root is given in place of a session.
+ *
+ * The runtime fills the placeholders with what it knows about the interrupted
+ * session. The text reproduces the digest the runtime built before the
+ * profile existed, word for word (S-8, FR-L-8).
+ */
+export const DEFAULT_RESUME_DIGEST = [
+  "# Restart digest",
+  "This session was interrupted when the daemon stopped and has been",
+  "started again as a fresh root. Here is what happened before.",
+  "- Working directory: {workspace}",
+  "- Agent kind: {agentKind}",
+  "- Tree: {tree}",
+  "- Recent activity: {recent}",
+  "",
+  "## Recent conversation",
+  "",
+  "{conversation}",
+  "",
+  "## Message board highlights",
+  "",
+  "{board}",
+].join("\n");
+
+/**
+ * The paragraph that opens the input of an agent woken by mail.
+ *
+ * The wake path itself belongs to S-9; this step only puts the text where
+ * that path will read it (FR-K-7, FR-K-10).
+ */
+export const DEFAULT_WAKE_UP =
+  "You were woken because mail arrived while you were idle.";
 
 /**
  * Reads a value as a plain JSON object.
@@ -420,4 +465,113 @@ export function openingParagraph(
   root: boolean,
 ): string | undefined {
   return root ? profile.prompts.rootOpening : profile.prompts.childOpening;
+}
+
+/**
+ * The wrapper a profile puts around the task of a spawned child.
+ *
+ * A wrapper that holds `{task}` receives the task in place of the
+ * placeholder; one that does not is put in front of the task and a blank
+ * line. The built-in wrapper is the placeholder alone, so the task is handed
+ * over unchanged (S-8).
+ *
+ * @param profile - The effective profile.
+ * @param task - What the parent asked the child to do.
+ * @returns The first input of the child.
+ */
+export function wrapSpawnTask(profile: Profile, task: string): string {
+  const template = profile.prompts.taskWrapper ?? DEFAULT_TASK_WRAPPER;
+  if (template.includes(TASK_PLACEHOLDER)) {
+    return template.split(TASK_PLACEHOLDER).join(task);
+  }
+  const trimmed = template.trim();
+  return trimmed.length === 0 ? task : `${template}\n\n${task}`;
+}
+
+/**
+ * The values a resume digest template interpolates.
+ */
+export interface ResumeDigestValues {
+  /** The working directory of the session. */
+  readonly workspace: string;
+  /** The kind of agent the session runs. */
+  readonly agentKind: string;
+  /** The tree of agents, one `path (status)` per node. */
+  readonly tree: string;
+  /** The last events, one `seq type path` per event. */
+  readonly recent: string;
+  /** The recent conversation, as text. */
+  readonly conversation: string;
+  /** The message board highlights, as text. */
+  readonly board: string;
+}
+
+/**
+ * The template a profile gives the resume digest.
+ *
+ * @param profile - The effective profile.
+ * @returns The profile's template, or the built-in one.
+ */
+export function resumeDigestTemplate(profile: Profile): string {
+  return profile.prompts.resumeDigest ?? DEFAULT_RESUME_DIGEST;
+}
+
+/**
+ * Fills a resume digest template with what the runtime knows.
+ *
+ * Only the placeholders this module names are replaced; any other text is
+ * left alone, so a profile may write a template of its own (S-8).
+ *
+ * @param template - The template to fill.
+ * @param values - The values of the placeholders.
+ * @returns The digest text.
+ */
+export function renderResumeDigest(
+  template: string,
+  values: ResumeDigestValues,
+): string {
+  return template.replace(
+    /\{(workspace|agentKind|tree|recent|conversation|board)\}/g,
+    (_match, key: string) => values[key as keyof ResumeDigestValues],
+  );
+}
+
+/**
+ * The paragraph that opens the input of an agent woken by mail.
+ *
+ * @param profile - The effective profile.
+ * @returns The profile's paragraph, or the built-in one.
+ */
+export function wakeUpText(profile: Profile): string {
+  return profile.prompts.wakeUp ?? DEFAULT_WAKE_UP;
+}
+
+/**
+ * Whether a profile lets an agent see a tool.
+ *
+ * @param profile - The effective profile.
+ * @param name - The name the agent calls the tool by.
+ * @returns Whether the tool is enabled.
+ */
+export function toolEnabled(profile: Profile, name: string): boolean {
+  return !profile.tools.disable.includes(name);
+}
+
+/**
+ * The description an agent is given for a tool.
+ *
+ * A profile's description wins over the built-in one; a tool the profile does
+ * not name keeps the text the code carries (S-8).
+ *
+ * @param profile - The effective profile.
+ * @param name - The name the agent calls the tool by.
+ * @param builtIn - The description the code carries.
+ * @returns The effective description.
+ */
+export function toolDescription(
+  profile: Profile,
+  name: string,
+  builtIn: string,
+): string {
+  return profile.tools.descriptions[name] ?? builtIn;
 }

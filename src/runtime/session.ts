@@ -56,6 +56,13 @@ import {
   type MailKind,
 } from "./mailbox.js";
 import {
+  DEFAULT_PROFILE,
+  renderResumeDigest,
+  resumeDigestTemplate,
+  wrapSpawnTask,
+  type Profile,
+} from "./profile.js";
+import {
   AgentTree,
   ALIVE_STATUSES,
   checkAdmission,
@@ -311,6 +318,8 @@ export class Session {
   readonly lastActivity = new Map<string, number>();
   /** The clock of every timestamp of the session. */
   readonly #clock: Clock;
+  /** The experiment profile the session runs under (S-8). */
+  readonly #profile: Profile;
   /** The clock as a plain function, for the idle unload. */
   readonly #now: () => number;
   /** How many agent processes the whole daemon runs (A-1). */
@@ -332,6 +341,7 @@ export class Session {
    * @param starter - The layer that starts the agents, when there is one.
    * @param clock - The clock every timestamp of the session comes from.
    * @param global - The process counts of the whole daemon (A-1).
+   * @param profile - The experiment profile the session runs under (S-8).
    * @param state - The folded state a recovery passes; empty otherwise.
    */
   constructor(
@@ -345,12 +355,14 @@ export class Session {
       alive: () => 0,
       limit: () => Number.POSITIVE_INFINITY,
     },
+    profile: Profile = DEFAULT_PROFILE,
     state?: KernelState,
   ) {
     this.id = id;
     this.#metadataSeed = metadata;
     this.log = log;
     this.#clock = clock;
+    this.#profile = profile;
     this.#state = state ?? emptyKernelState(limits);
     this.tree = new AgentTree(clock, this.#state.tree);
     this.board = new Board({ state: this.#state.board });
@@ -1102,7 +1114,11 @@ export class Session {
       spawned.seq,
       node.path,
     );
-    return this.#startChild(node, message, worktree);
+    return this.#startChild(
+      node,
+      wrapSpawnTask(this.#profile, message),
+      worktree,
+    );
   }
 
   /**
@@ -1388,6 +1404,8 @@ export interface SessionManagerOptions {
    * (FR-K-7), recorded in every `session.created`.
    */
   readonly profileHash?: string;
+  /** The effective experiment profile the sessions run under (S-8). */
+  readonly profile?: Profile;
 }
 
 /**
@@ -1429,6 +1447,8 @@ export class SessionManager {
   readonly #worktrees: WorktreeManager;
   /** The hash of the profile every new session records (FR-K-7). */
   readonly #profileHash: string | undefined;
+  /** The profile every session runs under (S-8). */
+  readonly #profile: Profile;
 
   /**
    * Builds the manager.
@@ -1446,6 +1466,7 @@ export class SessionManager {
     this.#supportsResume = options.supportsResume;
     this.#worktrees = options.worktrees ?? new WorktreeManager(this.#configDir);
     this.#profileHash = options.profileHash;
+    this.#profile = options.profile ?? DEFAULT_PROFILE;
   }
 
   /**
@@ -1530,6 +1551,7 @@ export class SessionManager {
       this.starter,
       this.#clock,
       this.#globalAdmission(),
+      this.#profile,
     );
     this.#sessions.set(id, session);
     const created = log.append("session.created", undefined, {
@@ -1990,6 +2012,7 @@ export class SessionManager {
       this.starter,
       this.#clock,
       this.#globalAdmission(),
+      this.#profile,
       state,
     );
     this.#sessions.set(id, session);
@@ -2138,23 +2161,14 @@ export class SessionManager {
       .slice(-20)
       .map((event) => `${event.seq} ${event.type} ${event.agent ?? ""}`.trim());
     return truncateText(
-      [
-        "# Restart digest",
-        "This session was interrupted when the daemon stopped and has been",
-        "started again as a fresh root. Here is what happened before.",
-        `- Working directory: ${session.metadata.workspace}`,
-        `- Agent kind: ${session.metadata.agentKind}`,
-        `- Tree: ${tree}`,
-        `- Recent activity: ${recent.join("; ")}`,
-        "",
-        "## Recent conversation",
-        "",
-        ...conversationDigestLines(events),
-        "",
-        "## Message board highlights",
-        "",
-        ...boardDigestLines(events),
-      ].join("\n"),
+      renderResumeDigest(resumeDigestTemplate(this.#profile), {
+        workspace: session.metadata.workspace,
+        agentKind: session.metadata.agentKind,
+        tree,
+        recent: recent.join("; "),
+        conversation: conversationDigestLines(events).join("\n"),
+        board: boardDigestLines(events).join("\n"),
+      }),
     ) as string;
   }
 

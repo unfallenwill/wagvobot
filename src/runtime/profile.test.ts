@@ -6,6 +6,9 @@ import {
   DEFAULT_COORDINATION,
   DEFAULT_PROFILE,
   DEFAULT_PROFILE_NAME,
+  DEFAULT_RESUME_DIGEST,
+  DEFAULT_TASK_WRAPPER,
+  DEFAULT_WAKE_UP,
   loadProfile,
   loadProfileFile,
   normaliseProfile,
@@ -14,7 +17,14 @@ import {
   profileDirectory,
   profileFilePath,
   profileHash,
+  renderResumeDigest,
   resolveProfile,
+  resumeDigestTemplate,
+  TASK_PLACEHOLDER,
+  toolDescription,
+  toolEnabled,
+  wakeUpText,
+  wrapSpawnTask,
   type Profile,
 } from "./profile.js";
 
@@ -283,5 +293,94 @@ describe("picking the profile of a state", () => {
       resolveProfile({ configDir, profileName: "named" }).prompts.rootOpening,
     ).toBe("named");
     expect(resolveProfile({ configDir })).toEqual(DEFAULT_PROFILE);
+  });
+});
+
+describe("the texts the runtime resolves from a profile", () => {
+  it("hands a spawned task over unchanged under the built-in wrapper", () => {
+    expect(DEFAULT_TASK_WRAPPER).toBe(TASK_PLACEHOLDER);
+    expect(wrapSpawnTask(DEFAULT_PROFILE, "do it")).toBe("do it");
+  });
+
+  it("fills the task into a wrapper, or puts a wrapper in front of it", () => {
+    const filled = normaliseProfile(
+      { prompts: { taskWrapper: "PRIORITY {task}." } },
+      "p",
+    );
+    expect(wrapSpawnTask(filled, "do it")).toBe("PRIORITY do it.");
+    const prefixed = normaliseProfile(
+      { prompts: { taskWrapper: "PRIORITY" } },
+      "p",
+    );
+    expect(wrapSpawnTask(prefixed, "do it")).toBe("PRIORITY\n\ndo it");
+    expect(wrapSpawnTask(prefixed, "do it")).not.toContain("{task}");
+  });
+
+  it("renders the built-in digest exactly as the runtime wrote it before", () => {
+    const expected = [
+      "# Restart digest",
+      "This session was interrupted when the daemon stopped and has been",
+      "started again as a fresh root. Here is what happened before.",
+      "- Working directory: /w",
+      "- Agent kind: codex",
+      "- Tree: /root (completed)",
+      "- Recent activity: 1 session.created",
+      "",
+      "## Recent conversation",
+      "",
+      "USER: hi",
+      "",
+      "## Message board highlights",
+      "",
+      "- general: hello",
+    ].join("\n");
+    expect(
+      renderResumeDigest(DEFAULT_RESUME_DIGEST, {
+        workspace: "/w",
+        agentKind: "codex",
+        tree: "/root (completed)",
+        recent: "1 session.created",
+        conversation: "USER: hi",
+        board: "- general: hello",
+      }),
+    ).toBe(expected);
+  });
+
+  it("leaves the built-in texts in place for the default profile", () => {
+    expect(resumeDigestTemplate(DEFAULT_PROFILE)).toBe(DEFAULT_RESUME_DIGEST);
+    expect(wakeUpText(DEFAULT_PROFILE)).toBe(DEFAULT_WAKE_UP);
+    expect(toolEnabled(DEFAULT_PROFILE, "spawn_agent")).toBe(true);
+    expect(toolDescription(DEFAULT_PROFILE, "spawn_agent", "built-in")).toBe(
+      "built-in",
+    );
+  });
+
+  it("changes the four texts and the hash from one profile file", () => {
+    const configDir = scratch();
+    const file = writeProfile(configDir, "experiment", {
+      prompts: {
+        taskWrapper: "TASK MARKER: {task}",
+        resumeDigest: "DIGEST MARKER {workspace}",
+        wakeUp: "WAKE MARKER",
+      },
+      tools: { descriptions: { spawn_agent: "TOOL MARKER" } },
+    });
+    const profile = loadProfileFile(file);
+    expect(wrapSpawnTask(profile, "do it")).toContain("TASK MARKER");
+    expect(resumeDigestTemplate(profile)).toContain("DIGEST MARKER");
+    expect(wakeUpText(profile)).toContain("WAKE MARKER");
+    expect(toolDescription(profile, "spawn_agent", "built-in")).toContain(
+      "TOOL MARKER",
+    );
+    expect(profileHash(profile)).not.toBe(profileHash(DEFAULT_PROFILE));
+  });
+
+  it("hides the tools the profile disables", () => {
+    const profile = normaliseProfile(
+      { tools: { disable: ["board_post"] } },
+      "p",
+    );
+    expect(toolEnabled(profile, "board_post")).toBe(false);
+    expect(toolEnabled(profile, "spawn_agent")).toBe(true);
   });
 });

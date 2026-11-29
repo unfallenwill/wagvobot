@@ -267,6 +267,7 @@ export function createRuntimeState(
     supportsResume,
     worktrees,
     profileHash: hashOfProfile,
+    profile,
   });
   const state: RuntimeState = {
     configDir,

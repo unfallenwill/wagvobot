@@ -34,15 +34,19 @@ export interface AgentBridgeOptions {
  * Every tool is forwarded to the endpoint of the runtime, with the token of
  * the agent. When the names the runtime offers are given, only those tools
  * are served: the bridge then shows a depth-limited agent the same set the
- * `/agent` endpoint would, instead of tools it may not call (FR-T-3).
+ * `/agent` endpoint would, instead of tools it may not call (FR-T-3). The
+ * descriptions the runtime reports are used too, so a profile's descriptions
+ * reach the agent over this transport as well (S-8).
  *
  * @param client - The client that talks to the runtime.
  * @param names - The tools the runtime offers this agent, when they are known.
+ * @param descriptions - The descriptions the runtime reports, by tool name.
  * @returns The server that serves the tools over stdio.
  */
 export function createBridgeServer(
   client: Client,
   names?: readonly string[],
+  descriptions?: Readonly<Record<string, string>>,
 ): McpServer {
   const server = new McpServer({
     name: "wagvobot-agent-bridge",
@@ -55,7 +59,10 @@ export function createBridgeServer(
   for (const tool of tools) {
     server.registerTool(
       tool.name,
-      { description: tool.description, inputSchema: tool.inputSchema },
+      {
+        description: descriptions?.[tool.name] ?? tool.description,
+        inputSchema: tool.inputSchema,
+      },
       async (args: Record<string, unknown>) => {
         const answer = await client.callTool(
           {
@@ -94,7 +101,14 @@ export async function runAgentBridge(
       },
     }),
   );
-  const names = (await client.listTools()).tools.map((tool) => tool.name);
-  const server = createBridgeServer(client, names);
+  const listed = (await client.listTools()).tools;
+  const names = listed.map((tool) => tool.name);
+  const descriptions: Record<string, string> = {};
+  for (const tool of listed) {
+    if (typeof tool.description === "string") {
+      descriptions[tool.name] = tool.description;
+    }
+  }
+  const server = createBridgeServer(client, names, descriptions);
   await server.connect(options.transport ?? new StdioServerTransport());
 }

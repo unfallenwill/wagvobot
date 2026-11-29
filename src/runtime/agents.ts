@@ -57,7 +57,7 @@ import {
   type PermissionRequestInput,
 } from "./permissions.js";
 import type { TimerHandle } from "./ports/clock.js";
-import { openingParagraph } from "./profile.js";
+import { openingParagraph, toolEnabled } from "./profile.js";
 import {
   pendingOptions,
   type PendingAnswer,
@@ -632,7 +632,9 @@ export class AgentRuntime {
     const node = session?.tree.get(intent.path);
     const limits = session?.tracker.limits ?? DEFAULT_LIMITS;
     const depth = agentDepth(session, intent.path);
-    const tools = agentToolsFor(depth, limits.depth).map((tool) => tool.name);
+    const tools = agentToolsFor(depth, limits.depth)
+      .filter((tool) => toolEnabled(this.#state.profile, tool.name))
+      .map((tool) => tool.name);
     const root = intent.path === "/root";
     const extra = openingExtra(this.#state, root);
     const text = agentEnvironmentText({

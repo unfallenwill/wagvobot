@@ -61,4 +61,26 @@ describe("the bridge of the agents", () => {
       await client.close();
     }
   }, 20_000);
+
+  it("uses the descriptions the runtime reports for the tools", async () => {
+    const stub = {
+      callTool: async () => ({
+        content: [{ type: "text", text: "the answer" }],
+      }),
+    } as unknown as Client;
+    const server = createBridgeServer(stub, ["list_agents"], {
+      list_agents: "PROFILE DESCRIPTION",
+    });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test", version: "1.0.0" });
+    try {
+      await client.connect(clientTransport);
+      const tools = await client.listTools();
+      expect(tools.tools[0]?.description).toBe("PROFILE DESCRIPTION");
+    } finally {
+      await client.close();
+    }
+  }, 20_000);
 });

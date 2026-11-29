@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -407,6 +413,56 @@ describe("continuing a session (FR-S-5, FR-L-8)", () => {
       expect(text).toContain("Message board highlights");
       expect(text).toContain("the build is green");
       expect(text).toContain("a note for the child");
+    });
+    await second.sessions.shutdownAll({ timeoutMs: 5000 });
+  });
+
+  it("takes the digest template from the profile file (S-8)", async () => {
+    const directory = scratch();
+    const trace = path.join(directory, "trace-digest-profile.jsonl");
+    const first = stateWithFake(directory);
+    const created = await first.sessions.create({
+      agentKind: "codex",
+      workspace: directory,
+    });
+    created.log.append("message.user", "/root", {
+      target: "/root",
+      text: "hello before the stop",
+      from: "user",
+    });
+    await first.sessions.shutdownAll({ timeoutMs: 5000 });
+
+    const profiles = path.join(directory, "profiles");
+    mkdirSync(profiles, { recursive: true });
+    writeFileSync(
+      path.join(profiles, "default.json"),
+      JSON.stringify({
+        prompts: {
+          resumeDigest: [
+            "# Custom digest",
+            "workspace={workspace}",
+            "## Recent conversation",
+            "{conversation}",
+            "## Message board highlights",
+            "{board}",
+          ].join("\n"),
+        },
+      }),
+    );
+
+    const second = stateWithFake(directory, { trace });
+    recoverState(second);
+    const answer = await new RuntimeFacade(second).sessionResume(created.id);
+    expect(answer.structured.mode).toBe("fresh");
+    await vi.waitFor(() => {
+      const prompt = readTrace(trace).find(
+        (entry) => entry.method === "session/prompt",
+      );
+      expect(prompt).toBeDefined();
+      const text = JSON.stringify(prompt?.params);
+      expect(text).toContain("# Custom digest");
+      expect(text).toContain(`workspace=${directory}`);
+      expect(text).toContain("hello before the stop");
     });
     await second.sessions.shutdownAll({ timeoutMs: 5000 });
   });
