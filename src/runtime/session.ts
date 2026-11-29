@@ -19,7 +19,7 @@ import {
   createPrivateDirectory,
   readSnapshot,
   truncateText,
-  writeSnapshot,
+  writeSnapshotSafe,
   type EventRecord,
 } from "./events.js";
 import { messageTextOf } from "./acp/events.js";
@@ -534,6 +534,29 @@ export class Session {
       const message = error instanceof Error ? error.message : String(error);
       this.log.append("agent.exited", path, {
         reason: `The agent could not be closed: ${message}`,
+      });
+    }
+  }
+
+  /**
+   * Kills the handle of an agent and records a refusal as an event.
+   *
+   * The kill is the last resort when the graceful window overran, so its
+   * failure is a result the log keeps rather than an exception the caller
+   * sees (FR-K-3): the `agent.exited` event carries the reason the agent
+   * could not be killed. The caller still forgets the handle and goes on
+   * with the other agents.
+   *
+   * @param path - The canonical path of the agent.
+   * @param handle - The handle to kill.
+   */
+  killHandle(path: string, handle: AgentHandle): void {
+    try {
+      handle.kill?.();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log.append("agent.exited", path, {
+        reason: `The agent could not be killed: ${message}`,
       });
     }
   }
@@ -1152,12 +1175,14 @@ export class Session {
    * a list read from disk shows the numbers without replaying the log
    * (FR-L-3, FR-R-3).
    *
-   * @returns The path of the snapshot.
+   * @returns The path of the snapshot, or undefined when it could not be written.
    */
-  writeSnapshot(): string {
+  writeSnapshot(): string | undefined {
     // The metadata getter already projects the active time and the usage, so
-    // the snapshot is written without touching the state.
-    return writeSnapshot(path.dirname(this.log.file), this.metadata);
+    // the snapshot is written without touching the state. A failure is
+    // swallowed: the snapshot is a cache of the event log, and no event type
+    // describes a snapshot failure (FR-L-3).
+    return writeSnapshotSafe(path.dirname(this.log.file), this.metadata);
   }
 
   /**
@@ -1798,7 +1823,9 @@ export class SessionManager {
     );
     const timedOut = await this.#closeWithin(session, handles, timeoutMs);
     if (timedOut) {
-      for (const [, handle] of handles) handle.kill?.();
+      for (const [agentPath, handle] of handles) {
+        session.killHandle(agentPath, handle);
+      }
     }
     session.handles.clear();
     session.releasePending();

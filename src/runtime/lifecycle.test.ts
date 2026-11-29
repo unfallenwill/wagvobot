@@ -686,6 +686,51 @@ describe("the edges of the graceful stop", () => {
     expect(session.metadata.state).toBe("idle");
   });
 
+  it("records a kill that throws and keeps shutting down the other agents", async () => {
+    const directory = scratch();
+    const state = createRuntimeState({ configDir: directory });
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: directory,
+    });
+    let otherKilled = false;
+    session.handles.set(
+      "/root",
+      fakeHandle("/root", {
+        close: () => new Promise<void>(() => {}),
+        kill: () => {
+          throw new Error("no such process");
+        },
+      }),
+    );
+    session.handles.set(
+      "/root/child",
+      fakeHandle("/root/child", {
+        close: () => new Promise<void>(() => {}),
+        kill: () => {
+          otherKilled = true;
+        },
+      }),
+    );
+
+    await state.sessions.shutdownAll({ timeoutMs: 10 });
+
+    expect(otherKilled).toBe(true);
+    expect(session.handles.size).toBe(0);
+    expect(session.metadata.state).toBe("idle");
+    expect(
+      session.log
+        .readAll()
+        .some(
+          (event) =>
+            event.type === "agent.exited" &&
+            event.agent === "/root" &&
+            event.data.reason ===
+              "The agent could not be killed: no such process",
+        ),
+    ).toBe(true);
+  });
+
   it("leaves an ended session alone and keeps an unknown record status", async () => {
     const directory = scratch();
     const state = createRuntimeState({ configDir: directory });

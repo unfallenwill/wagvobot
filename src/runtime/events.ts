@@ -314,6 +314,30 @@ export function writeSnapshot(
 }
 
 /**
+ * Writes the metadata snapshot of a session, swallowing a failure.
+ *
+ * The snapshot is only a cache of what the event log already holds, so a
+ * failure to write it must not bring down the caller (FR-L-3). No event type
+ * describes a snapshot failure, so the failure is deliberately swallowed
+ * here; the caller keeps the log and can go on. The returned path tells the
+ * caller whether the write worked.
+ *
+ * @param directory - The directory of the session.
+ * @param metadata - The metadata to write.
+ * @returns The path of the snapshot, or undefined when it could not be written.
+ */
+export function writeSnapshotSafe(
+  directory: string,
+  metadata: SessionMetadata,
+): string | undefined {
+  try {
+    return writeSnapshot(directory, metadata);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Reads the metadata snapshot of a session.
  *
  * @param directory - The directory of the session.

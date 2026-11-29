@@ -18,6 +18,7 @@ import {
   createPrivateDirectory,
   readSnapshot,
   writeSnapshot,
+  writeSnapshotSafe,
 } from "./events.js";
 import type { SessionMetadata } from "./types.js";
 
@@ -157,6 +158,15 @@ describe("the metadata snapshot", () => {
     const directory = scratch();
     writeSnapshot(directory, metadata("s-1"));
     expect(readdirSync(directory)).toEqual(["meta.json"]);
+  });
+
+  it("swallows a snapshot write that fails", () => {
+    const directory = scratch();
+    const occupied = path.join(directory, "occupied");
+    writeFileSync(occupied, "not a directory");
+    const session = path.join(occupied, "session");
+    expect(() => writeSnapshotSafe(session, metadata("s-1"))).not.toThrow();
+    expect(writeSnapshotSafe(session, metadata("s-1"))).toBeUndefined();
   });
 });
 
