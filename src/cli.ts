@@ -22,6 +22,10 @@ import os from "node:os";
 import path from "node:path";
 import { startHttpServer, startStdioServer } from "./main.js";
 import { startDaemon, statusDaemon, stopDaemon } from "./daemon.js";
+import { AGENT_PATH } from "./server/agent-server.js";
+import { driverNamed } from "./eval/drivers.js";
+import { EVAL_HOST, runEval } from "./eval/runner.js";
+import type { RuntimeState } from "./runtime/state.js";
 import { createRegistry, type AgentRegistry } from "./runtime/acp/registry.js";
 import { createProbeCache, readProbeCache } from "./runtime/probe/cache.js";
 import { mergeProbeReports, readReports } from "./runtime/probe/merge.js";
@@ -54,6 +58,15 @@ Usage:
   wagvobot agent-bridge         Serve the collaboration tools over stdio, for the agents
                                 that only speak a stdio MCP server.
   wagvobot sessions             List the sessions and their states.
+  wagvobot eval run [options]   Run an evaluation task, unattended, and leave evidence.
+
+Evaluation options (eval run):
+  --task <name>        The task to run, from src/eval/tasks      (required)
+  --repeat <count>     How often the task is run                 (default 3)
+  --parallel <count>   How many runs go at once                  (default 1)
+  --out <dir>          Where the evidence is written             (default <config>/eval)
+  --driver <name>      codex, scripted or fake-agent             (default codex)
+  --tasks <dir>        The directory that holds the tasks        (default src/eval/tasks)
 
 Options:
   --host <host>        Interface to bind to            (default 127.0.0.1, env WAGVOBOT_HOST)
@@ -374,6 +387,182 @@ export async function writeMatrix(
 }
 
 /**
+ * Reads an integer option of the eval command.
+ *
+ * @param value - The value of the flag.
+ * @param fallback - The value to use when the flag is absent.
+ * @param name - The name of the flag, for the error message.
+ * @returns The integer the flag names.
+ * @throws Error when the value is not a positive integer.
+ */
+function integerOption(
+  value: string | boolean | undefined,
+  fallback: number,
+  name: string,
+): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string") {
+    throw new Error(`--${name} needs a value.`);
+  }
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new Error(
+      `Invalid --${name}: ${value} (expected a positive integer).`,
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Waits until the HTTP server listens.
+ *
+ * @param server - The server to wait for.
+ * @returns Nothing; the server is listening when it returns.
+ */
+async function waitForListening(
+  server: Awaited<ReturnType<typeof startHttpServer>>,
+): Promise<void> {
+  if (server.listening) return;
+  await new Promise<void>((resolve) => {
+    server.once("listening", () => resolve());
+  });
+}
+
+/**
+ * Starts the loopback service of one evaluation run.
+ *
+ * @param runConfig - The configuration of the run.
+ * @param state - The temporary state of the run.
+ * @returns The running service, with the port it holds.
+ */
+async function startEvalService(
+  runConfig: WagvobotConfig,
+  state: RuntimeState,
+): Promise<{ port: number; close: () => Promise<void> }> {
+  const server = await startHttpServer(runConfig, { state, signals: false });
+  await waitForListening(server);
+  return {
+    port: runConfig.port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      }),
+  };
+}
+
+/**
+ * The options of the `eval run` command, once they are validated.
+ */
+interface EvalCommandOptions {
+  /** The task to run. */
+  readonly taskName: string;
+  /** How often the task is run. */
+  readonly repeat: number;
+  /** How many runs go at once. */
+  readonly parallel: number;
+  /** Where the evidence is written. */
+  readonly outRoot: string;
+  /** The directory that holds the tasks. */
+  readonly tasksRoot: string;
+  /** The name of the driver. */
+  readonly driverName: string;
+}
+
+/**
+ * Reads and validates the options of the `eval run` command.
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @param args - The positional arguments of the command line.
+ * @returns The validated options.
+ * @throws Error when the command or one of its options is invalid.
+ */
+function evalCommandOptions(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+  args: readonly string[],
+): EvalCommandOptions {
+  if (args[1] !== "run") {
+    throw new Error(`Unknown eval command "${args[1] ?? ""}".\n\n${HELP}`);
+  }
+  const taskName = typeof flags.task === "string" ? flags.task : "";
+  if (taskName.length === 0) {
+    throw new Error("The eval command needs --task <name>.");
+  }
+  return {
+    taskName,
+    repeat: integerOption(flags.repeat, 3, "repeat"),
+    parallel: integerOption(flags.parallel, 1, "parallel"),
+    outRoot:
+      typeof flags.out === "string"
+        ? path.resolve(flags.out)
+        : path.join(config.configDir, "eval"),
+    tasksRoot:
+      typeof flags.tasks === "string"
+        ? path.resolve(flags.tasks)
+        : path.join(projectRoot(), "src", "eval", "tasks"),
+    driverName: typeof flags.driver === "string" ? flags.driver : "codex",
+  };
+}
+
+/**
+ * Prints what the runs of one invocation left behind.
+ *
+ * @param summary - What the invocation produced.
+ */
+function printEvalSummary(summary: Awaited<ReturnType<typeof runEval>>): void {
+  for (const run of summary.runs) {
+    const verify =
+      run.verifyPassed === null
+        ? ""
+        : run.verifyPassed
+          ? " (verify passed)"
+          : " (verify failed)";
+    console.log(`[wagvobot] eval: ${run.outcome}${verify} ${run.directory}`);
+  }
+  if (summary.aborted) {
+    console.log("[wagvobot] eval: interrupted; the run was cleaned up.");
+    process.exitCode = 130;
+  }
+}
+
+/**
+ * Runs the `eval run` command (design S-4, FR-E-2).
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @param args - The positional arguments of the command line.
+ * @returns Nothing; the runs and their evidence directories are printed.
+ * @throws Error when the command or one of its options is invalid.
+ */
+export async function runEvalCommand(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+  args: readonly string[],
+): Promise<void> {
+  const options = evalCommandOptions(config, flags, args);
+  const driver = await driverNamed(options.driverName);
+  const summary = await runEval({
+    tasksRoot: options.tasksRoot,
+    taskName: options.taskName,
+    repeat: options.repeat,
+    parallel: options.parallel,
+    outRoot: options.outRoot,
+    driver,
+    agentPath: AGENT_PATH,
+    startService: startEvalService,
+    installSignalHandlers: true,
+    onRun: (info) => {
+      console.log(
+        `[wagvobot] eval: run ${info.runId} on ${EVAL_HOST}:${info.port} -> ${info.directory}`,
+      );
+    },
+  });
+  printEvalSummary(summary);
+  return;
+}
+
+/**
  * Runs the command of the command line.
  *
  * @param command - The command word of the command line.
@@ -405,6 +594,9 @@ async function dispatch(
       return;
     case "serve":
       await serve(config, flags);
+      return;
+    case "eval":
+      await runEvalCommand(config, flags, args);
       return;
     default:
       throw new Error(`Unknown command "${command}".\n\n${HELP}`);

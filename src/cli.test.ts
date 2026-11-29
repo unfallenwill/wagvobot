@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs, readVersion, run, toOverrides } from "./cli.js";
 import { startDaemon, statusDaemon, stopDaemon } from "./daemon.js";
 import { startHttpServer, startStdioServer } from "./main.js";
-import { listAgents, probeKind, writeMatrix } from "./cli.js";
+import { listAgents, probeKind, writeMatrix, runEvalCommand } from "./cli.js";
 import { createAdapter } from "./runtime/acp/adapter.js";
 import { createRegistry } from "./runtime/acp/registry.js";
 import { createProbeCache, writeProbeCache } from "./runtime/probe/cache.js";
@@ -544,5 +544,47 @@ describe("the matrix command of the CLI", () => {
     } finally {
       process.argv = originalArgv;
     }
+  });
+});
+
+describe("the eval command of the CLI", () => {
+  const config = { ...resolveConfig(), configDir: os.tmpdir() };
+
+  it("refuses an eval subcommand it does not know", async () => {
+    await expect(
+      runEvalCommand(config, { task: "small-change" }, ["eval", "report"]),
+    ).rejects.toThrow(/Unknown eval command/);
+  });
+
+  it("needs a task", async () => {
+    await expect(runEvalCommand(config, {}, ["eval", "run"])).rejects.toThrow(
+      /needs --task/,
+    );
+  });
+
+  it("refuses an unknown driver before running anything", async () => {
+    await expect(
+      runEvalCommand(config, { task: "small-change", driver: "nonsense" }, [
+        "eval",
+        "run",
+      ]),
+    ).rejects.toThrow(/Unknown eval driver/);
+  });
+
+  it("refuses an invalid count", async () => {
+    await expect(
+      runEvalCommand(
+        config,
+        { task: "small-change", repeat: "0", driver: "codex" },
+        ["eval", "run"],
+      ),
+    ).rejects.toThrow(/Invalid --repeat/);
+    await expect(
+      runEvalCommand(
+        config,
+        { task: "small-change", parallel: true, driver: "codex" },
+        ["eval", "run"],
+      ),
+    ).rejects.toThrow(/--parallel needs a value/);
   });
 });

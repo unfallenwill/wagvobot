@@ -23,6 +23,7 @@
     "lint:fix": "oxlint --fix",
     "complexity": "biome lint && oxlint -c .oxlintrc.complexity.json",
     "deps": "dependency-cruiser --config .dependency-cruiser.cjs src scripts",
+    "eval": "tsx src/cli.ts eval",
     "check:system-apis": "node scripts/check-system-apis.mjs",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",

@@ -61,21 +61,46 @@ function stateOf(config: WagvobotConfig): RuntimeState {
 }
 
 /**
+ * How the HTTP server is started.
+ */
+export interface HttpServerOptions {
+  /**
+   * The state the server works on.
+   *
+   * The daemon leaves it out and gets the resident state of the process. An
+   * evaluation run passes its own temporary state, so that it never touches
+   * the state of the daemon the user runs.
+   */
+  readonly state?: RuntimeState;
+  /**
+   * Whether the server handles SIGINT and SIGTERM itself.
+   *
+   * The daemon does. An evaluation run turns it off, because it has its own
+   * shutdown that also removes the temporary directories.
+   */
+  readonly signals?: boolean;
+}
+
+/**
  * Starts the MCP server with the Streamable HTTP transport, in stateless mode.
  *
  * Returns the HTTP server it created, so that a caller (or a test) can read
  * the port it was assigned and close it again.
  *
  * @param config - The configuration the server runs with.
+ * @param options - The state to use and whether the server handles signals.
  * @returns The HTTP server that listens on the configured endpoint.
  */
-export async function startHttpServer(config: WagvobotConfig): Promise<Server> {
+export async function startHttpServer(
+  config: WagvobotConfig,
+  options: HttpServerOptions = {},
+): Promise<Server> {
   // The `createMcpExpressApp` helper adds the JSON body parser and, for
   // loopback binds, DNS-rebinding protection (Host / Origin validation).
   const app = createMcpExpressApp({ host: config.host });
   app.use(cors());
 
-  const state = stateOf(config);
+  const state = options.state ?? stateOf(config);
 
   app.all(config.path, async (req: Request, res: Response) => {
     // One MCP server instance per request (stateless mode); every instance
@@ -138,12 +163,13 @@ export async function startHttpServer(config: WagvobotConfig): Promise<Server> {
       });
   };
 
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  if (options.signals !== false) {
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  }
 
   return httpServer;
 }
-
 /**
  * Starts the MCP server over stdio.
  *
