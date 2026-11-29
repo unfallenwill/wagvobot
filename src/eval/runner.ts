@@ -99,6 +99,13 @@ export interface EvalRunOptions {
   readonly outRoot: string;
   /** The driver that runs the task. */
   readonly driver: EvalDriver;
+  /**
+   * The profile an evaluation run loads from an explicit path (S-8, A-33).
+   *
+   * Only the evaluation layer sets it. A regular run never does, so a profile
+   * checked into a repository has no effect on it.
+   */
+  readonly profilePath?: string;
   /** Starts the loopback service of one run. */
   readonly startService: EvalServiceFactory;
   /** The path the agents reach the service on. */
@@ -379,6 +386,9 @@ function createRunState(
     cleanEnvironment: true,
     clock: settings.clock,
     random: settings.random,
+    ...(options.profilePath === undefined
+      ? {}
+      : { profilePath: options.profilePath }),
     ...(options.driver.factory
       ? { driverFactory: options.driver.factory }
       : {}),
@@ -544,6 +554,7 @@ async function runOnce(
       commit: fixture.commit,
       statusBefore: fixture.statusBefore,
       limits: { ...DEFAULT_LIMITS, ...task.limits },
+      profileHash: state.profileHash,
     });
     return {
       runId,
@@ -592,6 +603,8 @@ interface EvidenceInput {
   readonly statusAfter: string;
   /** The limits the session ran with. */
   readonly limits: Parameters<typeof buildManifest>[0]["limits"];
+  /** The hash of the profile the run used (S-8). */
+  readonly profileHash: string;
 }
 
 /**
@@ -610,6 +623,7 @@ function writeEvidence(directory: string, input: EvidenceInput): void {
       ? {}
       : { driverVersion: input.driver.version }),
     limits: input.limits,
+    profileHash: input.profileHash,
     startedAt: input.startedAt,
     endedAt: input.endedAt,
     durationMs: input.durationMs,

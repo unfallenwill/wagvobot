@@ -2,10 +2,11 @@
  * The manifest of one evaluation run (design S-4, FR-E-1).
  *
  * The manifest records what ran and the versions it ran with: the task, the
- * effective limits, the unattended declaration, the runtime, the agent and
- * the start and end times. The profile itself does not exist before S-8, so
- * the manifest records a documented placeholder for its hash and, next to
- * it, the hash of the effective experiment configuration.
+ * effective limits, the unattended declaration, the runtime, the agent, the
+ * effective experiment profile and the start and end times. The profile hash
+ * is the one the run actually used, so a run loaded with an explicit
+ * `--profile` and a run on the configuration directory's default are told
+ * apart (S-8, FR-K-7).
  *
  * @file The manifest of an evaluation run.
  */
@@ -20,9 +21,9 @@ import type { EvalTask } from "./task.js";
 /** The version of the manifest format. */
 export const MANIFEST_VERSION = 1;
 
-/** What the manifest says about the missing profile hash. */
+/** What the manifest says about the profile hash. */
 export const PROFILE_HASH_SOURCE =
-  "placeholder: the experiment profile does not exist before S-8";
+  "the effective experiment profile the run used";
 
 /**
  * What one run turned out to be.
@@ -41,7 +42,7 @@ export interface EvalManifest {
   readonly task: { readonly name: string; readonly title: string };
   /** What is known about the experiment profile. */
   readonly profile: {
-    readonly hash: string | null;
+    readonly hash: string;
     readonly hashSource: string;
     readonly configurationHash: string;
   };
@@ -153,6 +154,8 @@ export interface ManifestInput {
   readonly driverVersion?: string;
   /** The limits the session ran with. */
   readonly limits: Limits;
+  /** The hash of the effective experiment profile (S-8, FR-K-7). */
+  readonly profileHash: string;
   /** When the run started. */
   readonly startedAt: string;
   /** When the run ended. */
@@ -189,7 +192,7 @@ export function buildManifest(input: ManifestInput): EvalManifest {
     runId: input.runId,
     task: { name: input.task.name, title: input.task.title },
     profile: {
-      hash: null,
+      hash: input.profileHash,
       hashSource: PROFILE_HASH_SOURCE,
       configurationHash: configurationHash({
         task: input.task.name,

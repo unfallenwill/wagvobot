@@ -18,6 +18,9 @@ import { projectRoot } from "../config.js";
 
 const TASKS_ROOT = path.join(projectRoot(), "src", "eval", "tasks");
 
+/** The profile hash a test run records. */
+const PROFILE_HASH = "a".repeat(64);
+
 /**
  * Builds one event of a trajectory.
  *
@@ -50,6 +53,7 @@ describe("the manifest of a run", () => {
       driver: "scripted",
       driverVersion: "scripted",
       limits: { ...DEFAULT_LIMITS, ...task.limits },
+      profileHash: PROFILE_HASH,
       startedAt: "2000-01-01T00:00:00.000Z",
       endedAt: "2000-01-01T00:00:01.000Z",
       durationMs: 1000,
@@ -64,7 +68,7 @@ describe("the manifest of a run", () => {
       name: "small-change",
       title: "A very small change",
     });
-    expect(manifest.profile.hash).toBeNull();
+    expect(manifest.profile.hash).toBe(PROFILE_HASH);
     expect(manifest.profile.hashSource).toBe(PROFILE_HASH_SOURCE);
     expect(manifest.profile.configurationHash).toMatch(/^[0-9a-f]{64}$/);
     expect(manifest.runtime.name).toBe("wagvobot");
@@ -98,6 +102,7 @@ describe("the manifest of a run", () => {
       driver: "fake-agent",
       driverVersion: "fake-agent",
       limits: DEFAULT_LIMITS,
+      profileHash: PROFILE_HASH,
       startedAt: "a",
       endedAt: "b",
       durationMs: 1,
@@ -129,6 +134,7 @@ describe("the manifest of a run", () => {
       agentKind: "codex",
       driver: "codex",
       limits: DEFAULT_LIMITS,
+      profileHash: PROFILE_HASH,
       startedAt: "a",
       endedAt: "b",
       durationMs: 1,

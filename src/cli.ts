@@ -72,6 +72,7 @@ Evaluation options (eval run):
   --parallel <count>   How many runs go at once                  (default 1)
   --out <dir>          Where the evidence is written             (default <config>/eval)
   --driver <name>      codex, scripted or fake-agent             (default codex)
+  --profile <file>     An experiment profile to load              (default: the config directory)
   --tasks <dir>        The directory that holds the tasks        (default src/eval/tasks)
 
 Options:
@@ -472,6 +473,8 @@ interface EvalCommandOptions {
   readonly tasksRoot: string;
   /** The name of the driver. */
   readonly driverName: string;
+  /** The profile the run loads from an explicit path, when it names one. */
+  readonly profilePath?: string;
 }
 
 /**
@@ -551,6 +554,9 @@ function evalCommandOptions(
         ? path.resolve(flags.tasks)
         : path.join(projectRoot(), "src", "eval", "tasks"),
     driverName: typeof flags.driver === "string" ? flags.driver : "codex",
+    ...(typeof flags.profile === "string"
+      ? { profilePath: path.resolve(flags.profile) }
+      : {}),
   };
 }
 
@@ -603,6 +609,9 @@ export async function runEvalCommand(
     outRoot: options.outRoot,
     driver,
     agentPath: AGENT_PATH,
+    ...(options.profilePath === undefined
+      ? {}
+      : { profilePath: options.profilePath }),
     startService: startEvalService,
     installSignalHandlers: true,
     onRun: (info) => {

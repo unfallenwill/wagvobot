@@ -14,6 +14,11 @@ import type { AcpConnectionOptions } from "../runtime/acp/connection.js";
 import { AGENT_TOKEN_VARIABLE } from "../runtime/agents.js";
 import type { EventRecord } from "../runtime/events.js";
 import { systemClock } from "../runtime/port-defaults/index.js";
+import {
+  DEFAULT_PROFILE,
+  loadProfileFile,
+  profileHash,
+} from "../runtime/profile.js";
 import { driverNamed } from "./drivers.js";
 import {
   rootTurnOutcome,
@@ -68,16 +73,42 @@ describe("the evaluation runner", () => {
         readFileSync(path.join(run.directory, "manifest.json"), "utf-8"),
       ) as {
         outcome: string;
+        profile: { hash: string };
         workspace: { commit: string; statusBefore: string };
         verify: { passed: boolean };
       };
       expect(manifest.outcome).toBe("completed");
+      expect(manifest.profile.hash).toBe(profileHash(DEFAULT_PROFILE));
       expect(manifest.workspace.statusBefore).toBe("");
       expect(manifest.verify.passed).toBe(false);
       commits.add(manifest.workspace.commit);
     }
     expect(commits.size).toBe(1);
     expect(summary.runs[0]?.runId).not.toBe(summary.runs[1]?.runId);
+  });
+
+  it("records the hash of an explicit profile path the eval layer loads", async () => {
+    const driver = await driverNamed("scripted");
+    const file = path.join(root, "repository-profile.json");
+    writeFileSync(
+      file,
+      JSON.stringify({ prompts: { rootOpening: "EVAL PROFILE MARKER" } }),
+    );
+    const summary = await runEval({
+      tasksRoot: TASKS_ROOT,
+      taskName: "small-change",
+      repeat: 1,
+      outRoot: path.join(root, "eval"),
+      driver,
+      profilePath: file,
+      startService: noopService,
+    });
+    const directory = summary.runs[0]?.directory ?? "";
+    const manifest = JSON.parse(
+      readFileSync(path.join(directory, "manifest.json"), "utf-8"),
+    ) as { profile: { hash: string } };
+    expect(manifest.profile.hash).toBe(profileHash(loadProfileFile(file)));
+    expect(manifest.profile.hash).not.toBe(profileHash(DEFAULT_PROFILE));
   });
 
   it("records the unattended decisions in the trajectory", async () => {

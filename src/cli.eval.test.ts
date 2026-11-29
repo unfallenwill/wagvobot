@@ -79,6 +79,7 @@ describe("the eval command", () => {
         driver: "scripted",
         repeat: "2",
         parallel: "1",
+        profile: "/virtual/repo/profile.json",
       },
       ["eval", "run"],
     );
@@ -91,6 +92,7 @@ describe("the eval command", () => {
         repeat: 2,
         parallel: 1,
         agentPath: "/agent",
+        profilePath: "/virtual/repo/profile.json",
       }),
     );
   });
