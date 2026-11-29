@@ -569,3 +569,68 @@ describe("the ids of the sessions", () => {
     expect(existsSync(keep)).toBe(true);
   });
 });
+
+describe("answering a folded item without a callback", () => {
+  it("writes the decision event the fold reads", async () => {
+    const manager = new SessionManager({ configDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    session.apply(
+      session.log.append("permission.requested", "/root", {
+        title: "t",
+        kind: "execute",
+        pending: true,
+        pendingId: 1,
+        sessionId: session.id,
+        description: "d",
+      }),
+    );
+    expect(session.answerDecision(99)).toBeNull();
+    expect(session.answerDecision(1, { option: "allow_once" })?.id).toBe(1);
+    const permission = session.log
+      .readAll()
+      .find((event) => event.type === "permission.decided");
+    expect(permission?.data.option).toBe("allow_once");
+    expect(session.decisions.size).toBe(0);
+
+    session.apply(
+      session.log.append("question.requested", "/root", {
+        message: "q",
+        mode: "form",
+        pending: true,
+        pendingId: 2,
+        sessionId: session.id,
+        title: "q",
+        description: "d",
+      }),
+    );
+    expect(session.answerDecision(2, { answer: { x: 1 } })?.id).toBe(2);
+    const accepted = session.log
+      .readAll()
+      .find((event) => event.type === "question.decided");
+    expect(accepted?.data.action).toBe("accept");
+    expect(accepted?.data.content).toEqual({ x: 1 });
+
+    session.apply(
+      session.log.append("question.requested", "/root", {
+        message: "q",
+        mode: "form",
+        pending: true,
+        pendingId: 3,
+        sessionId: session.id,
+        title: "q",
+        description: "d",
+      }),
+    );
+    expect(session.answerDecision(3, {})?.id).toBe(3);
+    const declined = session.log
+      .readAll()
+      .filter((event) => event.type === "question.decided")
+      .at(-1);
+    expect(declined?.data.action).toBe("decline");
+    expect(session.decisions.size).toBe(0);
+    await manager.stop(session.id);
+  });
+});

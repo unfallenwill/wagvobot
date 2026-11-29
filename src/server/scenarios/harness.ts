@@ -23,12 +23,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/server";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { matchPermissionOptions } from "../../runtime/acp/adapter.js";
 import type { EventRecord } from "../../runtime/events.js";
-import type { BoardState } from "../../runtime/kernel/board.js";
-import type { DecisionsState } from "../../runtime/kernel/decisions.js";
-import type { UsageState } from "../../runtime/kernel/limits.js";
-import type { MailboxesState } from "../../runtime/kernel/mailbox.js";
+import type { BoardViewState } from "../../runtime/board.js";
+import type { DecisionsView } from "../../runtime/decisions.js";
+import type { UsageViewState } from "../../runtime/limits.js";
+import type { MailboxViewState } from "../../runtime/mailbox.js";
 import { reduce, type KernelState } from "../../runtime/kernel/reduce.js";
-import type { TreeState } from "../../runtime/kernel/tree.js";
+import type { TreeViewState } from "../../runtime/tree.js";
 import { recoverState, type RecoveryReport } from "../../runtime/recovery.js";
 import type { Session } from "../../runtime/session.js";
 import { createRuntimeState, type RuntimeState } from "../../runtime/state.js";
@@ -241,7 +241,7 @@ function canonical(value: unknown): unknown {
  * @param state - The tree the runtime holds.
  * @returns The comparable tree, without creation times.
  */
-function treeView(state: TreeState): unknown {
+function treeView(state: TreeViewState): unknown {
   return {
     nodes: sortedBy(state.nodes.values(), (node) => node.path).map((node) => ({
       path: node.path,
@@ -268,7 +268,7 @@ function treeView(state: TreeState): unknown {
  * @param state - The board the runtime holds.
  * @returns The comparable board.
  */
-function boardView(state: BoardState): unknown {
+function boardView(state: BoardViewState): unknown {
   return {
     counter: state.counter,
     channels: sortedBy(state.channels.values(), (channel) => channel.name).map(
@@ -307,7 +307,7 @@ function boardView(state: BoardState): unknown {
  * @param now - The moment the active time is measured to.
  * @returns The comparable accounting.
  */
-function usageView(state: UsageState, now: number): unknown {
+function usageView(state: UsageViewState, now: number): unknown {
   const active =
     state.running.size === 0 || state.waiting.size > 0
       ? state.activeTimeMs
@@ -339,7 +339,7 @@ function usageView(state: UsageState, now: number): unknown {
  * @param state - The mailboxes the runtime holds.
  * @returns The comparable mailboxes.
  */
-function mailboxesView(state: MailboxesState): unknown {
+function mailboxesView(state: ReadonlyMap<string, MailboxViewState>): unknown {
   return sortedBy(state.entries(), ([path]) => path)
     .filter(([, mailbox]) => mailbox.counter > 0 || mailbox.unread.length > 0)
     .map(([path, mailbox]) => ({
@@ -362,7 +362,7 @@ function mailboxesView(state: MailboxesState): unknown {
  * @param state - The queue.
  * @returns The comparable queue.
  */
-function pendingView(state: DecisionsState): unknown {
+function pendingView(state: DecisionsView): unknown {
   return sortedBy(state.items.values(), (item) =>
     String(item.id).padStart(20, "0"),
   ).map((item) => {

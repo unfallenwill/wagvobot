@@ -78,7 +78,11 @@ describe("a turn of an agent", () => {
     await vi.waitFor(() => {
       expect(session.tree.get(child.path)?.status).toBe("completed");
     });
-    session.tracker.setLimits({ turnTimeoutMs: 100 });
+    session.apply(
+      session.log.append("session.limits", undefined, {
+        limits: { ...session.tracker.limits, turnTimeoutMs: 100 },
+      }),
+    );
     await session.handles.get(child.path)?.send("@stall");
     expect(session.tree.get(child.path)?.status).toBe("interrupted");
     await manager.stop(session.id);

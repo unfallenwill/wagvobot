@@ -296,7 +296,7 @@ describe("a question of an agent", () => {
       data: { message: "Which cache should I use?" },
     });
 
-    session.decisions.answer(item.id, { answer: { cache: "redis" } });
+    session.answerDecision(item.id, { answer: { cache: "redis" } });
     await running;
 
     expect(session.decisions.size).toBe(0);
@@ -316,7 +316,7 @@ describe("a question of an agent", () => {
     const childPath = await spawnWorker(session);
     const { running, item } = await startQuestion(session, childPath);
 
-    session.decisions.answer(item.id, {});
+    session.answerDecision(item.id, {});
     await running;
 
     expect(eventOfType(session, "question.decided")).toMatchObject({
@@ -332,7 +332,7 @@ describe("a question of an agent", () => {
     const childPath = await spawnWorker(session);
     const { running, item } = await startQuestion(session, childPath);
 
-    session.decisions.answer(item.id, { option: "cancel" });
+    session.answerDecision(item.id, { option: "cancel" });
     await running;
 
     expect(eventOfType(session, "question.decided")).toMatchObject({

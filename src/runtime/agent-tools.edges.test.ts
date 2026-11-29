@@ -40,8 +40,18 @@ async function session(): Promise<{
     agentKind: "codex",
     workspace: "/tmp",
   });
-  const child = created.tree.addChild("/root", "child", "codex");
-  created.tree.addChild(child.path, "grandchild", "codex");
+  created.apply(
+    created.log.append("agent.spawned", "/root/child", {
+      kind: "codex",
+      name: "child",
+    }),
+  );
+  created.apply(
+    created.log.append("agent.spawned", "/root/child/grandchild", {
+      kind: "codex",
+      name: "grandchild",
+    }),
+  );
   return {
     session: created,
     context: {
@@ -55,8 +65,14 @@ async function session(): Promise<{
 describe("the edges of the tools", () => {
   it("refuses a spawn when the session has no room", async () => {
     const { session: created, context } = await session();
-    created.tracker.setLimits({ concurrency: 1, livingAgents: 2 });
-    created.tracker.beginTurn("/root");
+    created.apply(
+      created.log.append("session.limits", undefined, {
+        limits: { ...created.tracker.limits, concurrency: 1, livingAgents: 2 },
+      }),
+    );
+    created.apply(
+      created.log.append("agent.turn_started", "/root", { reason: "test" }),
+    );
     const answer = await findAgentTool("spawn_agent")?.call(
       { task_name: "worker", message: "do it" },
       context,
@@ -92,7 +108,13 @@ describe("the edges of the tools", () => {
 
   it("waits for something that arrives", async () => {
     const { session: created, context } = await session();
-    created.mailbox("/root").post("message", { from: "/root/child" }, false);
+    created.postMail(
+      "/root",
+      "message",
+      { from: "/root/child" },
+      false,
+      "test",
+    );
     const answer = await findAgentTool("wait_agent")?.call(
       { timeout_ms: 10_000 },
       context,
@@ -103,9 +125,13 @@ describe("the edges of the tools", () => {
 
   it("says that the runtime sent something", async () => {
     const { session: created, context } = await session();
-    created
-      .mailbox("/root")
-      .post("reminder", { text: "the budget is low" }, false);
+    created.postMail(
+      "/root",
+      "reminder",
+      { text: "the budget is low" },
+      false,
+      "test",
+    );
     const answer = await findAgentTool("wait_agent")?.call(
       { timeout_ms: 10_000 },
       context,
@@ -116,7 +142,15 @@ describe("the edges of the tools", () => {
   it("says that nothing arrived", async () => {
     const { session: created, context } = await session();
     // The wait is made short, so that the test does not depend on the clock.
-    created.tracker.setLimits({ waitAgentMinMs: 1, waitAgentDefaultMs: 1 });
+    created.apply(
+      created.log.append("session.limits", undefined, {
+        limits: {
+          ...created.tracker.limits,
+          waitAgentMinMs: 1,
+          waitAgentDefaultMs: 1,
+        },
+      }),
+    );
     const answer = await findAgentTool("wait_agent")?.call({}, context);
     expect(String(answer?.text)).toContain("Nothing arrived");
   });

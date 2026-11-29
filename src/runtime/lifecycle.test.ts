@@ -7,6 +7,7 @@ import { SNAPSHOT_NAME } from "./events.js";
 import { projectRoot } from "../config.js";
 import { createProbeCache, writeProbeCache } from "./probe/cache.js";
 import { recoverState, cmdlineMatches } from "./recovery.js";
+import { restoreUsage, type UsageState } from "./kernel/limits.js";
 import { RuntimeFacade } from "./runtime.js";
 import { createRuntimeState } from "./state.js";
 import {
@@ -419,10 +420,20 @@ describe("the unread mail across a restart (FR-C-3)", () => {
       agentKind: "codex",
       workspace: directory,
     });
-    created.mailbox("/root").post("message", { text: "unread hello" }, false);
-    created
-      .mailbox("/root/child")
-      .post("turn_ended", { agent: "/root/child", status: "completed" }, false);
+    created.postMail(
+      "/root",
+      "message",
+      { text: "unread hello" },
+      false,
+      "test",
+    );
+    created.postMail(
+      "/root/child",
+      "turn_ended",
+      { agent: "/root/child", status: "completed" },
+      false,
+      "test",
+    );
 
     await first.sessions.shutdownAll({ timeoutMs: 5000 });
 
@@ -451,9 +462,13 @@ describe("a full stop and restart cycle (FR-C-3, FR-L-8)", () => {
       agentKind: "codex",
       workspace: directory,
     });
-    created
-      .mailbox("/root")
-      .post("message", { text: "keep me", from: "user" }, false);
+    created.postMail(
+      "/root",
+      "message",
+      { text: "keep me", from: "user" },
+      false,
+      "test",
+    );
 
     await first.sessions.shutdownAll({ timeoutMs: 5000 });
 
@@ -723,8 +738,10 @@ describe("the edges of continuing a session", () => {
       agentKind: "codex",
       workspace: directory,
     });
-    session.tracker.setLimits({ maxTokens: 1 });
-    session.tracker.addUsage("/root", 5, 0);
+    state.sessions.setLimits(session.id, { maxTokens: 1 });
+    session.apply(
+      session.log.append("agent.usage", "/root", { used: 5, size: 0, cost: 0 }),
+    );
     session.setState("paused");
 
     const outcome = await state.sessions.resume(session.id);
@@ -893,11 +910,11 @@ describe("the edges of the idle unload", () => {
     expect(state.sessions.idleUnloadWindow(off)).toBeNull();
     const start = Date.now();
     session.touch("/root");
-    session.tree.setStatus("/root", "running");
+    session.setAgentStatus("/root", "running");
     session.handles.set("/root", fakeHandle("/root"));
     session.handles.set("/root/ghost", fakeHandle("/root/ghost"));
     expect(await state.sessions.unloadIdleAgents(start + 10_000)).toEqual([]);
-    session.tree.setStatus("/root", "completed");
+    session.setAgentStatus("/root", "completed");
     expect(await state.sessions.unloadIdleAgents(start)).toEqual([]);
     expect(await state.sessions.unloadIdleAgents(start + 10_000)).toEqual([
       "/root",
@@ -997,9 +1014,13 @@ describe("the accounting across a restart (FR-R-3, FR-R-4)", () => {
       cost: { amount: 0.75 },
     });
     created.recordUsage("/root", { used: 80, size: 200, cost: 0.75 });
-    created.tracker.beginTurn("/root");
+    created.apply(
+      created.log.append("agent.turn_started", "/root", { reason: "test" }),
+    );
     now += 5_000;
-    created.tracker.endTurn("/root");
+    created.apply(
+      created.log.append("agent.turn_ended", "/root", { status: "completed" }),
+    );
     created.writeSnapshot();
     expect(created.tracker.totals).toEqual({
       tokens: 80,
@@ -1047,10 +1068,16 @@ describe("the accounting across a restart (FR-R-3, FR-R-4)", () => {
     });
     // The accounting is written to the snapshot only, so the log carries no
     // `agent.usage` event and the snapshot is the seed the recovery uses.
-    created.tracker.recordUsage("/root", {
-      used: 30,
-      size: 100,
-      cost: 0.1,
+    restoreUsage(created.tracker.state as UsageState, {
+      agents: [
+        {
+          path: "/root",
+          tokens: 30,
+          cost: 0.1,
+          reported: true,
+          context: { used: 30, size: 100 },
+        },
+      ],
     });
     created.writeSnapshot();
 

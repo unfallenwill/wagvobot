@@ -92,10 +92,15 @@ describe("the tools in a session", () => {
       agentKind: "codex",
       workspace: "/tmp",
     });
-    const child = session.tree.addChild("/root", "child", "codex");
+    session.apply(
+      session.log.append("agent.spawned", "/root/child", {
+        kind: "codex",
+        name: "child",
+      }),
+    );
     return {
       session,
-      child: child.path,
+      child: "/root/child",
       context: {
         identity: { sessionId: session.id, agentPath: "/root" },
         session,
@@ -316,14 +321,14 @@ describe("the lifecycle tools on a running agent", () => {
       context,
     );
     actions.length = 0;
-    session.tree.setStatus("/root/worker", "completed");
+    session.setAgentStatus("/root/worker", "completed");
     await findAgentTool("followup_task")?.call(
       { target: "/root/worker", message: "more" },
       context,
     );
     expect(actions).toEqual(["send:/root/worker:more"]);
     actions.length = 0;
-    session.tree.setStatus("/root/worker", "running");
+    session.setAgentStatus("/root/worker", "running");
     await findAgentTool("followup_task")?.call(
       { target: "/root/worker", message: "later" },
       context,

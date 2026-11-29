@@ -132,7 +132,7 @@ describe("scenario 8: a question and its answer", () => {
     const pending = await pendingDecision(scenario);
     expect(pending.kind).toBe("question");
     expect(pending.title).toBe("Which cache should I use?");
-    scenario.session.decisions.answer(pending.id, {
+    scenario.session.answerDecision(pending.id, {
       answer: { cache: "redis" },
     });
     await waitForTurns(scenario, "/root", 1);

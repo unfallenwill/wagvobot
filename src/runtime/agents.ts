@@ -60,9 +60,9 @@ import type { TimerHandle } from "./ports/clock.js";
 import {
   pendingOptions,
   type PendingAnswer,
-  type PendingItem,
   type PendingKind,
 } from "./decisions.js";
+import { nextDecisionId } from "./kernel/decisions.js";
 import type { RuntimeState } from "./state.js";
 import type { WorktreeInfo, WorktreeManager } from "./worktree.js";
 
@@ -1212,16 +1212,13 @@ export class AgentRuntime {
         session,
         prepared.enriched,
         agentPath,
-        prepared.adapter,
         prepared.decision,
         requestSeq,
       );
     }
     return this.#awaitDecision(
       session as Session,
-      prepared.enriched,
       agentPath,
-      prepared.adapter,
       prepared.decision,
       requestSeq,
       prepared.pendingId,
@@ -1263,7 +1260,7 @@ export class AgentRuntime {
       decision: decision as PermissionOutcome,
       queued,
       ...(queued && session !== undefined
-        ? { pendingId: session.decisions.nextId() }
+        ? { pendingId: nextDecisionId(session.decisions.state) }
         : {}),
     };
   }
@@ -1389,7 +1386,6 @@ export class AgentRuntime {
    * @param session - The session the agent belongs to.
    * @param request - The permission request of the agent.
    * @param agentPath - The canonical path of the agent.
-   * @param adapter - The adapter of the kind of agent.
    * @param decision - What the engine decided.
    * @param requestSeq - The sequence number of the request event.
    * @returns What the agent is told.
@@ -1398,7 +1394,6 @@ export class AgentRuntime {
     session: Session | undefined,
     request: PermissionRequest,
     agentPath: string,
-    adapter: AgentAdapter | undefined,
     decision: PermissionOutcome,
     requestSeq: number | undefined,
   ): PermissionDecision | Promise<PermissionDecision> {
@@ -1419,14 +1414,7 @@ export class AgentRuntime {
       return { outcome: "cancelled" };
     }
     if (!session) return { outcome: "cancelled" };
-    return this.#awaitDecision(
-      session,
-      request,
-      agentPath,
-      adapter,
-      decision,
-      requestSeq,
-    );
+    return this.#awaitDecision(session, agentPath, decision, requestSeq);
   }
 
   /**
@@ -1536,9 +1524,7 @@ export class AgentRuntime {
    * (FR-P-9).
    *
    * @param session - The session the agent belongs to.
-   * @param request - The permission request the agent sent.
    * @param agentPath - The canonical path of the agent.
-   * @param adapter - The adapter of the kind of agent.
    * @param decision - What the engine decided.
    * @param requestSeq - The sequence number of the `permission.requested`
    *   event (A-39).
@@ -1547,42 +1533,27 @@ export class AgentRuntime {
    */
   #awaitDecision(
     session: Session,
-    request: PermissionRequest,
     agentPath: string,
-    adapter: AgentAdapter | undefined,
     decision: PermissionOutcome,
     requestSeq?: number,
     pendingId?: number,
   ): Promise<PermissionDecision> {
-    const matcher = adapter?.mapPermission ?? (() => "unrecognised");
     return new Promise((resolve) => {
-      const id = pendingId ?? session.decisions.nextId();
-      let queued: PendingItem | undefined;
-      queued = session.decisions.addWithId(
-        id,
-        {
-          sessionId: session.id,
-          agentPath,
-          kind: "permission",
-          title: request.title,
-          description: `The agent ${agentPath} asks: ${request.title}`,
-          context: request.rawInput ?? null,
-          options: pendingOptions(request.options, matcher),
+      const id = pendingId ?? nextDecisionId(session.decisions.state);
+      // The request event was already folded, so the item is in the queue;
+      // this only holds the callback that releases the blocked turn.
+      session.holdDecision(id, (answer) => {
+        const decided = session.log.append("permission.decided", agentPath, {
+          requestId: id,
           rule: decision.rule,
-        },
-        (answer) => {
-          const decided = session.log.append("permission.decided", agentPath, {
-            requestId: queued?.id ?? null,
-            rule: decision.rule,
-            option: answer.option ?? null,
-            answer: answer.answer ?? null,
-            decidedBy: "user",
-            cause: requestSeq,
-          });
-          session.apply(decided);
-          resolve(this.#decisionOf(answer));
-        },
-      );
+          option: answer.option ?? null,
+          answer: answer.answer ?? null,
+          decidedBy: "user",
+          cause: requestSeq,
+        });
+        session.apply(decided);
+        resolve(this.#decisionOf(answer));
+      });
     });
   }
 
@@ -1610,7 +1581,9 @@ export class AgentRuntime {
         ? request.message
         : "The agent asked a question.";
     const unattended = this.#state.permissionPolicy === "unattended";
-    const pendingId = unattended ? undefined : session.decisions.nextId();
+    const pendingId = unattended
+      ? undefined
+      : nextDecisionId(session.decisions.state);
     const requested = session.log.append("question.requested", agentPath, {
       message: request.message,
       mode: request.mode,
@@ -1649,35 +1622,23 @@ export class AgentRuntime {
       return Promise.resolve({ action: "decline" });
     }
     return new Promise((resolve) => {
-      let queued: PendingItem | undefined;
-      queued = session.decisions.addWithId(
-        pendingId ?? session.decisions.nextId(),
-        {
-          sessionId: session.id,
-          agentPath,
-          kind: "question",
-          title,
-          description: `The agent ${agentPath} asks: ${title}`,
-          context: request.requestedSchema ?? null,
-          ...(request.requestedSchema === undefined
-            ? {}
-            : { fields: request.requestedSchema }),
-        },
-        (answer) => {
-          const decision = decisionOfQuestion(answer);
-          const decided = session.log.append("question.decided", agentPath, {
-            requestId: queued?.id ?? null,
-            action: decision.action,
-            ...(decision.action === "accept"
-              ? { content: decision.content }
-              : {}),
-            decidedBy: "user",
-            cause: requested.seq,
-          });
-          session.apply(decided);
-          resolve(decision);
-        },
-      );
+      const id = pendingId ?? nextDecisionId(session.decisions.state);
+      // The request event was already folded, so the item is in the queue;
+      // this only holds the callback that releases the blocked turn.
+      session.holdDecision(id, (answer) => {
+        const decision = decisionOfQuestion(answer);
+        const decided = session.log.append("question.decided", agentPath, {
+          requestId: id,
+          action: decision.action,
+          ...(decision.action === "accept"
+            ? { content: decision.content }
+            : {}),
+          decidedBy: "user",
+          cause: requested.seq,
+        });
+        session.apply(decided);
+        resolve(decision);
+      });
     });
   }
 

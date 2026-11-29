@@ -461,7 +461,7 @@ function boardTools(): AgentToolDefinition[] {
       }),
       call: (args, context) => {
         try {
-          const subscription = context.session.board.subscribe(
+          const subscription = context.session.subscribeBoard(
             context.identity.agentPath,
             subscriptionTarget(args),
           );
@@ -489,7 +489,7 @@ function boardTools(): AgentToolDefinition[] {
       }),
       call: (args, context) => {
         try {
-          const subscription = context.session.board.unsubscribe(
+          const subscription = context.session.unsubscribeBoard(
             context.identity.agentPath,
             subscriptionTarget(args),
           );

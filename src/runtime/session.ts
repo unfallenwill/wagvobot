@@ -40,8 +40,14 @@ import {
   type BoardChannelState,
   type BoardPostInput,
   type BoardPostOutcome,
+  type BoardSubscriptions,
+  type BoardTarget,
 } from "./board.js";
-import { DecisionQueue, type PendingAnswer } from "./decisions.js";
+import {
+  DecisionQueue,
+  type PendingAnswer,
+  type PendingItem,
+} from "./decisions.js";
 import { LimitTracker } from "./limits.js";
 import {
   MAIL_RULES,
@@ -337,11 +343,7 @@ export class Session {
     this.#clock = clock;
     this.#state = state ?? emptyKernelState(limits);
     this.tree = new AgentTree(clock, this.#state.tree);
-    this.board = new Board({
-      sink: log,
-      clock,
-      state: this.#state.board,
-    });
+    this.board = new Board({ state: this.#state.board });
     this.tracker = new LimitTracker(
       limits,
       () => clock.now(),
@@ -651,6 +653,88 @@ export class Session {
     );
     this.apply(event);
     return { name, createdAt };
+  }
+
+  /**
+   * Subscribes an agent to a channel or a thread (FR-B-4).
+   *
+   * The event is written first and the board is folded from it, so the live
+   * board and a restart follow the same subscription event.
+   *
+   * @param agentPath - The canonical path of the agent.
+   * @param target - The channel to follow, the thread to follow, or both.
+   * @returns The subscriptions of the agent after the change.
+   * @throws BoardError when the target does not exist.
+   */
+  subscribeBoard(agentPath: string, target: BoardTarget): BoardSubscriptions {
+    if (target.channel === undefined && target.thread === undefined) {
+      throw new BoardError(
+        "no_target",
+        "Name a channel or a thread to subscribe to.",
+      );
+    }
+    this.#requireBoardChannel(target.channel);
+    this.#requireBoardThread(target.thread);
+    const event = this.log.append("board.subscribed", agentPath, {
+      ...(target.channel === undefined ? {} : { channel: target.channel }),
+      ...(target.thread === undefined ? {} : { thread: target.thread }),
+    });
+    this.apply(event);
+    return this.board.subscriptionsOf(agentPath);
+  }
+
+  /**
+   * Unsubscribes an agent from a channel or a thread (FR-B-4).
+   *
+   * @param agentPath - The canonical path of the agent.
+   * @param target - The channel to stop following, the thread to stop
+   *   following, or both.
+   * @returns The subscriptions of the agent after the change.
+   * @throws BoardError when neither a channel nor a thread is named.
+   */
+  unsubscribeBoard(agentPath: string, target: BoardTarget): BoardSubscriptions {
+    if (target.channel === undefined && target.thread === undefined) {
+      throw new BoardError(
+        "no_target",
+        "Name a channel or a thread to unsubscribe from.",
+      );
+    }
+    if (!this.#state.board.subscriptions.has(agentPath)) {
+      return this.board.subscriptionsOf(agentPath);
+    }
+    const event = this.log.append("board.unsubscribed", agentPath, {
+      ...(target.channel === undefined ? {} : { channel: target.channel }),
+      ...(target.thread === undefined ? {} : { thread: target.thread }),
+    });
+    this.apply(event);
+    return this.board.subscriptionsOf(agentPath);
+  }
+
+  /**
+   * Refuses a channel a subscription names that the board does not have.
+   *
+   * @param name - The channel name, when one is named.
+   * @throws BoardError when the channel does not exist.
+   */
+  #requireBoardChannel(name: string | undefined): void {
+    if (name !== undefined && !this.#state.board.channels.has(name)) {
+      throw new BoardError("no_channel", `There is no channel called ${name}.`);
+    }
+  }
+
+  /**
+   * Refuses a thread a subscription names that the board does not have.
+   *
+   * @param threadId - The thread number, when one is named.
+   * @throws BoardError when the thread does not exist.
+   */
+  #requireBoardThread(threadId: number | undefined): void {
+    if (threadId !== undefined && !this.#state.board.threads.has(threadId)) {
+      throw new BoardError(
+        "no_thread",
+        `There is no thread with the number ${threadId}.`,
+      );
+    }
   }
 
   /**
@@ -1070,6 +1154,72 @@ export class Session {
       });
       this.apply(event);
     }
+  }
+
+  /**
+   * Holds the callback that releases a turn blocked on a pending item.
+   *
+   * The callback is runtime bookkeeping, not state; the item is already in
+   * the queue the request event folded.
+   *
+   * @param id - The number the request event gave the item.
+   * @param settle - Called with the answer when the user answers the item.
+   */
+  holdDecision(id: number, settle: (answer: PendingAnswer) => void): void {
+    this.decisions.hold(id, settle);
+  }
+
+  /**
+   * Answers a pending item (FR-P-9).
+   *
+   * The item is taken out of the live queue by the decision event its
+   * callback writes, and the fold applies that event before the callback
+   * returns. An item that has no callback in this process gets the same
+   * decision event written here, so the live queue stays equal to the folded
+   * one.
+   *
+   * @param id - The number of the item.
+   * @param answer - The answer the user gave, when there is one.
+   * @returns The item that was answered, or null when there was none.
+   */
+  answerDecision(id: number, answer: PendingAnswer = {}): PendingItem | null {
+    const item = this.decisions.get(id);
+    if (!item) return null;
+    const settle = this.decisions.takeSettler(id);
+    if (settle) {
+      settle(answer);
+    } else {
+      this.#decideWithoutSettler(item, answer);
+    }
+    return item;
+  }
+
+  /**
+   * Writes the decision event of an item that has no callback here.
+   *
+   * @param item - The item that was answered.
+   * @param answer - The answer the user gave.
+   */
+  #decideWithoutSettler(item: PendingItem, answer: PendingAnswer): void {
+    if (item.kind === "permission") {
+      const decided = this.log.append("permission.decided", item.agentPath, {
+        requestId: item.id,
+        rule: item.rule,
+        option: answer.option ?? null,
+        answer: answer.answer ?? null,
+        decidedBy: "user",
+      });
+      this.apply(decided);
+      return;
+    }
+    const accepted = answer.answer !== undefined;
+    const decided = this.log.append("question.decided", item.agentPath, {
+      requestId: item.id,
+      action: accepted ? "accept" : "decline",
+      ...(accepted ? { content: answer.answer } : {}),
+      decidedBy: "user",
+    });
+    this.apply(decided);
   }
 
   /**

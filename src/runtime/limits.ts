@@ -18,29 +18,46 @@ import {
   DEFAULT_LIMITS,
   type ContextUsage,
   type Limits,
-  type ReportedUsage,
-  type SessionUsageReport,
   type UsageTotals,
 } from "./types.js";
 import { systemClock } from "./port-defaults/index.js";
 import {
   activeTimeAt,
-  addUsage,
-  beginTurnAt,
-  beginWaitAt,
   contextOf,
   emptyUsage,
-  endTurnAt,
-  endWaitAt,
   readReportedUsage,
-  recordUsage,
-  setLimits,
   totalsOf,
   usageOf,
+  type KernelLimits,
   type UsageState,
 } from "./kernel/limits.js";
 
 export { readReportedUsage };
+
+/**
+ * The accounting as callers outside the kernel read it.
+ */
+export interface UsageViewState {
+  /** The limits that are in force. */
+  readonly limits: Readonly<KernelLimits>;
+  /** The agents that are executing a turn. */
+  readonly running: ReadonlySet<string>;
+  /** The agents whose turn waits for the user. */
+  readonly waiting: ReadonlySet<string>;
+  /** The usage of every agent, by its canonical path. */
+  readonly usage: ReadonlyMap<string, UsageTotals>;
+  /** The last cumulative usage report of every agent. */
+  readonly reported: ReadonlyMap<
+    string,
+    { readonly used: number; readonly cost: number }
+  >;
+  /** The context window every agent reported. */
+  readonly contexts: ReadonlyMap<string, ContextUsage>;
+  /** When the session last had a running turn. */
+  readonly runningSince: number | null;
+  /** The time the session has been active, in milliseconds. */
+  readonly activeTimeMs: number;
+}
 
 /**
  * The tracker of the limits and the usage of one session.
@@ -67,11 +84,11 @@ export class LimitTracker {
   }
 
   /**
-   * The state the tracker folds.
+   * The state the tracker folds, for reading only.
    *
    * @returns The accounting state.
    */
-  get state(): UsageState {
+  get state(): UsageViewState {
     return this.#state;
   }
 
@@ -141,117 +158,6 @@ export class LimitTracker {
   }
 
   /**
-   * Changes the limits.
-   *
-   * @param changes - The limits to change.
-   * @returns The limits that are in force afterwards.
-   */
-  setLimits(changes: Partial<Limits>): Limits {
-    return setLimits(this.#state, changes);
-  }
-
-  /**
-   * Takes a concurrency slot for a turn.
-   *
-   * The slot is held for the whole turn (FR-R-2).
-   *
-   * @param path - The canonical path of the agent.
-   * @returns Whether the slot was taken.
-   */
-  beginTurn(path: string): boolean {
-    return this.beginTurnAt(path, this.#now());
-  }
-
-  /**
-   * Takes a concurrency slot for a turn at a moment.
-   *
-   * @param path - The canonical path of the agent.
-   * @param now - When the turn started, in milliseconds.
-   * @returns Whether the slot was taken.
-   */
-  beginTurnAt(path: string, now: number): boolean {
-    return beginTurnAt(this.#state, path, now);
-  }
-
-  /**
-   * Gives the concurrency slot of a turn back.
-   *
-   * @param path - The canonical path of the agent.
-   */
-  endTurn(path: string): void {
-    this.endTurnAt(path, this.#now());
-  }
-
-  /**
-   * Gives the concurrency slot of a turn back at a moment.
-   *
-   * @param path - The canonical path of the agent.
-   * @param now - When the turn ended, in milliseconds.
-   */
-  endTurnAt(path: string, now: number): void {
-    endTurnAt(this.#state, path, now);
-  }
-
-  /**
-   * Stops the active time while a turn waits for the user (A-15).
-   *
-   * @param path - The canonical path of the waiting agent.
-   */
-  beginWait(path: string): void {
-    this.beginWaitAt(path, this.#now());
-  }
-
-  /**
-   * Stops the active time at a moment.
-   *
-   * @param path - The canonical path of the waiting agent.
-   * @param now - When the wait started, in milliseconds.
-   */
-  beginWaitAt(path: string, now: number): void {
-    beginWaitAt(this.#state, path, now);
-  }
-
-  /**
-   * Starts the active time again once the user answered (A-15).
-   *
-   * @param path - The canonical path of the agent that waited.
-   */
-  endWait(path: string): void {
-    this.endWaitAt(path, this.#now());
-  }
-
-  /**
-   * Starts the active time again at a moment.
-   *
-   * @param path - The canonical path of the agent that waited.
-   * @param now - When the wait ended, in milliseconds.
-   */
-  endWaitAt(path: string, now: number): void {
-    endWaitAt(this.#state, path, now);
-  }
-
-  /**
-   * Adds the usage an agent reported.
-   *
-   * @param path - The canonical path of the agent.
-   * @param tokens - The tokens the agent spent.
-   * @param cost - The money the agent spent.
-   */
-  addUsage(path: string, tokens: number, cost: number): void {
-    addUsage(this.#state, path, tokens, cost);
-  }
-
-  /**
-   * Records the cumulative usage an agent reported (FR-R-3).
-   *
-   * @param path - The canonical path of the agent.
-   * @param usage - The usage the agent reported.
-   */
-  recordUsage(path: string, usage: ReportedUsage): void {
-    recordUsage(this.#state, path, usage);
-  }
-
-  /**
    * The context window an agent last reported (FR-R-3).
    *
    * @param path - The canonical path of the agent.
@@ -293,37 +199,5 @@ export class LimitTracker {
       return "cost";
     }
     return null;
-  }
-
-  /**
-   * Takes back the usage a previous daemon persisted (FR-R-3, FR-L-8).
-   *
-   * @param report - The usage the snapshot carried.
-   */
-  restoreUsage(report: SessionUsageReport): void {
-    for (const agent of report.agents) {
-      this.#state.usage.set(agent.path, {
-        tokens: agent.tokens,
-        cost: agent.cost,
-        reported: agent.reported,
-      });
-      this.#state.reported.set(agent.path, {
-        used: agent.context?.used ?? 0,
-        cost: agent.cost,
-      });
-      if (agent.context) {
-        this.#state.contexts.set(agent.path, { ...agent.context });
-      }
-    }
-  }
-
-  /**
-   * Takes back the active time a previous daemon persisted (FR-R-4, FR-L-8).
-   *
-   * @param milliseconds - The active time of the session in milliseconds.
-   */
-  restoreActiveTime(milliseconds: number): void {
-    this.#state.activeTimeMs = Math.max(0, milliseconds);
-    this.#state.runningSince = null;
   }
 }

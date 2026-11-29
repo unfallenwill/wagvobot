@@ -313,7 +313,12 @@ describe("the environment of the caller", () => {
     const id = endpoint.state.sessions.list()[0]?.id ?? "";
     const session = endpoint.state.sessions.get(id);
     expect(session).not.toBeNull();
-    session?.tree.addChild("/root", "child", "codex");
+    session?.apply(
+      session.log.append("agent.spawned", "/root/child", {
+        kind: "codex",
+        name: "child",
+      }),
+    );
     const childToken = endpoint.state.tokens.issue(id, "/root/child");
     const client = new Client({ name: "test", version: "1.0.0" });
     try {

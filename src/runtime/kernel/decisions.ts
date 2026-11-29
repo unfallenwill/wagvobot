@@ -88,12 +88,20 @@ export function emptyDecisions(): DecisionsState {
 }
 
 /**
+ * The counter a queue reads its next number from.
+ */
+export interface DecisionCounter {
+  /** The number of the last item. */
+  readonly counter: number;
+}
+
+/**
  * The number the next queued item would get.
  *
  * @param state - The queue to read.
  * @returns The number.
  */
-export function nextDecisionId(state: DecisionsState): number {
+export function nextDecisionId(state: DecisionCounter): number {
   return state.counter + 1;
 }
 

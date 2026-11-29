@@ -45,7 +45,7 @@ describe("the invariant while a decision waits (S-5)", () => {
 
     const pending = scenario.session.decisions.list()[0];
     expect(pending?.kind).toBe("question");
-    scenario.session.decisions.answer(pending.id, {
+    scenario.session.answerDecision(pending.id, {
       answer: { cache: "redis" },
     });
     await vi.waitFor(() => {

@@ -17,8 +17,6 @@ import type { Limits, SpawnErrorCode } from "./types.js";
 import { systemClock } from "./port-defaults/index.js";
 import type { Clock } from "./ports/clock.js";
 import {
-  addChild,
-  addRoot,
   aliveCountOf,
   descendantsOf,
   emptyTree,
@@ -26,11 +24,9 @@ import {
   nextChildPath,
   recordWorktree,
   removeWorktree,
-  setStatus,
-  setWorktree,
+  type AgentStatus,
   type TreeNode,
   type TreeState,
-  type AgentStatus,
   ROOT_PATH,
   AGENT_STATUSES,
   ALIVE_STATUSES,
@@ -54,64 +50,43 @@ export {
 export type AgentNode = TreeNode;
 
 /**
+ * The tree as callers outside the kernel read it.
+ */
+export interface TreeViewState {
+  /** The agents of the tree, by their canonical path. */
+  readonly nodes: ReadonlyMap<string, TreeNode>;
+  /** The worktrees the agents of the session work in. */
+  readonly worktrees: readonly {
+    readonly branch: string;
+    readonly path: string;
+  }[];
+}
+
+/**
  * The tree of the agents of one session.
  */
 export class AgentTree {
   /** The agents of the tree, by their canonical path. */
   readonly #state: TreeState;
-  /** The clock the creation time of an agent comes from. */
-  readonly #clock: Clock;
 
   /**
    * Builds a view of a tree.
    *
-   * @param clock - The clock the creation time of an agent comes from.
-   * @param state - The kernel state to read and fold; a fresh one by default.
+   * @param _clock - Kept for the callers of the old tree; time now comes from
+   *   the events.
+   * @param state - The kernel state to read; a fresh one by default.
    */
-  constructor(clock: Clock = systemClock, state: TreeState = emptyTree()) {
-    this.#clock = clock;
+  constructor(_clock: Clock = systemClock, state: TreeState = emptyTree()) {
     this.#state = state;
   }
 
   /**
-   * The state the tree folds.
+   * The state the tree folds, for reading only.
    *
-   * @returns The folded data the tree reads and writes.
+   * @returns The folded data the tree reads.
    */
-  get state(): TreeState {
+  get state(): TreeViewState {
     return this.#state;
-  }
-
-  /**
-   * Adds the root of the tree.
-   *
-   * @param kind - The kind of agent the root runs.
-   * @returns The node of the root.
-   */
-  addRoot(kind: string): AgentNode {
-    return addRoot(this.#state, kind, this.#clock.timestamp());
-  }
-
-  /**
-   * Adds a child to the tree and gives it its canonical path.
-   *
-   * A name that a sibling already has gets "_2", "_3" and so on; the caller
-   * is told the final path (FR-T-1).
-   *
-   * @param parentPath - The canonical path of the parent.
-   * @param name - The task name the agent is spawned with.
-   * @param kind - The kind of agent to run.
-   * @returns The node of the new agent.
-   * @throws Error when the name is not a task name or the parent is unknown.
-   */
-  addChild(parentPath: string, name: string, kind: string): AgentNode {
-    return addChild(
-      this.#state,
-      parentPath,
-      name,
-      kind,
-      this.#clock.timestamp(),
-    );
   }
 
   /**
@@ -134,33 +109,6 @@ export class AgentTree {
    */
   get(path: string): AgentNode | null {
     return this.#state.nodes.get(path) ?? null;
-  }
-
-  /**
-   * Changes the state of an agent.
-   *
-   * @param path - The canonical path of the agent.
-   * @param status - The state the agent is in.
-   * @returns The node of the agent, or null when there is none.
-   */
-  setStatus(path: string, status: AgentStatus): AgentNode | null {
-    return setStatus(this.#state, path, status);
-  }
-
-  /**
-   * Attaches a worktree to an agent.
-   *
-   * @param path - The canonical path of the agent.
-   * @param branch - The name of the branch the worktree is on.
-   * @param worktreePath - Where the worktree lives on disk.
-   * @returns The node of the agent, or null when there is none.
-   */
-  setWorktree(
-    path: string,
-    branch: string,
-    worktreePath: string,
-  ): AgentNode | null {
-    return setWorktree(this.#state, path, branch, worktreePath);
   }
 
   /**

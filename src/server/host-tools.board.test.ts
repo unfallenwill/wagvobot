@@ -82,7 +82,13 @@ describe("the board tools of the host", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    const child = session.tree.addChild("/root", "child", "codex");
+    session.apply(
+      session.log.append("agent.spawned", "/root/child", {
+        kind: "codex",
+        name: "child",
+      }),
+    );
+    const child = { path: "/root/child" };
     const posted = await hostCall(
       "board_post",
       {
@@ -147,7 +153,7 @@ describe("the board tools of the host", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    await hostCall(
+    const posted = await hostCall(
       "board_post",
       {
         session_id: session.id,
@@ -156,6 +162,13 @@ describe("the board tools of the host", () => {
       },
       facade,
     );
+    const threadId = (posted.structured as { post: { id: number } }).post.id;
+    const thread = await hostCall(
+      "board_read",
+      { session_id: session.id, thread_id: threadId },
+      facade,
+    );
+    expect(thread.structured?.view).toBe("thread");
     const channels = await hostCall(
       "board_read",
       { session_id: session.id },
@@ -202,5 +215,23 @@ describe("the board tools of the host", () => {
       facade,
     );
     expect(badThread.isError).toBe(true);
+    const badThreadId = await hostCall(
+      "board_post",
+      { session_id: session.id, text: "hello", thread_id: 0 },
+      facade,
+    );
+    expect(badThreadId.isError).toBe(true);
+    const badPostId = await hostCall(
+      "board_read",
+      { session_id: session.id, post_id: 0 },
+      facade,
+    );
+    expect(badPostId.isError).toBe(true);
+    const badReadThread = await hostCall(
+      "board_read",
+      { session_id: session.id, thread_id: 0 },
+      facade,
+    );
+    expect(badReadThread.isError).toBe(true);
   });
 });

@@ -350,7 +350,7 @@ describe("the flow of a worktree (FR-W-2, FR-W-3, FR-W-5, FR-W-6, FR-S-7)", () =
       expect(session.decisions.size).toBe(1);
     });
     const item = session.decisions.list()[0];
-    session.decisions.answer(item.id, { option: "allow_once" });
+    session.answerDecision(item.id, { option: "allow_once" });
     await running;
     await state.sessions.stop(session.id);
   }, 30_000);

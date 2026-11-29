@@ -218,10 +218,7 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
         };
       }
       const target = String(args.path);
-      const node = session.tree.setStatus(
-        target,
-        args.action === "close" ? "shutdown" : "interrupted",
-      );
+      const node = session.tree.get(target);
       if (!node) {
         return {
           text: `There is no agent at ${target}.`,
@@ -229,7 +226,8 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
           isError: true,
         };
       }
-      session.log.append("agent.status", target, { status: node.status });
+      const status = args.action === "close" ? "shutdown" : "interrupted";
+      session.setAgentStatus(target, status);
       if (args.action === "close") {
         const handle = session.handles.get(target);
         if (handle) {
@@ -410,7 +408,7 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
           isError: true,
         };
       }
-      const answered = session.decisions.answer(Number(args.request_id), {
+      const answered = session.answerDecision(Number(args.request_id), {
         ...(typeof args.option === "string" ? { option: args.option } : {}),
         ...(args.answer && typeof args.answer === "object"
           ? { answer: args.answer as Record<string, unknown> }

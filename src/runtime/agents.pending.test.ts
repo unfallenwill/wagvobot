@@ -118,7 +118,7 @@ describe("a permission request the rules ask about", () => {
     const item = session.decisions.list()[0];
     expect(item.kind).toBe("permission");
     expect(item.rule).toBeTruthy();
-    session.decisions.answer(item.id, { option: "allow_once" });
+    session.answerDecision(item.id, { option: "allow_once" });
     await running;
     const events = session.log.readAll().map((event) => event.type);
     expect(events).toContain("permission.decided");
@@ -146,7 +146,7 @@ describe("a permission request the rules ask about", () => {
       expect(session.decisions.size).toBe(1);
     });
     const item = session.decisions.list()[0];
-    session.decisions.answer(item.id, {});
+    session.answerDecision(item.id, {});
     await running;
     const decided = session.log
       .readAll()

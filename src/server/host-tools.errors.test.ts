@@ -107,7 +107,13 @@ describe("the host tools refuse what is not there", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    session.tree.setWorktree("/root", "wagvobot/s/auth", "/tmp/wt");
+    session.apply(
+      session.log.append("agent.worktree", "/root", {
+        action: "create",
+        branch: "wagvobot/s/auth",
+        path: "/tmp/wt",
+      }),
+    );
     const worktree = HOST_TOOLS.find((tool) => tool.name === "agent_worktree");
     const kept = await worktree?.call(
       { session_id: session.id, path: "/root", action: "keep" },
@@ -130,7 +136,24 @@ describe("the host tools refuse what is not there", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    session.tree.setWorktree("/root", "wagvobot/s/auth", "/tmp/wt");
+    session.apply(
+      session.log.append("agent.worktree", "/root", {
+        action: "create",
+        branch: "wagvobot/s/auth",
+        path: "/tmp/wt",
+      }),
+    );
+    // Keep the worktree on the agent but drop it from the session's list, so
+    // that the close path meets an agent whose worktree is not recorded.
+    session.removeWorktree("/tmp/wt");
+    session.handles.set("/root", {
+      path: "/root",
+      send: async () => undefined,
+      interrupt: async () => undefined,
+      close: async () => {
+        throw new Error("the handle was already gone");
+      },
+    });
     const action = HOST_TOOLS.find((tool) => tool.name === "agent_action");
     const answer = await action?.call(
       { session_id: session.id, path: "/root", action: "close" },
@@ -149,18 +172,22 @@ describe("the host tools refuse what is not there", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    const pending = session.decisions.add(
-      {
+    session.apply(
+      session.log.append("question.requested", "/root", {
+        message: "Which cache?",
+        mode: "form",
+        pending: true,
+        pendingId: 1,
         sessionId: session.id,
-        agentPath: "/root",
-        kind: "question",
         title: "Which cache?",
         description: "The agent asks",
         context: null,
         fields: { cache: "string" },
-      },
-      () => undefined,
+      }),
     );
+    session.holdDecision(1, () => undefined);
+    const pending = session.decisions.get(1);
+    if (!pending) throw new Error("the question was not folded");
     const list = HOST_TOOLS.find((tool) => tool.name === "decision_list");
     const listed = await list?.call({ session_id: session.id }, facade);
     expect(String(listed?.text)).toContain("1 item");

@@ -18,20 +18,12 @@
  *
  * @file The message board of a session.
  */
-import type { EventRecord } from "./events.js";
-import type { EventData, EventKey } from "./kernel/events/registry.js";
+import type { EventData } from "./kernel/events/registry.js";
 import {
-  addSubscription,
-  applyBoardEvent,
   emptyBoard,
   isValidChannelName as kernelIsValidChannelName,
-  rebuildBoardState,
-  removeSubscription,
-  storePost as kernelStorePost,
   type BoardState,
 } from "./kernel/board.js";
-import { systemClock } from "./port-defaults/index.js";
-import type { Clock } from "./ports/clock.js";
 
 /** The channels every session starts with (FR-B-3, A-5). */
 export const DEFAULT_CHANNELS: readonly string[] = ["general", "runtime"];
@@ -211,37 +203,34 @@ export interface BoardPostInput {
 }
 
 /**
- * Where the board writes its events.
- *
- * The session log is the real sink; a replay passes none, so that rebuilding
- * the board from the log never writes to the log again.
+ * The board as callers outside the kernel read it.
  */
-export interface BoardEventSink {
-  /**
-   * Appends one event.
-   *
-   * The name has to be one of the event registry (FR-K-9).
-   *
-   * @param type - The kind of the event, one of the registry.
-   * @param agent - The agent the event is about, when it is about one.
-   * @param data - What the event carries; its type comes from the schema.
-   * @returns The event that was written.
-   */
-  append<K extends EventKey>(
-    type: K,
-    agent: string | undefined,
-    data: EventData<K>,
-  ): EventRecord;
+export interface BoardViewState {
+  /** The channels, by their name. */
+  readonly channels: ReadonlyMap<string, BoardChannelState>;
+  /** The posts, by their number. */
+  readonly posts: ReadonlyMap<number, BoardPost>;
+  /** The threads, by the number of the root post. */
+  readonly threads: ReadonlyMap<
+    number,
+    { readonly root: number; readonly posts: readonly number[] }
+  >;
+  /** The subscriptions, by the canonical path of the agent. */
+  readonly subscriptions: ReadonlyMap<
+    string,
+    {
+      readonly channels: ReadonlySet<string>;
+      readonly threads: ReadonlySet<number>;
+    }
+  >;
+  /** The number of the last post. */
+  readonly counter: number;
 }
 
 /**
  * How a board is built.
  */
 export interface BoardOptions {
-  /** Where the events go; leave it out for a replay or a unit test. */
-  readonly sink?: BoardEventSink;
-  /** The clock the time of a post comes from. */
-  readonly clock?: Clock;
   /** The kernel state to read and fold; a fresh one by default. */
   readonly state?: BoardState;
 }
@@ -285,7 +274,7 @@ interface ThreadState {
 /**
  * The channel or the thread a subscription names.
  */
-interface BoardTarget {
+export interface BoardTarget {
   /** The channel to follow, when one is named. */
   readonly channel?: string;
   /** The thread to follow, when one is named. */
@@ -300,14 +289,6 @@ interface PostTarget {
   readonly channel: string;
   /** The thread of the post, or 0 when the post starts a new one. */
   readonly thread: number;
-}
-
-/**
- * Something that owns a board, as a rebuild needs it.
- */
-interface BoardOwner {
-  /** The board to rebuild. */
-  readonly board: Board;
 }
 
 /** The subscriptions of one agent. */
@@ -569,10 +550,6 @@ export function notifiedOf(
 export class Board {
   /** The folded state of the board. */
   readonly #state: BoardState;
-  /** Where the events go, when the board writes them. */
-  readonly #sink: BoardEventSink | undefined;
-  /** The clock the time of a post comes from. */
-  readonly #clock: Clock;
 
   /**
    * Builds an empty board.
@@ -584,8 +561,6 @@ export class Board {
    * @param options - Where the events go and what time it is.
    */
   constructor(options: BoardOptions = {}) {
-    this.#sink = options.sink;
-    this.#clock = options.clock ?? systemClock;
     this.#state = options.state ?? emptyBoard();
   }
 
@@ -608,91 +583,11 @@ export class Board {
   }
 
   /**
-   * Creates the channels every session starts with (FR-B-3, A-5).
+   * The state the board folds, for reading only.
    *
-   * The creation is implicit in a rebuilt board, because the default channels
-   * need no event of their own; the live session writes their events through
-   * its `openDefaultChannels` method.
+   * @returns The folded data the board reads.
    */
-  ensureDefaults(): void {
-    for (const name of DEFAULT_CHANNELS) {
-      if (this.#state.channels.has(name)) continue;
-      this.#state.channels.set(name, { name, createdAt: this.#timestamp() });
-    }
-  }
-
-  /**
-   * Writes a post or a reply (FR-B-1, FR-B-4).
-   *
-   * The event is written first and the post, its thread and the subscription
-   * of its author are added from it, so the live board and a restart fold the
-   * same event (FR-K-2, S-5).
-   *
-   * @param input - What to post.
-   * @returns The post and the agents to tell about it.
-   * @throws BoardError when the body or the target is not valid.
-   */
-  post(input: BoardPostInput): BoardPostOutcome {
-    const post = composePost(this.#state, input, this.#timestamp());
-    this.#recordPost(post);
-    const stored = this.#state.posts.get(post.id) ?? post;
-    return { post: stored, notified: notifiedOf(this.#state, stored) };
-  }
-
-  /**
-   * Adds a post that a replay derived from an event of the runtime channel.
-   *
-   * The post is stored without writing an event, because the event it came
-   * from is already in the log. It starts a thread and notifies nobody.
-   *
-   * @param text - The body of the post.
-   * @param sourceSeq - The event the post was derived from.
-   * @param time - When the event happened.
-   * @param author - The canonical path the post is attributed to.
-   * @returns The post that was added.
-   */
-  restoreRuntimePost(
-    text: string,
-    sourceSeq: number,
-    time: string,
-    author: string = RUNTIME_AUTHOR,
-  ): BoardPost {
-    if (!this.#state.channels.has("runtime")) {
-      this.#state.channels.set("runtime", { name: "runtime", createdAt: time });
-    }
-    const id = this.#state.counter + 1;
-    const post: BoardPost = {
-      id,
-      channel: "runtime",
-      thread: id,
-      author,
-      time,
-      body: text,
-      mentions: [],
-      system: true,
-      sourceSeq,
-    };
-    this.#storePost(post);
-    return post;
-  }
-
-  /**
-   * Folds one board event of the log into the board (FR-B-7, S-5).
-   *
-   * A replay uses this; the events that are not board events are ignored.
-   *
-   * @param event - The event to read.
-   */
-  apply(event: EventRecord): void {
-    applyBoardEvent(this.#state, event);
-  }
-
-  /**
-   * The state the board folds.
-   *
-   * @returns The folded data the board reads and writes.
-   */
-  get state(): BoardState {
+  get state(): BoardViewState {
     return this.#state;
   }
 
@@ -815,61 +710,6 @@ export class Board {
   }
 
   /**
-   * Subscribes an agent to a channel or a thread (FR-B-4).
-   *
-   * @param agentPath - The canonical path of the agent.
-   * @param target - The channel to follow, the thread to follow, or both.
-   * @returns The subscriptions of the agent after the change.
-   * @throws BoardError when the target does not exist.
-   */
-  subscribe(agentPath: string, target: BoardTarget): BoardSubscriptions {
-    if (target.channel === undefined && target.thread === undefined) {
-      throw new BoardError(
-        "no_target",
-        "Name a channel or a thread to subscribe to.",
-      );
-    }
-    if (target.channel !== undefined) this.#requireChannel(target.channel);
-    if (target.thread !== undefined) this.#requireThread(target.thread);
-    this.#sink?.append("board.subscribed", agentPath, {
-      ...(target.channel === undefined ? {} : { channel: target.channel }),
-      ...(target.thread === undefined ? {} : { thread: target.thread }),
-    });
-    addSubscription(this.#state, agentPath, target.channel, target.thread);
-    return this.#subscriptionsOf(agentPath);
-  }
-
-  /**
-   * Unsubscribes an agent from a channel or a thread (FR-B-4).
-   *
-   * The event is written first and the subscription is changed from it, so the
-   * live board and a restart fold the same event (FR-K-2, S-5).
-   *
-   * @param agentPath - The canonical path of the agent.
-   * @param target - The channel to stop following, the thread to stop
-   *   following, or both.
-   * @returns The subscriptions of the agent after the change.
-   * @throws BoardError when neither a channel nor a thread is named.
-   */
-  unsubscribe(agentPath: string, target: BoardTarget): BoardSubscriptions {
-    if (target.channel === undefined && target.thread === undefined) {
-      throw new BoardError(
-        "no_target",
-        "Name a channel or a thread to unsubscribe from.",
-      );
-    }
-    if (!this.#state.subscriptions.has(agentPath)) {
-      return this.#subscriptionsOf(agentPath);
-    }
-    this.#sink?.append("board.unsubscribed", agentPath, {
-      ...(target.channel === undefined ? {} : { channel: target.channel }),
-      ...(target.thread === undefined ? {} : { thread: target.thread }),
-    });
-    removeSubscription(this.#state, agentPath, target.channel, target.thread);
-    return this.#subscriptionsOf(agentPath);
-  }
-
-  /**
    * The subscriptions of an agent.
    *
    * @param agentPath - The canonical path of the agent.
@@ -877,36 +717,6 @@ export class Board {
    */
   subscriptionsOf(agentPath: string): BoardSubscriptions {
     return this.#subscriptionsOf(agentPath);
-  }
-
-  /**
-   * The current time, as the board stamps it.
-   *
-   * @returns The time in the format the events carry.
-   */
-  timestampNow(): string {
-    return this.#timestamp();
-  }
-
-  /**
-   * Stores a post and its place in its thread.
-   *
-   * The live path writes the `board.post_created` event through the session's
-   * seam; this stores the post for the tests that drive the board directly.
-   *
-   * @param post - The post to store.
-   */
-  #storePost(post: BoardPost): void {
-    kernelStorePost(this.#state, post);
-  }
-
-  /**
-   * Stores a post the caller built.
-   *
-   * @param post - The post to store.
-   */
-  #recordPost(post: BoardPost): void {
-    kernelStorePost(this.#state, post);
   }
 
   /**
@@ -1016,34 +826,4 @@ export class Board {
     }
     return thread;
   }
-
-  /**
-   * The current time, as an ISO string.
-   *
-   * @returns The time.
-   */
-  #timestamp(): string {
-    return this.#clock.timestamp();
-  }
-}
-
-/**
- * Rebuilds the board of a session from its event log (FR-B-7, FR-L-8).
- *
- * The board events restore the channels and the posts as they were. The
- * runtime summaries of an earlier daemon were recorded as ordinary events
- * with `channel: "runtime"` rather than as board posts; they become posts
- * here, unless the log already holds a post for the same event or the same
- * text, so that the rebuild never duplicates them (FR-B-3).
- *
- * @param session - The session whose board is rebuilt.
- * @param events - The events of the session.
- */
-export function rebuildBoard(
-  session: BoardOwner,
-  events: readonly EventRecord[],
-): void {
-  // The fold itself lives in the kernel; this adapter only reads the state
-  // object the runtime view shares with it.
-  rebuildBoardState(session.board.state, events, session.board.timestampNow());
 }

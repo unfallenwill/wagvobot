@@ -655,7 +655,7 @@ describe("scenario 7: permissions", () => {
     const pending = scenario.session.decisions.list()[0];
     expect(pending?.kind).toBe("permission");
     expect(pending?.rule).toBe("not on the list");
-    scenario.session.decisions.answer(pending?.id ?? 0, { option: "allow" });
+    scenario.session.answerDecision(pending?.id ?? 0, { option: "allow" });
     await waitForTurns(scenario, "/root", 1);
     const message = since(scenario, at).find(
       (event) => event.type === "agent.message",
@@ -682,7 +682,7 @@ describe("scenario 7: permissions", () => {
     });
     const pending = scenario.session.decisions.list()[0];
     expect(pending?.rule).toBe("hard guard");
-    scenario.session.decisions.answer(pending?.id ?? 0, { option: "reject" });
+    scenario.session.answerDecision(pending?.id ?? 0, { option: "reject" });
     await waitForTurns(scenario, "/root", 1);
     const message = since(scenario, at).find(
       (event) => event.type === "agent.message",

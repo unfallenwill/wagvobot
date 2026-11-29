@@ -70,46 +70,52 @@ describe("the Markdown export of a session", () => {
     expect(toChild.isError).toBeUndefined();
     await waitForMessages(session, child.path, 2);
 
-    session.tree.setWorktree(
-      child.path,
-      "wagvobot/s/worker",
-      "/var/tmp/wagvobot-s/worker",
+    session.apply(
+      session.log.append("agent.worktree", child.path, {
+        action: "create",
+        branch: "wagvobot/s/worker",
+        path: "/tmp/wagvobot-s/worker",
+      }),
     );
-    session.decisions.add(
-      {
-        sessionId: session.id,
-        agentPath: child.path,
-        kind: "permission",
+    session.apply(
+      session.log.append("permission.requested", child.path, {
         title: "Run rm -rf build",
+        kind: "execute",
+        pending: true,
+        pendingId: 1,
+        sessionId: session.id,
         description: "The agent asks to delete the build directory.",
         context: { command: "rm -rf build" },
         options: {
           verbatim: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
         },
         rule: "ask",
-      },
-      () => undefined,
+      }),
     );
-    session.decisions.add(
-      {
+    session.holdDecision(1, () => undefined);
+    session.apply(
+      session.log.append("question.requested", child.path, {
+        message: "Which cache?",
+        mode: "form",
+        pending: true,
+        pendingId: 2,
         sessionId: session.id,
-        agentPath: child.path,
-        kind: "question",
         title: "Which cache?",
         description: "The agent asks which cache to use.",
         context: { type: "object" },
         fields: { cache: "string" },
-      },
-      () => undefined,
+      }),
     );
+    session.holdDecision(2, () => undefined);
     session.apply(
       session.log.append("agent.unmanaged", ROOT_PATH, {
         reason: "The fake adapter cannot be governed.",
       }),
     );
-    session.apply(
-      session.log.append("daemon.stopped", undefined, { reason: "test" }),
-    );
+    const stopped = session.log.append("daemon.stopped", undefined, {
+      reason: "test",
+    });
+    session.apply(stopped);
     session.apply(
       session.log.append("session.paused", undefined, {
         reason: "tokens",
@@ -131,7 +137,7 @@ describe("the Markdown export of a session", () => {
     expect(markdown).toContain("- Pending items: 2");
     expect(markdown).toContain("- Unmanaged: yes");
     expect(markdown).toContain("- Paused: tokens since");
-    expect(markdown).toContain("- Interrupted at: ");
+    expect(markdown).toContain(`- Interrupted at: ${stopped.ts}`);
 
     // The conversation with the root: the user message and the final reply.
     expect(markdown).toContain("## Conversation with the root");
@@ -158,7 +164,7 @@ describe("the Markdown export of a session", () => {
     // The worktree and the pending items.
     expect(markdown).toContain("## Worktrees");
     expect(markdown).toContain("branch `wagvobot/s/worker`");
-    expect(markdown).toContain("`/var/tmp/wagvobot-s/worker`");
+    expect(markdown).toContain("`/tmp/wagvobot-s/worker`");
     expect(markdown).toContain("## Pending items");
     expect(markdown).toContain("Run rm -rf build");
     expect(markdown).toContain("- Options:");

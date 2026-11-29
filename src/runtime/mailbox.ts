@@ -69,6 +69,16 @@ export interface MailArrival {
 }
 
 /**
+ * The mail of a mailbox as callers outside the kernel read it.
+ */
+export interface MailboxViewState {
+  /** The mail that has not been read. */
+  readonly unread: readonly Readonly<MailItem>[];
+  /** The number of the last piece of mail. */
+  readonly counter: number;
+}
+
+/**
  * The mailbox of one agent.
  */
 export class Mailbox {
@@ -78,32 +88,30 @@ export class Mailbox {
   readonly #state: MailboxState;
   /** The waits for the next piece of mail. */
   readonly #waiters = new Set<() => void>();
-  /** The clock the arrival time of a piece of mail comes from. */
-  readonly #clock: Clock;
 
   /**
    * Builds a view of a mailbox.
    *
    * @param path - The canonical path of the owner.
-   * @param clock - The clock the arrival time of a piece of mail comes from.
-   * @param state - The kernel state to read and fold; a fresh one by default.
+   * @param _clock - Kept for the callers of the old mailbox; time now comes
+   *   from the events.
+   * @param state - The kernel state to read; a fresh one by default.
    */
   constructor(
     path: string,
-    clock: Clock = systemClock,
+    _clock: Clock = systemClock,
     state: MailboxState = { unread: [], counter: 0 },
   ) {
     this.path = path;
-    this.#clock = clock;
     this.#state = state;
   }
 
   /**
-   * The state the mailbox folds.
+   * The state the mailbox folds, for reading only.
    *
-   * @returns The folded data the mailbox reads and writes.
+   * @returns The folded data the mailbox reads.
    */
-  get state(): MailboxState {
+  get state(): MailboxViewState {
     return this.#state;
   }
 
@@ -114,78 +122,6 @@ export class Mailbox {
    */
   get unreadCount(): number {
     return this.#state.unread.length;
-  }
-
-  /**
-   * The number the next piece of mail would get.
-   *
-   * @returns The number.
-   */
-  nextId(): number {
-    return this.#state.counter + 1;
-  }
-
-  /**
-   * Puts a piece of mail into the mailbox without an event.
-   *
-   * @param kind - The kind of the mail.
-   * @param payload - What the mail carries.
-   * @param recipientBusy - Whether the owner is executing a turn.
-   * @returns The piece of mail that was put in.
-   */
-  post(kind: MailKind, payload: unknown, recipientBusy: boolean): MailItem {
-    return this.receive(
-      this.#item(
-        kind,
-        payload,
-        recipientBusy,
-        this.nextId(),
-        this.#clock.timestamp(),
-      ),
-    );
-  }
-
-  /**
-   * Builds a piece of mail.
-   *
-   * @param kind - The kind of the mail.
-   * @param payload - What the mail carries.
-   * @param recipientBusy - Whether the owner is executing a turn.
-   * @param id - The number the piece gets.
-   * @param at - When the piece arrived.
-   * @returns The piece of mail.
-   */
-  #item(
-    kind: MailKind,
-    payload: unknown,
-    recipientBusy: boolean,
-    id: number,
-    at: string,
-  ): MailItem {
-    const rule = MAIL_RULES[kind];
-    return {
-      id,
-      kind,
-      payload,
-      at,
-      atBoundary: recipientBusy,
-      wakes: !recipientBusy && rule.wakesWhenIdle,
-      read: false,
-    };
-  }
-
-  /**
-   * Puts a piece of mail into the mailbox.
-   *
-   * @param item - The piece of mail.
-   * @returns The piece of mail that was put in.
-   */
-  receive(item: MailItem): MailItem {
-    const stored: MailItem = { ...item, read: false };
-    this.#state.counter = Math.max(this.#state.counter, stored.id);
-    this.#state.unread.push(stored);
-    this.notify();
-    return stored;
   }
 
   /**
@@ -225,31 +161,11 @@ export class Mailbox {
   }
 
   /**
-   * Takes the mail that has not been read and marks it as read.
-   *
-   * @returns The pieces of mail, in the order they arrived.
-   */
-  drain(): MailItem[] {
-    const items = this.#state.unread.splice(0, this.#state.unread.length);
-    for (const item of items) item.read = true;
-    return items;
-  }
-
-  /**
    * The mail that has not been read, without taking it.
    *
    * @returns The pieces of mail.
    */
   peek(): MailItem[] {
     return [...this.#state.unread];
-  }
-
-  /**
-   * Puts pieces of mail back, so that they survive a restart (FR-C-3).
-   *
-   * @param items - The pieces of mail to restore.
-   */
-  restore(items: readonly MailItem[]): void {
-    for (const item of items) this.receive(item);
   }
 }
