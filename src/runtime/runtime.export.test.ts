@@ -2,13 +2,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { matchPermissionOptions } from "./acp/adapter.js";
 import { RuntimeFacade } from "./runtime.js";
 import type { Session } from "./session.js";
 import { createRuntimeState } from "./state.js";
+import { createScriptedState } from "./testing/scripted-runtime.js";
 import { ROOT_PATH } from "./tree.js";
-import { projectRoot } from "../config.js";
-import type { AgentAdapter } from "./types.js";
 
 const directories: string[] = [];
 
@@ -17,28 +15,6 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-/**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @returns A stand-in for a real agent.
- */
-function fakeAdapter(): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-      ],
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
 
 /**
  * Waits for the authoritative message of an agent to be written.
@@ -69,11 +45,7 @@ describe("the Markdown export of a session", () => {
   it("holds every section of FR-U-11 with its content", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-export-"));
     directories.push(directory);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter());
+    const { state } = createScriptedState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",

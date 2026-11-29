@@ -3,14 +3,17 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readAgentRecords, writeAgentRecords } from "./agent-record.js";
-import { matchPermissionOptions } from "./acp/adapter.js";
 import { SNAPSHOT_NAME } from "./events.js";
 import { projectRoot } from "../config.js";
 import { createProbeCache, writeProbeCache } from "./probe/cache.js";
 import { recoverState, cmdlineMatches } from "./recovery.js";
 import { RuntimeFacade } from "./runtime.js";
 import { createRuntimeState } from "./state.js";
-import type { AgentAdapter } from "./types.js";
+import {
+  createScriptedState,
+  scriptedAdapter,
+} from "./testing/scripted-runtime.js";
+import type { FakeAgentTraceEntry } from "./testing/fake-agent.js";
 import type { AgentHandle } from "./session.js";
 import type { ProbeReport } from "./probe/types.js";
 import type { RuntimeState } from "./state.js";
@@ -56,31 +59,8 @@ interface FakeHandleBehaviours {
   readonly kill?: () => void;
 }
 
-/**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @param mode - The behaviour of the scripted agent.
- * @param trace - Where the agent writes what it receives.
- * @returns A stand-in for a real agent, driven by the mode.
- */
-function fakeAdapter(mode = "", trace?: string): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-        ...(mode ? [mode] : []),
-      ],
-      ...(trace ? { env: { WAGVOBOT_FAKE_AGENT_TRACE: trace } } : {}),
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
+/** The messages each scripted agent recorded, by the trace it was given. */
+const traces = new Map<string, FakeAgentTraceEntry[]>();
 
 /**
  * A resident state with the scripted agent behind codex.
@@ -93,14 +73,19 @@ function stateWithFake(
   directory: string,
   options: FakeStateOptions = {},
 ): RuntimeState {
-  const state = createRuntimeState({
+  const trace = options.trace;
+  if (trace !== undefined) traces.set(trace, []);
+  const { state } = createScriptedState({
     configDir: directory,
-    ...(options.withAgents === false ? {} : { withAgents: true }),
+    withAgents: options.withAgents !== false,
+    ...(options.mode ? { mode: options.mode } : {}),
+    ...(trace === undefined
+      ? {}
+      : {
+          onTrace: (entry: FakeAgentTraceEntry) =>
+            traces.get(trace)?.push(entry),
+        }),
   });
-  state.registry.addCustom(
-    "codex",
-    fakeAdapter(options.mode ?? "", options.trace),
-  );
   return state;
 }
 
@@ -139,14 +124,10 @@ function markResumeSupported(state: RuntimeState, kind = "codex"): void {
  * @returns The recorded entries.
  */
 function readTrace(trace: string): { method: string; params: unknown }[] {
-  try {
-    return readFileSync(trace, "utf-8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { method: string; params: unknown });
-  } catch {
-    return [];
-  }
+  return (traces.get(trace) ?? []).map((entry) => ({
+    method: entry.method,
+    params: entry.params,
+  }));
 }
 
 /**
@@ -584,12 +565,9 @@ describe("an agent that cannot be governed (FR-P-2)", () => {
 
   it("marks the session unmanaged when the mode cannot be confirmed", async () => {
     const directory = scratch();
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
+    const { state } = createScriptedState({ configDir: directory });
     state.registry.addCustom("codex", {
-      ...fakeAdapter(""),
+      ...scriptedAdapter(),
       askFirst: { source: "mode", modeId: "workspace-write" },
     });
     const session = await state.sessions.create({

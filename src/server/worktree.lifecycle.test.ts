@@ -2,7 +2,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -11,44 +10,22 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runGit } from "../runtime/git-environment.js";
 import { RuntimeFacade } from "../runtime/runtime.js";
-import { createRuntimeState, type RuntimeState } from "../runtime/state.js";
+import type { RuntimeState } from "../runtime/state.js";
 import type { Session } from "../runtime/session.js";
-import { projectRoot } from "../config.js";
+import { createScriptedState } from "../runtime/testing/scripted-runtime.js";
+import type { FakeAgentTraceEntry } from "../runtime/testing/fake-agent.js";
 import { HOST_TOOLS, type HostToolDefinition } from "./host-tools.js";
-import { matchPermissionOptions } from "../runtime/acp/adapter.js";
-import type { AgentAdapter } from "../runtime/types.js";
 
 const directories: string[] = [];
+
+/** The messages each scripted agent recorded, by the trace it was given. */
+const traces = new Map<string, FakeAgentTraceEntry[]>();
 
 afterEach(() => {
   for (const directory of directories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-/**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @param tracePath - Where the agent writes the messages it receives.
- * @returns A stand-in for a real agent.
- */
-function fakeAdapter(tracePath?: string): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-      ],
-      ...(tracePath ? { env: { WAGVOBOT_FAKE_AGENT_TRACE: tracePath } } : {}),
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
 
 /**
  * A fresh directory for a test.
@@ -107,11 +84,13 @@ async function harness(prefix: string, trace = false): Promise<Harness> {
   const directory = scratch(prefix);
   const workspace = await gitRepository(directory);
   const tracePath = path.join(directory, "agent-trace.jsonl");
-  const state = createRuntimeState({
+  traces.set(tracePath, []);
+  const { state } = createScriptedState({
     configDir: path.join(directory, "state"),
-    withAgents: true,
+    ...(trace
+      ? { onTrace: (entry) => traces.get(tracePath)?.push(entry) }
+      : {}),
   });
-  state.registry.addCustom("codex", fakeAdapter(trace ? tracePath : undefined));
   const session = await state.sessions.create({
     agentKind: "codex",
     workspace,
@@ -339,10 +318,10 @@ describe("the flow of a worktree (FR-W-2, FR-W-3, FR-W-5, FR-W-6, FR-S-7)", () =
     const child = await spawnWorktree(session, "worker");
 
     // The agent was opened with the worktree as its working directory.
-    const entries = readFileSync(tracePath, "utf-8")
-      .split("\n")
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line) as { method: string; params: unknown });
+    const entries = (traces.get(tracePath) ?? []).map((entry) => ({
+      method: entry.method,
+      params: entry.params,
+    }));
     const opened = entries.filter((entry) => entry.method === "session/new");
     expect(
       opened.some(

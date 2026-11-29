@@ -2,13 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentRuntime } from "./agents.js";
-import { matchPermissionOptions } from "./acp/adapter.js";
-import { SessionManager } from "./session.js";
-import { createRuntimeState } from "./state.js";
-import { WorktreeManager } from "./worktree.js";
-import { projectRoot } from "../config.js";
-import type { AgentAdapter } from "./types.js";
+import type { SessionManager } from "./session.js";
+import { createScriptedState } from "./testing/scripted-runtime.js";
 
 const directories: string[] = [];
 
@@ -17,30 +12,6 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-/**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @param mode - The behaviour of the scripted agent.
- * @returns A stand-in for a real agent, driven by the mode.
- */
-function fakeAdapter(mode: string): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-        ...(mode ? [mode] : []),
-      ],
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
 
 /**
  * A session with a scripted agent behind it.
@@ -54,14 +25,11 @@ async function sessionWithAgent(mode: string): Promise<{
 }> {
   const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-turn-"));
   directories.push(directory);
-  const state = createRuntimeState({ configDir: directory });
-  state.registry.addCustom("codex", fakeAdapter(mode));
-  const runtime = new AgentRuntime({
-    state,
-    worktrees: new WorktreeManager(directory),
+  const { state } = createScriptedState({
+    configDir: directory,
+    ...(mode ? { mode } : {}),
   });
   const manager = state.sessions;
-  manager.setStarter(runtime.starter());
   const session = await manager.create({
     agentKind: "codex",
     workspace: directory,

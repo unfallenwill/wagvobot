@@ -3,15 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decisionOfQuestion } from "./agents.js";
-import { matchPermissionOptions } from "./acp/adapter.js";
 import { messageTextOf } from "./acp/events.js";
 import type { PendingItem } from "./decisions.js";
 import type { EventRecord } from "./events.js";
 import { ROOT_PATH } from "./tree.js";
 import type { Session } from "./session.js";
-import { createRuntimeState, type RuntimeState } from "./state.js";
-import { projectRoot } from "../config.js";
-import type { AgentAdapter } from "./types.js";
+import { createScriptedState } from "./testing/scripted-runtime.js";
+import type { RuntimeState } from "./state.js";
 
 const directories: string[] = [];
 
@@ -56,30 +54,6 @@ const LIFECYCLE_TYPES = new Set([
 ]);
 
 /**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @param mode - The behaviour of the scripted agent.
- * @returns A stand-in for a real agent.
- */
-function fakeAdapter(mode: string): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-        ...(mode ? [mode] : []),
-      ],
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
-
-/**
  * A session with the scripted agent behind it.
  *
  * @returns The state and the session.
@@ -90,8 +64,7 @@ async function sessionWithFakeAgent(): Promise<{
 }> {
   const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-events-"));
   directories.push(directory);
-  const state = createRuntimeState({ configDir: directory, withAgents: true });
-  state.registry.addCustom("codex", fakeAdapter(""));
+  const { state } = createScriptedState({ configDir: directory });
   const session = await state.sessions.create({
     agentKind: "codex",
     workspace: directory,
