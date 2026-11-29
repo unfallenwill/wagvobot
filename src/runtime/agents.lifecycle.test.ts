@@ -104,6 +104,34 @@ describe("a turn of an agent", () => {
     await manager.stop(session.id);
   });
 
+  it("records why a prompt that failed returned", async () => {
+    const { manager, session } = await sessionWithAgent("");
+    const child = await session.spawn("/root", "child", "do the thing");
+    if (!("path" in child)) return;
+    await vi.waitFor(() => {
+      expect(session.tree.get(child.path)?.status).toBe("completed");
+    });
+    await session.handles.get(child.path)?.send("@crash");
+    const returned = session.log
+      .readAll()
+      .filter(
+        (event) =>
+          event.type === "agent.prompt.returned" && event.agent === child.path,
+      )
+      .at(-1);
+    expect(returned?.data).toMatchObject({
+      reason: "process_exited",
+      status: "crashed",
+    });
+    const exited = session.log
+      .readAll()
+      .find(
+        (event) => event.type === "agent.exited" && event.agent === child.path,
+      );
+    expect(exited?.data).toMatchObject({ reason: "the process exited" });
+    await manager.stop(session.id);
+  });
+
   it("refuses to spawn when the tree is at its depth limit", async () => {
     const { manager, session } = await sessionWithAgent("");
     const child = await session.spawn("/root", "child", "do the thing");

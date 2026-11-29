@@ -943,6 +943,29 @@ describe("the edges of spawning", () => {
     expect(session.tree.get("/root/child")?.status).toBe("errored");
   });
 
+  it("records the errored status of a start that fails", async () => {
+    const directory = scratch();
+    const state = createRuntimeState({ configDir: directory });
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: directory,
+    });
+    state.sessions.setStarter({
+      start: async () => {
+        throw new Error("the agent exploded");
+      },
+    });
+    const failed = await session.spawn("/root", "child", "do it");
+    expect("code" in failed && failed.code).toBe("start_failed");
+    const status = session.log
+      .readAll()
+      .find(
+        (event) =>
+          event.type === "agent.status" && event.agent === "/root/child",
+      );
+    expect(status?.data).toMatchObject({ status: "errored" });
+  });
+
   it("queues the task when there is no layer to start agents", async () => {
     const directory = scratch();
     const state = createRuntimeState({ configDir: directory });
