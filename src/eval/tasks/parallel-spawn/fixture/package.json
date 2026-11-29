@@ -1,0 +1,8 @@
+{
+  "name": "eval-fixture-parallel-spawn",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node verify.mjs"
+  }
+}

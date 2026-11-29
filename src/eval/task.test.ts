@@ -16,9 +16,10 @@ import {
 const TASKS_ROOT = path.join(projectRoot(), "src", "eval", "tasks");
 
 describe("the tasks of the evaluation layer", () => {
-  it("loads the three tasks that ship with the repository", () => {
+  it("loads the four tasks that ship with the repository", () => {
     expect(listTasks(TASKS_ROOT)).toEqual([
       "failing-test",
+      "parallel-spawn",
       "small-change",
       "two-unrelated-edits",
     ]);
