@@ -25,6 +25,7 @@
     "deps": "dependency-cruiser --config .dependency-cruiser.cjs src scripts",
     "eval": "tsx src/cli.ts eval",
     "check:system-apis": "node scripts/check-system-apis.mjs",
+    "check:state-writes": "node scripts/check-state-writes.mjs",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "gate": "npm run format:check && npm run lint && npm run docs:lint && npm run complexity && npm run deps && npm run check:system-apis && npm run typecheck && npm run test:coverage && npm run build",
