@@ -101,12 +101,29 @@ describe("system notes", () => {
     expect(
       systemNoteOf(event(5, "agent.unmanaged", "/root", { reason: "no mode" })),
     ).toContain("no mode");
-    expect(systemNoteOf(event(6, "permission.requested", "/root"))).toContain(
-      "permission request",
-    );
+    expect(
+      systemNoteOf(event(6, "permission.requested", "/root")),
+    ).toBeUndefined();
     expect(systemNoteOf(event(7, "permission.decided", "/root"))).toContain(
       "answered",
     );
+    expect(
+      systemNoteOf(
+        event(7, "permission.decided", "/root", { decidedBy: "user" }),
+      ),
+    ).toContain("answered");
+    expect(
+      systemNoteOf(
+        event(7, "permission.decided", "/root", { decidedBy: "rule" }),
+      ),
+    ).toBeUndefined();
+    expect(
+      systemNoteOf(
+        event(7, "permission.decided", "/root", {
+          decidedBy: "collaboration tool",
+        }),
+      ),
+    ).toBeUndefined();
     expect(systemNoteOf(event(8, "agent.message", "/root"))).toBeUndefined();
   });
 
@@ -125,9 +142,6 @@ describe("system notes", () => {
     );
     expect(systemNoteOf(event(5, "agent.unmanaged", "/root"))).toContain(
       "no reason given",
-    );
-    expect(systemNoteOf(event(6, "permission.requested", undefined))).toContain(
-      "an agent",
     );
     expect(systemNoteOf(event(7, "permission.decided", undefined))).toContain(
       "an agent",
