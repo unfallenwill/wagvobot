@@ -28,7 +28,7 @@
     "check:state-writes": "node scripts/check-state-writes.mjs",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "gate": "npm run format:check && npm run lint && npm run docs:lint && npm run complexity && npm run deps && npm run check:system-apis && npm run typecheck && npm run test:coverage && npm run build",
+    "gate": "npm run format:check && npm run lint && npm run docs:lint && npm run complexity && npm run deps && npm run check:system-apis && npm run check:state-writes && npm run typecheck && npm run test:coverage && npm run build",
     "prepare": "husky",
     "docs:lint": "eslint .",
     "events:md": "tsx scripts/events-doc.ts"

@@ -49,8 +49,8 @@
  * refactor, design section 2) and the test-only helpers under
  * `src/runtime/testing/**`. No production file is excluded.
  *
- * Run it with `npm run check:state-writes`. It is not part of `npm run gate`
- * yet: the baseline is non-zero, and S-6 drives it to zero and wires it in.
+ * Run it with `npm run check:state-writes`; it is part of `npm run gate`, and
+ * the kernel is the only place a state write may happen.
  *
  * @file The state-write check for the kernel boundary.
  */
