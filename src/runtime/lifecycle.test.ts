@@ -708,6 +708,15 @@ describe("the edges of the graceful stop", () => {
       fakeHandle("/root/child", {
         close: () => new Promise<void>(() => {}),
         kill: () => {
+          throw "gone";
+        },
+      }),
+    );
+    session.handles.set(
+      "/root/other",
+      fakeHandle("/root/other", {
+        close: () => new Promise<void>(() => {}),
+        kill: () => {
           otherKilled = true;
         },
       }),
@@ -718,17 +727,12 @@ describe("the edges of the graceful stop", () => {
     expect(otherKilled).toBe(true);
     expect(session.handles.size).toBe(0);
     expect(session.metadata.state).toBe("idle");
-    expect(
-      session.log
-        .readAll()
-        .some(
-          (event) =>
-            event.type === "agent.exited" &&
-            event.agent === "/root" &&
-            event.data.reason ===
-              "The agent could not be killed: no such process",
-        ),
-    ).toBe(true);
+    const reasons = session.log
+      .readAll()
+      .filter((event) => event.type === "agent.exited")
+      .map((event) => event.data.reason);
+    expect(reasons).toContain("The agent could not be killed: no such process");
+    expect(reasons).toContain("The agent could not be killed: gone");
   });
 
   it("leaves an ended session alone and keeps an unknown record status", async () => {

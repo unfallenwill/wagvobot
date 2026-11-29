@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Clock } from "../runtime/ports/clock.js";
 import { systemClock } from "../runtime/port-defaults/index.js";
 import { OUTPUT_LIMIT_CHARS, runVerification } from "./verify.js";
 
@@ -70,6 +71,56 @@ describe("the verification command", () => {
     expect(result.signal).not.toBeNull();
   });
 
+  it("kills the child directly when killing its process group fails", async () => {
+    const realKill = process.kill.bind(process);
+    const kill = vi
+      .spyOn(process, "kill")
+      .mockImplementation((pid: number, signal?: string | number) => {
+        if (pid < 0) throw new Error("no such process group");
+        return realKill(pid, signal);
+      });
+    try {
+      const result = await runNode("setTimeout(() => {}, 30_000)", 200);
+      expect(result.timedOut).toBe(true);
+      expect(result.passed).toBe(false);
+      expect(result.signal).toBe("SIGKILL");
+      expect(
+        kill.mock.calls.some(
+          ([pid, signal]) =>
+            typeof pid === "number" && pid < 0 && signal === "SIGKILL",
+        ),
+      ).toBe(true);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it("settles when the time box closes before the process starts", async () => {
+    const cancelled: unknown[] = [];
+    const clock: Clock = {
+      now: () => Date.now(),
+      timestamp: () => new Date().toISOString(),
+      schedule: (callback: () => void) => {
+        callback();
+        return { id: "immediate" };
+      },
+      cancel: (handle) => {
+        cancelled.push(handle.id);
+      },
+    };
+    const result = await runVerification({
+      command: path.join(cwd, "no-such-command"),
+      args: [],
+      cwd,
+      timeoutMs: 0,
+      clock,
+    });
+    expect(result.timedOut).toBe(true);
+    expect(result.passed).toBe(false);
+    expect(result.exitCode).toBeNull();
+    expect(cancelled).toEqual(["immediate"]);
+  });
+
   it("reports a command that cannot be started", async () => {
     const result = await runVerification({
       command: path.join(cwd, "no-such-command"),
@@ -78,6 +129,10 @@ describe("the verification command", () => {
       timeoutMs: 1000,
       clock: systemClock,
     });
+    // A failed spawn emits `error` and then `close`; `close` arrives in the
+    // close-callbacks phase, after a turn of the loop. Wait a timer turn so
+    // the second settle always goes through the same guard.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(result.passed).toBe(false);
     expect(result.exitCode).toBeNull();
     expect(result.stderr.length).toBeGreaterThan(0);
