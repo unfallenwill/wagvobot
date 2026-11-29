@@ -215,6 +215,49 @@ describe("the host tools refuse what is not there", () => {
     expect(reasons.at(-1)).toContain("the handle vanished");
   });
 
+  it("discards a worktree the session no longer records", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
+    directories.push(directory);
+    const state = createRuntimeState({ configDir: directory });
+    const facade = new RuntimeFacade(state);
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: os.tmpdir(),
+    });
+    session.apply(
+      session.log.append("agent.worktree", "/root", {
+        action: "create",
+        branch: "wagvobot/s/auth",
+        path: "/tmp/wt",
+      }),
+    );
+    // The tree still carries the worktree, but the session's record of it is
+    // gone, so the discard has nothing to remove.
+    session.removeWorktree("/tmp/wt");
+    const worktree = HOST_TOOLS.find((tool) => tool.name === "agent_worktree");
+    const answer = await worktree?.call(
+      { session_id: session.id, path: "/root", action: "discard" },
+      facade,
+    );
+    expect(answer?.isError).toBeUndefined();
+    expect(answer?.structured).toMatchObject({
+      path: "/root",
+      discarded: true,
+      removed: false,
+      branch: "wagvobot/s/auth",
+    });
+    const discarded = session.log
+      .readAll()
+      .filter((event) => event.type === "agent.worktree")
+      .at(-1);
+    expect(discarded?.data).toMatchObject({
+      action: "discard",
+      branch: "wagvobot/s/auth",
+      path: "/tmp/wt",
+    });
+    expect(discarded?.data.removed).toBeUndefined();
+  });
+
   it("answers a question of a user with the fields", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
     directories.push(directory);
