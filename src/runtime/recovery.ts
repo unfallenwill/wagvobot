@@ -167,10 +167,10 @@ export function recoverState(
     const sessionDir = path.join(directory, id);
     const metadata = readSnapshot(sessionDir);
     if (!metadata) continue;
-    const log = new EventLog(sessionDir);
+    const log = new EventLog(sessionDir, state.clock);
     const events = log.readAll();
     const active = metadata.state !== "ended";
-    const interruptedAt = new Date().toISOString();
+    const interruptedAt = state.clock.timestamp();
     const limits = { ...DEFAULT_LIMITS, ...metadata.limits };
     const session = state.sessions.restore(
       id,

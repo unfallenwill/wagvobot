@@ -50,6 +50,7 @@ import type {
 } from "./session.js";
 import { judgePermission, type PermissionOutcome } from "./permissions.js";
 import { readReportedUsage } from "./limits.js";
+import type { TimerHandle } from "./ports/clock.js";
 import {
   pendingOptions,
   type PendingAnswer,
@@ -110,6 +111,13 @@ export interface SpawnOutcome {
   /** Why the agent is unmanaged, when it is. */
   readonly reason?: string;
 }
+
+/**
+ * How long a failed turn waits for the exit of its process, in milliseconds.
+ *
+ * It is the window the five ten-millisecond probes used to cover.
+ */
+const EXIT_OBSERVE_MS = 50;
 
 /**
  * What one turn has streamed so far, for its authoritative final message.
@@ -389,6 +397,7 @@ export class AgentRuntime {
       shutdown: adapter.shutdown,
       requestTimeoutMs: this.#turnTimeoutMs,
       initializeTimeoutMs: 180_000,
+      clock: this.#state.clock,
       onEvent: (event) => this.#observeEvent(event, intent.path, session, log),
       onPermissionRequest: async (request) =>
         this.#answerPermission(request, session, intent.path),
@@ -474,6 +483,7 @@ export class AgentRuntime {
       shutdown: adapter.shutdown,
       requestTimeoutMs: this.#turnTimeoutMs,
       initializeTimeoutMs: 180_000,
+      clock: this.#state.clock,
       onEvent: (event) => this.#observeEvent(event, intent.path, session, log),
       onPermissionRequest: async (request) =>
         this.#answerPermission(request, session, intent.path),
@@ -817,7 +827,7 @@ export class AgentRuntime {
   ): void {
     if (!session) return;
     const pid = connection.pid;
-    const at = new Date().toISOString();
+    const at = this.#state.clock.timestamp();
     const record: AgentProcessRecord = {
       path: intent.path,
       kind: String(intent.kind),
@@ -864,7 +874,7 @@ export class AgentRuntime {
             status: "shutdown",
             pid: undefined,
             pgid: undefined,
-            lastActivityAt: new Date().toISOString(),
+            lastActivityAt: this.#state.clock.timestamp(),
           });
         }
       },
@@ -936,7 +946,8 @@ export class AgentRuntime {
     session.tracker.beginTurn(path);
     const limit = session.tracker.limits.turnTimeoutMs;
     let timedOut = false;
-    const timer = setTimeout(() => {
+    let timer: TimerHandle | undefined;
+    timer = this.#state.clock.schedule(() => {
       timedOut = true;
       void connection.cancel(sessionId).catch(() => undefined);
     }, limit);
@@ -948,7 +959,7 @@ export class AgentRuntime {
     } catch {
       failed = true;
     } finally {
-      clearTimeout(timer);
+      if (timer !== undefined) this.#state.clock.cancel(timer);
       session.tracker.endTurn(path);
       session.tracker.endWait(path);
     }
@@ -1061,14 +1072,23 @@ export class AgentRuntime {
    *
    * The stream of an agent can fail a turn before the exit of the process is
    * seen. The state of the turn must not depend on that ordering (FR-T-15).
+   * The wait ends as soon as the connection reports the exit, and is bounded
+   * by the same overall window the probes used to cover.
    *
    * @param connection - The connection whose turn failed.
    */
   async #observeExit(connection: AcpConnection): Promise<void> {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      if (connection.exited) return;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    if (connection.exited) return;
+    await new Promise<void>((resolve) => {
+      // Both events are harmless to repeat: cancelling a timer that has
+      // already run and resolving the promise a second time do nothing.
+      const finish = (): void => {
+        this.#state.clock.cancel(timer);
+        resolve();
+      };
+      const timer = this.#state.clock.schedule(finish, EXIT_OBSERVE_MS);
+      void connection.exitSeen.then(finish);
+    });
   }
 
   /**

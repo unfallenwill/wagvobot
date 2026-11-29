@@ -705,10 +705,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
         );
       }
       const mailbox = context.session.mailbox(context.identity.agentPath);
-      const deadline = Date.now() + asked;
-      while (mailbox.unreadCount === 0 && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
+      await context.session.waitForMail(context.identity.agentPath, asked);
       const items = mailbox.drain();
       if (items.length > 0) {
         context.session.log.append(

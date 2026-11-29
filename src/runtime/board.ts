@@ -20,6 +20,8 @@
  */
 import type { EventRecord } from "./events.js";
 import type { EventData, EventKey } from "./kernel/events/registry.js";
+import { systemClock } from "./port-defaults/index.js";
+import type { Clock } from "./ports/clock.js";
 
 /** The channels every session starts with (FR-B-3, A-5). */
 export const DEFAULT_CHANNELS: readonly string[] = ["general", "runtime"];
@@ -231,8 +233,8 @@ export interface BoardEventSink {
 export interface BoardOptions {
   /** Where the events go; leave it out for a replay or a unit test. */
   readonly sink?: BoardEventSink;
-  /** The clock, so that the tests can decide what time it is. */
-  readonly now?: () => number;
+  /** The clock the time of a post comes from. */
+  readonly clock?: Clock;
 }
 
 /**
@@ -464,8 +466,8 @@ export class Board {
   readonly #subscriptions = new Map<string, SubscriptionState>();
   /** Where the events go, when the board writes them. */
   readonly #sink: BoardEventSink | undefined;
-  /** The clock, so that the tests can decide what time it is. */
-  readonly #now: () => number;
+  /** The clock the time of a post comes from. */
+  readonly #clock: Clock;
   /** The number of the last post. */
   #counter = 0;
 
@@ -480,7 +482,7 @@ export class Board {
    */
   constructor(options: BoardOptions = {}) {
     this.#sink = options.sink;
-    this.#now = options.now ?? Date.now;
+    this.#clock = options.clock ?? systemClock;
   }
 
   /**
@@ -1235,7 +1237,7 @@ export class Board {
    * @returns The time.
    */
   #timestamp(): string {
-    return new Date(this.#now()).toISOString();
+    return this.#clock.timestamp();
   }
 }
 

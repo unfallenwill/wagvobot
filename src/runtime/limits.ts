@@ -17,6 +17,7 @@ import {
   type SessionUsageReport,
   type UsageTotals,
 } from "./types.js";
+import { systemClock } from "./port-defaults/index.js";
 
 /**
  * The tracker of the limits and the usage of one session.
@@ -49,7 +50,7 @@ export class LimitTracker {
    */
   constructor(
     limits: Limits = { ...DEFAULT_LIMITS },
-    now: () => number = Date.now,
+    now: () => number = systemClock.now,
   ) {
     this.#limits = { ...limits };
     this.#now = now;

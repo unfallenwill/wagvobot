@@ -9,6 +9,8 @@
  *
  * @file The mailboxes of the agents and the delivery rules.
  */
+import { systemClock } from "./port-defaults/index.js";
+import type { Clock } from "./ports/clock.js";
 
 /**
  * The kinds of mail a mailbox holds (FR-C-1).
@@ -71,6 +73,16 @@ export interface MailItem {
 }
 
 /**
+ * A wait for the next piece of mail.
+ */
+export interface MailArrival {
+  /** Settles when mail arrives, or at once when there already is some. */
+  readonly promise: Promise<void>;
+  /** Stops the wait without waiting for mail. */
+  cancel(): void;
+}
+
+/**
  * The mailbox of one agent.
  */
 export class Mailbox {
@@ -80,14 +92,20 @@ export class Mailbox {
   readonly #unread: MailItem[] = [];
   /** The number of the last piece of mail. */
   #counter = 0;
+  /** The waits for the next piece of mail. */
+  readonly #waiters = new Set<() => void>();
+  /** The clock the arrival time of a piece of mail comes from. */
+  readonly #clock: Clock;
 
   /**
    * Builds the mailbox of an agent.
    *
    * @param path - The canonical path of the owner.
+   * @param clock - The clock the arrival time of a piece of mail comes from.
    */
-  constructor(path: string) {
+  constructor(path: string, clock: Clock = systemClock) {
     this.path = path;
+    this.#clock = clock;
   }
 
   /**
@@ -114,13 +132,50 @@ export class Mailbox {
       id: this.#counter,
       kind,
       payload,
-      at: new Date().toISOString(),
+      at: this.#clock.timestamp(),
       atBoundary: recipientBusy,
       wakes: !recipientBusy && rule.wakesWhenIdle,
       read: false,
     };
     this.#unread.push(item);
+    this.#notifyArrival();
     return item;
+  }
+
+  /**
+   * Waits for the next piece of mail.
+   *
+   * The wait settles as soon as mail is put into the mailbox, so a caller
+   * does not have to poll. It settles at once when there already is unread
+   * mail.
+   *
+   * @returns The wait, with the way to stop it.
+   */
+  waitForArrival(): MailArrival {
+    if (this.#unread.length > 0) {
+      return { promise: Promise.resolve(), cancel: () => undefined };
+    }
+    let settle!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const waiter = (): void => settle();
+    this.#waiters.add(waiter);
+    return {
+      promise,
+      cancel: () => {
+        this.#waiters.delete(waiter);
+      },
+    };
+  }
+
+  /**
+   * Wakes every wait that is still waiting.
+   */
+  #notifyArrival(): void {
+    const waiters = [...this.#waiters];
+    this.#waiters.clear();
+    for (const waiter of waiters) waiter();
   }
 
   /**
@@ -153,5 +208,6 @@ export class Mailbox {
       this.#counter = Math.max(this.#counter, item.id);
       this.#unread.push({ ...item, read: false });
     }
+    if (items.length > 0) this.#notifyArrival();
   }
 }

@@ -32,6 +32,8 @@ import {
   type EventData,
   type EventKey,
 } from "./kernel/events/registry.js";
+import { systemClock } from "./port-defaults/index.js";
+import type { Clock } from "./ports/clock.js";
 import type { SessionMetadata } from "./types.js";
 
 /** The name of the event log inside the session directory. */
@@ -120,14 +122,18 @@ export class EventLog {
   #seq: number;
   /** The file descriptor of the log. */
   #fd: number | null = null;
+  /** The clock every timestamp of the log comes from. */
+  readonly #clock: Clock;
 
   /**
    * Opens the log of a session, creating it when it is not there yet.
    *
    * @param directory - The directory of the session.
+   * @param clock - The clock the event timestamps come from.
    */
-  constructor(directory: string) {
+  constructor(directory: string, clock: Clock = systemClock) {
     this.directory = directory;
+    this.#clock = clock;
     this.file = path.join(directory, EVENT_LOG_NAME);
     createPrivateDirectory(directory);
     if (!existsSync(this.file)) {
@@ -167,7 +173,7 @@ export class EventLog {
     this.#seq += 1;
     const event: EventRecord = {
       seq: this.#seq,
-      ts: new Date().toISOString(),
+      ts: this.#clock.timestamp(),
       type,
       ...(agent ? { agent } : {}),
       data,

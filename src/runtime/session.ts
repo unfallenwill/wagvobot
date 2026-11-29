@@ -12,7 +12,6 @@
  *
  * @file The session manager of the wagvobot runtime.
  */
-import { randomUUID } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import {
@@ -48,6 +47,9 @@ import {
   type AgentNode,
 } from "./tree.js";
 import { runGitSync } from "./git-environment.js";
+import { systemClock, systemRandom } from "./port-defaults/index.js";
+import type { Clock, TimerHandle } from "./ports/clock.js";
+import type { RandomSource } from "./ports/random.js";
 import { WorktreeManager, type WorktreeInfo } from "./worktree.js";
 
 /**
@@ -247,7 +249,7 @@ export class Session {
   /** The identifier the session is known by. */
   readonly id: string;
   /** The tree of the agents. */
-  readonly tree = new AgentTree();
+  readonly tree: AgentTree;
   /** The mailboxes of the agents, by their canonical path. */
   readonly mailboxes = new Map<string, Mailbox>();
   /** The limits and the usage of the session. */
@@ -257,7 +259,7 @@ export class Session {
   /** The message board of the session (FR-B-1..FR-B-7). */
   readonly board: Board;
   /** The items that wait for the user. */
-  readonly decisions = new DecisionQueue();
+  readonly decisions: DecisionQueue;
   /** The layer that starts the agents of this session. */
   readonly starter: AgentStarter | undefined;
   /** What the interface shows about the session. */
@@ -306,7 +308,9 @@ export class Session {
   readonly handles = new Map<string, AgentHandle>();
   /** When each agent last did something, for the idle unload (FR-R-6). */
   readonly lastActivity = new Map<string, number>();
-  /** The clock, so that the tests can decide what time it is. */
+  /** The clock of every timestamp of the session. */
+  readonly #clock: Clock;
+  /** The clock as a plain function, for the idle unload. */
   readonly #now: () => number;
   /** How many agent processes the whole daemon runs (A-1). */
   readonly #globalAlive: () => number;
@@ -321,7 +325,7 @@ export class Session {
    * @param log - Where the events of the session are written.
    * @param limits - The limits it starts with.
    * @param starter - The layer that starts the agents, when there is one.
-   * @param now - The clock, so that the tests can decide what time it is.
+   * @param clock - The clock every timestamp of the session comes from.
    * @param global - The process counts of the whole daemon (A-1).
    */
   constructor(
@@ -330,7 +334,7 @@ export class Session {
     log: EventLog,
     limits: Limits,
     starter?: AgentStarter,
-    now: () => number = Date.now,
+    clock: Clock = systemClock,
     global: GlobalAdmission = {
       alive: () => 0,
       limit: () => Number.POSITIVE_INFINITY,
@@ -339,13 +343,16 @@ export class Session {
     this.id = id;
     this.metadata = metadata;
     this.log = log;
-    this.board = new Board({ sink: log, now });
-    this.tracker = new LimitTracker(limits, now);
+    this.#clock = clock;
+    this.tree = new AgentTree(clock);
+    this.board = new Board({ sink: log, clock });
+    this.tracker = new LimitTracker(limits, () => clock.now());
+    this.decisions = new DecisionQueue(clock);
     this.starter = starter;
-    this.#now = now;
+    this.#now = () => clock.now();
     this.#globalAlive = global.alive;
     this.#globalLimit = global.limit;
-    this.mailboxes.set(ROOT_PATH, new Mailbox(ROOT_PATH));
+    this.mailboxes.set(ROOT_PATH, new Mailbox(ROOT_PATH, clock));
   }
 
   /**
@@ -357,9 +364,38 @@ export class Session {
   mailbox(path: string): Mailbox {
     const known = this.mailboxes.get(path);
     if (known) return known;
-    const created = new Mailbox(path);
+    const created = new Mailbox(path, this.#clock);
     this.mailboxes.set(path, created);
     return created;
+  }
+
+  /**
+   * Waits for mail to reach a mailbox, or for the timeout to run out.
+   *
+   * The wait is woken by the mailbox itself rather than by polling: the time
+   * it takes from the mail being posted to this call returning does not
+   * depend on a polling interval.
+   *
+   * @param path - The canonical path of the agent.
+   * @param timeoutMs - How long to wait, in milliseconds.
+   */
+  async waitForMail(path: string, timeoutMs: number): Promise<void> {
+    const mailbox = this.mailbox(path);
+    if (mailbox.unreadCount > 0) return;
+    const arrival = mailbox.waitForArrival();
+    let timer!: TimerHandle;
+    await new Promise<void>((resolve) => {
+      // The two events are harmless to repeat: cancelling a timer that has
+      // already run, dropping a wait that has already settled and resolving
+      // the promise a second time all do nothing.
+      const finish = (): void => {
+        this.#clock.cancel(timer);
+        arrival.cancel();
+        resolve();
+      };
+      timer = this.#clock.schedule(finish, timeoutMs);
+      void arrival.promise.then(finish);
+    });
   }
 
   /**
@@ -498,7 +534,7 @@ export class Session {
     this.metadata = {
       ...this.metadata,
       state,
-      updatedAt: new Date().toISOString(),
+      updatedAt: this.#clock.timestamp(),
       ...(error ? { error } : {}),
     };
     this.log.append("session.state", undefined, {
@@ -521,7 +557,7 @@ export class Session {
       ...this.metadata,
       unmanaged: true,
       unmanagedReason: reason,
-      updatedAt: new Date().toISOString(),
+      updatedAt: this.#clock.timestamp(),
     };
     this.log.append("agent.unmanaged", ROOT_PATH, { reason });
     this.writeSnapshot();
@@ -591,7 +627,7 @@ export class Session {
       "session_set_limits to continue, or end the session.";
     const pause: SessionPause = {
       reason,
-      since: new Date(this.#now()).toISOString(),
+      since: this.#clock.timestamp(),
       summary,
     };
     this.metadata = { ...this.metadata, paused: pause };
@@ -827,8 +863,10 @@ export interface SessionManagerOptions {
   readonly configDir: string;
   /** The layer that starts the agents, when there is one. */
   readonly starter?: AgentStarter;
-  /** The clock, so that the tests can decide what time it is. */
-  readonly now?: () => number;
+  /** The clock every timestamp of the manager comes from. */
+  readonly clock?: Clock;
+  /** The source of the random identifiers of the sessions. */
+  readonly random?: RandomSource;
   /** Looks a kind of agent up, to enforce the unmanaged rule (FR-P-2). */
   readonly resolveKind?: (
     kind: string,
@@ -860,8 +898,10 @@ export class SessionManager {
   /** The layer that starts the agents, when there is one. */
   starter: AgentStarter | undefined;
 
-  /** The clock, so that the tests can decide what time it is. */
-  readonly #now: () => number;
+  /** The clock every timestamp of the manager comes from. */
+  readonly #clock: Clock;
+  /** The source of the random identifiers of the sessions. */
+  readonly #random: RandomSource;
   /** The sessions that are open, by their id. */
   readonly #sessions = new Map<string, Session>();
   /** Looks a kind of agent up, to enforce the unmanaged rule (FR-P-2). */
@@ -885,7 +925,8 @@ export class SessionManager {
   constructor(options: SessionManagerOptions) {
     this.#configDir = options.configDir;
     this.starter = options.starter;
-    this.#now = options.now ?? Date.now;
+    this.#clock = options.clock ?? systemClock;
+    this.#random = options.random ?? systemRandom;
     this.#resolveKind = options.resolveKind;
     this.#globalProcessLimit =
       options.globalProcessLimit ?? Number.POSITIVE_INFINITY;
@@ -963,7 +1004,7 @@ export class SessionManager {
     createPrivateDirectory(this.directory);
     const directory = path.join(this.directory, id);
     createPrivateDirectory(directory);
-    const log = new EventLog(directory);
+    const log = new EventLog(directory, this.#clock);
     const limits: Limits = { ...DEFAULT_LIMITS, ...input.limits };
     const git = readWorkspaceGitState(input.workspace);
     const metadata = this.#metadataFor(id, input, limits, adapter, git);
@@ -973,7 +1014,7 @@ export class SessionManager {
       log,
       limits,
       this.starter,
-      this.#now,
+      this.#clock,
       this.#globalAdmission(),
     );
     this.#sessions.set(id, session);
@@ -1107,8 +1148,8 @@ export class SessionManager {
       agentKind: input.agentKind,
       workspace: input.workspace,
       state: "starting",
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: this.#clock.timestamp(),
+      updatedAt: this.#clock.timestamp(),
       pendingCount: 0,
       gitRepository: git.gitRepository,
       ...(git.branch === undefined ? {} : { branch: git.branch }),
@@ -1124,8 +1165,8 @@ export class SessionManager {
    * @returns The id.
    */
   #newId(): string {
-    const stamp = this.#now().toString(36);
-    const noise = randomUUID().slice(0, 8);
+    const stamp = this.#clock.now().toString(36);
+    const noise = this.#random.uuid().slice(0, 8);
     return `s-${stamp}-${noise}`;
   }
 
@@ -1317,7 +1358,7 @@ export class SessionManager {
     }
     session.handles.clear();
     session.decisions.answerAll({});
-    const interruptedAt = new Date(this.#now()).toISOString();
+    const interruptedAt = this.#clock.timestamp();
     for (const node of session.tree.list()) {
       if (!ALIVE_STATUSES.includes(node.status)) continue;
       session.tree.setStatus(node.path, "interrupted");
@@ -1350,17 +1391,17 @@ export class SessionManager {
     timeoutMs: number,
   ): Promise<boolean> {
     if (handles.length === 0) return false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer!: TimerHandle;
     const closed = Promise.all(
       handles.map(([, handle]) => handle.close().catch(() => undefined)),
     ).then(() => false);
     const timeout = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(true), timeoutMs);
+      timer = this.#clock.schedule(() => resolve(true), timeoutMs);
     });
     try {
       return await Promise.race([closed, timeout]);
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
+      this.#clock.cancel(timer);
     }
   }
 
@@ -1412,7 +1453,7 @@ export class SessionManager {
       log,
       limits,
       this.starter,
-      this.#now,
+      this.#clock,
       this.#globalAdmission(),
     );
     this.#sessions.set(id, session);
@@ -1459,7 +1500,7 @@ export class SessionManager {
     session.metadata = {
       ...session.metadata,
       interrupted: false,
-      updatedAt: new Date(this.#now()).toISOString(),
+      updatedAt: this.#clock.timestamp(),
     };
     session.writeSnapshot();
     return { resumed: true, mode: "load" };
@@ -1537,7 +1578,7 @@ export class SessionManager {
       ...session.metadata,
       interrupted: false,
       resumeMode: mode,
-      updatedAt: new Date(this.#now()).toISOString(),
+      updatedAt: this.#clock.timestamp(),
     };
     session.log.append("agent.status", ROOT_PATH, { status: "completed" });
     session.log.append("agent.resumed", ROOT_PATH, { mode });
@@ -1609,7 +1650,7 @@ export class SessionManager {
    * @param now - The current time, for the tests.
    * @returns The canonical paths of the agents that were unloaded.
    */
-  async unloadIdleAgents(now: number = this.#now()): Promise<string[]> {
+  async unloadIdleAgents(now: number = this.#clock.now()): Promise<string[]> {
     const unloaded: string[] = [];
     for (const session of this.#sessions.values()) {
       const window = this.idleUnloadWindow(session);

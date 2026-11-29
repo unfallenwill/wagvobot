@@ -14,6 +14,8 @@ import type {
   Limits,
   SpawnErrorCode,
 } from "./types.js";
+import { systemClock } from "./port-defaults/index.js";
+import type { Clock } from "./ports/clock.js";
 
 /**
  * The canonical path of the root of a session.
@@ -87,6 +89,17 @@ export function isValidTaskName(name: string): boolean {
 export class AgentTree {
   /** The agents of the tree, by their canonical path. */
   readonly #nodes = new Map<string, AgentNode>();
+  /** The clock the creation time of an agent comes from. */
+  readonly #clock: Clock;
+
+  /**
+   * Builds an empty tree.
+   *
+   * @param clock - The clock the creation time of an agent comes from.
+   */
+  constructor(clock: Clock = systemClock) {
+    this.#clock = clock;
+  }
 
   /**
    * Adds the root of the tree.
@@ -103,7 +116,7 @@ export class AgentTree {
       status: "pending_init",
       depth: 0,
       children: [],
-      createdAt: new Date().toISOString(),
+      createdAt: this.#clock.timestamp(),
     };
     this.#nodes.set(node.path, node);
     return node;
@@ -138,7 +151,7 @@ export class AgentTree {
       status: "pending_init",
       depth: parent.depth + 1,
       children: [],
-      createdAt: new Date().toISOString(),
+      createdAt: this.#clock.timestamp(),
     };
     this.#nodes.set(path, node);
     parent.children.push(path);

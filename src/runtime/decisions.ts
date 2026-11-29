@@ -11,6 +11,8 @@
  * @file The pending items of a session.
  */
 import type { PermissionMatcher, PermissionOptionView } from "./types.js";
+import { systemClock } from "./port-defaults/index.js";
+import type { Clock } from "./ports/clock.js";
 
 /**
  * What kind of thing waits for the user.
@@ -106,6 +108,17 @@ export class DecisionQueue {
   readonly #items = new Map<number, PendingItem>();
   /** The number of the last item. */
   #counter = 0;
+  /** The clock the arrival time of an item comes from. */
+  readonly #clock: Clock;
+
+  /**
+   * Builds an empty queue.
+   *
+   * @param clock - The clock the arrival time of an item comes from.
+   */
+  constructor(clock: Clock = systemClock) {
+    this.#clock = clock;
+  }
 
   /**
    * Puts an item into the queue.
@@ -122,7 +135,7 @@ export class DecisionQueue {
     const queued: PendingItem = {
       ...item,
       id: this.#counter,
-      at: new Date().toISOString(),
+      at: this.#clock.timestamp(),
       settle,
     };
     this.#items.set(queued.id, queued);

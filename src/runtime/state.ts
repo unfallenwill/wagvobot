@@ -22,6 +22,13 @@ import {
 } from "./config-file.js";
 import { AgentRuntime, type AgentConnectionFactory } from "./agents.js";
 import { SessionManager, type AgentStarter } from "./session.js";
+import {
+  clockWithNow,
+  systemClock,
+  systemRandom,
+} from "./port-defaults/index.js";
+import type { Clock } from "./ports/clock.js";
+import type { RandomSource } from "./ports/random.js";
 import { TokenStore } from "./tokens.js";
 import { WorktreeManager } from "./worktree.js";
 
@@ -78,6 +85,10 @@ export interface RuntimeStateOptions {
   readonly withAgents?: boolean;
   /** The clock, so that the tests can decide what time it is. */
   readonly now?: () => number;
+  /** The clock and timers of the runtime (design S-3). */
+  readonly clock?: Clock;
+  /** The source of the random identifiers and tokens of the runtime. */
+  readonly random?: RandomSource;
   /**
    * Builds the connection to an agent, when the runtime starts them.
    *
@@ -103,6 +114,10 @@ export interface RuntimeState {
   readonly probeCache: ProbeCache;
   /** The tokens of the agents that are running. */
   readonly tokens: TokenStore;
+  /** The clock every timestamp of the runtime comes from (design S-3). */
+  readonly clock: Clock;
+  /** The source of the random identifiers and tokens (design S-3). */
+  readonly random: RandomSource;
   /**
    * The URL of the `/agent` endpoint, when the daemon serves one.
    *
@@ -148,6 +163,22 @@ function addCustomAgents(registry: AgentRegistry, config: UserConfig): void {
 }
 
 /**
+ * The clock the runtime is set up with.
+ *
+ * A caller that names a clock gets it; a caller that still passes a `now`
+ * function keeps its time with the system timers; otherwise the system clock
+ * is used.
+ *
+ * @param options - How the state is set up.
+ * @returns The clock of the runtime.
+ */
+function clockFor(options: RuntimeStateOptions): Clock {
+  if (options.clock) return options.clock;
+  if (options.now) return clockWithNow(options.now);
+  return systemClock;
+}
+
+/**
  * Builds the resident state of the runtime.
  *
  * @param options - How the state is set up.
@@ -163,6 +194,8 @@ export function createRuntimeState(
   addCustomAgents(registry, config);
   const probeCache = createProbeCache(configDir);
   const worktrees = new WorktreeManager(configDir);
+  const clock = clockFor(options);
+  const random = options.random ?? systemRandom;
   const supportsResume = (kind: string): boolean => {
     const report = readProbeCache(probeCache, kind);
     return (
@@ -175,7 +208,8 @@ export function createRuntimeState(
   const sessions = new SessionManager({
     configDir,
     ...(options.starter ? { starter: options.starter } : {}),
-    ...(options.now ? { now: options.now } : {}),
+    clock,
+    random,
     resolveKind: (kind) => registry.get(kind),
     globalProcessLimit: globalProcessLimit(config),
     supportsResume,
@@ -186,7 +220,9 @@ export function createRuntimeState(
     config,
     registry,
     probeCache,
-    tokens: new TokenStore(),
+    tokens: new TokenStore(random),
+    clock,
+    random,
     sessions,
     worktrees,
     globalProcessLimit: globalProcessLimit(config),
