@@ -919,5 +919,9 @@ describe("the reducer of a whole log", () => {
     expect(folded.mailboxes.get("/other")?.unread[0]?.id).toBe(4);
     expect(folded.board.posts.size).toBe(1);
     expect(folded.tree.nodes.has(ROOT_PATH)).toBe(true);
+    const fallback = reduce([
+      event(1, "mail.posted", { kind: "message" }, "/root"),
+    ]);
+    expect(fallback.mailboxes.get("/root")?.unread).toHaveLength(1);
   });
 });
