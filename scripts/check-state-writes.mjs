@@ -22,8 +22,20 @@
  * mutators (`apply`, `append`, `addRoot`, `setStatus`, `post`, `receive`,
  * `recordUsage`, `addWithId`, `answer`, `subscribe` and the other names the
  * classes declare), and any method whose name starts with `record`, `mark`,
- * `set`, `add` or `remove`. A call of the session's own `apply` or
- * `applyLegacyUnread` is the fold entry and is a write as well.
+ * `set`, `add` or `remove`.
+ *
+ * Three things are allowed, and only these:
+ *
+ *   a) initializing a root field in a constructor (`this.tree = ...`), which
+ *      builds the state rather than rewriting it;
+ *   b) the one fold seam: calls to `session.apply(...)`, `this.apply(...)` and
+ *      `session.applyLegacyUnread(...)`, and the bodies of the `Session.apply`
+ *      and `Session.applyLegacyUnread` methods themselves, which delegate to
+ *      the kernel fold; and
+ *   c) `src/runtime/kernel/**`, where the fold lives.
+ *
+ * A direct fold beside the seam (`this.tree.apply(event)`) is not the entry,
+ * so it stays a hit: removing the seam raises the count rather than hiding it.
  *
  * Out of scope: runtime bookkeeping that is not event-sourced state. The
  * handles and processes of the running agents (`handles`, `AgentHandle`),
@@ -136,8 +148,20 @@ const CLASS_MUTATORS = {
 /** The prefixes of the mutators the state classes add over time. */
 const MUTATOR_PREFIXES = ["add", "mark", "record", "remove", "set"];
 
-/** The session methods that fold events into the state. */
+/** The session methods that fold events into the state (the seam). */
 const FOLD_METHODS = ["apply", "applyLegacyUnread"];
+
+/** The file that declares the one seam. */
+const SEAM_FILE = "src/runtime/session.ts";
+
+/** The header of a constructor, which may initialize a root field. */
+const CONSTRUCTOR_HEADER =
+  /^\s*(?:public\s+|protected\s+|private\s+)?constructor\s*\(/;
+
+/** The header of a seam method, from {@link FOLD_METHODS}. */
+const SEAM_HEADER = new RegExp(
+  `^\\s+(?:public\\s+)?(?:async\\s+)?(${FOLD_METHODS.join("|")})\\s*\\(`,
+);
 
 /** The assignment operators a state write uses. */
 const ASSIGNMENT = "(=(?!=|>)|\\+=|-=|\\|=|&=|\\?\\?=|\\|\\|=|&&=)";
@@ -257,11 +281,13 @@ function resolveAliases(lines, sessionFile) {
 /**
  * Builds the patterns of one file.
  *
+ * The fold calls are not patterns: the seam is allowed, and a direct fold
+ * beside it is caught by the ordinary method-call pattern.
+ *
  * @param aliases - The resolved aliases of the file.
- * @param sessionFile - Whether the file declares the `Session` class.
  * @returns The patterns the scan runs.
  */
-function buildPatterns(aliases, sessionFile) {
+function buildPatterns(aliases) {
   const names = [...aliases.keys()].map((name) =>
     name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );
@@ -298,12 +324,6 @@ function buildPatterns(aliases, sessionFile) {
         : undefined,
     deletion: new RegExp(
       `\\bdelete\\s+(?:${sessionRoot}|${thisRoot}${alias.length > 0 ? `|${NAME_START}${alias}` : ""})`,
-      "g",
-    ),
-    fold: new RegExp(
-      sessionFile
-        ? `(?:\\bsession|\\bthis)\\??\\.(${FOLD_METHODS.join("|")})\\s*\\(`
-        : `(?:\\bsession)\\??\\.(${FOLD_METHODS.join("|")})\\s*\\(`,
       "g",
     ),
   };
@@ -345,6 +365,113 @@ function isComment(line) {
     trimmed.startsWith("//") ||
     trimmed.startsWith("/*")
   );
+}
+
+/**
+ * The bodies of the declarations a header pattern names.
+ *
+ * The scan tracks braces from the header to its matching close; it is not a
+ * parser, so a brace inside a string could confuse it, but the current tree
+ * holds none in the bodies this reads.
+ *
+ * @param lines - The lines of the file.
+ * @param header - The pattern of the declaration header.
+ * @returns The inclusive line ranges, zero-based.
+ */
+function bodyRanges(lines, header) {
+  const ranges = [];
+  let start = 0;
+  while (start < lines.length) {
+    if (!header.test(lines[start])) {
+      start += 1;
+      continue;
+    }
+    const range = rangeOf(lines, start);
+    ranges.push(range);
+    start = range[1] + 1;
+  }
+  return ranges;
+}
+
+/**
+ * The state of one body scan.
+ *
+ * @returns A fresh state, at the header line.
+ */
+function freshScan() {
+  return {
+    parens: 0,
+    seenParen: false,
+    closedParens: false,
+    braces: 0,
+    inBody: false,
+    end: 0,
+  };
+}
+
+/**
+ * Whether a body scan has reached the closing brace.
+ *
+ * @param scan - The scan state.
+ * @returns Whether the body is over.
+ */
+function scanFinished(scan) {
+  return scan.inBody && scan.braces <= 0;
+}
+
+/**
+ * Tracks one character in the header or the body of a declaration.
+ *
+ * @param character - The character to read.
+ * @param scan - The scan state.
+ */
+function stepScan(character, scan) {
+  if (scan.inBody) {
+    if (character === "{") scan.braces += 1;
+    if (character === "}") scan.braces -= 1;
+    return;
+  }
+  if (character === "(") {
+    scan.parens += 1;
+    scan.seenParen = true;
+    return;
+  }
+  if (character === ")") {
+    scan.parens -= 1;
+    if (scan.seenParen && scan.parens === 0) scan.closedParens = true;
+    return;
+  }
+  if (character === "{" && scan.closedParens) {
+    scan.inBody = true;
+    scan.braces = 1;
+  }
+}
+
+/**
+ * The range from a declaration header to its closing brace.
+ *
+ * @param lines - The lines of the file.
+ * @param start - The zero-based line of the header.
+ * @returns The inclusive range, zero-based.
+ */
+function rangeOf(lines, start) {
+  const scan = { ...freshScan(), end: start };
+  while (scan.end < lines.length && !scanFinished(scan)) {
+    for (const character of lines[scan.end]) stepScan(character, scan);
+    if (!scanFinished(scan)) scan.end += 1;
+  }
+  return [start, scan.end];
+}
+
+/**
+ * Whether a line falls inside one of the ranges.
+ *
+ * @param index - The zero-based line number.
+ * @param ranges - The inclusive line ranges.
+ * @returns Whether the line is inside a range.
+ */
+function inRanges(index, ranges) {
+  return ranges.some(([start, end]) => index >= start && index <= end);
 }
 
 /**
@@ -420,10 +547,13 @@ function scanGetterCalls(line, index, add, patterns) {
  * @param add - The hit collector.
  * @param patterns - The assignment patterns.
  * @param aliases - The resolved aliases of the file.
+ * @param allowRootInit - Whether a bare root assignment is the constructor
+ *   initializing the field, which is allowed.
  */
-function scanAssignments(line, index, add, patterns, aliases) {
+function scanAssignments(line, index, add, patterns, aliases, allowRootInit) {
   for (const match of line.matchAll(patterns.rootAssignment)) {
     const root = match[1] ?? match[2];
+    if (allowRootInit && match[3] === "") continue;
     add(
       index,
       match.index,
@@ -458,21 +588,11 @@ function scanDeletions(line, index, add, pattern) {
 }
 
 /**
- * Scans the calls of the fold entry.
- *
- * @param line - The line to scan.
- * @param index - The zero-based line number.
- * @param add - The hit collector.
- * @param pattern - The fold pattern.
- */
-function scanFold(line, index, add, pattern) {
-  for (const match of line.matchAll(pattern)) {
-    add(index, match.index, `fold entry — ${match[1]}()`);
-  }
-}
-
-/**
  * Finds the writes of one file.
+ *
+ * A constructor may initialize a root field, and the two seam methods of the
+ * session may change the state through the kernel; those lines are allowed.
+ * Every other line is scanned.
  *
  * @param file - The path of the file.
  * @param text - The contents of the file.
@@ -482,7 +602,9 @@ function scanFile(file, text) {
   const lines = text.split("\n");
   const sessionFile = /(?:^|\n)\s*(?:export\s+)?class\s+Session\b/.test(text);
   const aliases = resolveAliases(lines, sessionFile);
-  const patterns = buildPatterns(aliases, sessionFile);
+  const patterns = buildPatterns(aliases);
+  const constructors = bodyRanges(lines, CONSTRUCTOR_HEADER);
+  const seams = file === SEAM_FILE ? bodyRanges(lines, SEAM_HEADER) : [];
   const hits = new Map();
   const add = (index, column, form) => {
     const key = `${index}:${column}`;
@@ -490,12 +612,19 @@ function scanFile(file, text) {
   };
   lines.forEach((line, index) => {
     if (isComment(line)) return;
+    if (inRanges(index, seams)) return;
     scanRootCalls(line, index, add, patterns.rootCall);
     scanAliasCalls(line, index, add, patterns.aliasCall, aliases);
     scanGetterCalls(line, index, add, patterns);
-    scanAssignments(line, index, add, patterns, aliases);
+    scanAssignments(
+      line,
+      index,
+      add,
+      patterns,
+      aliases,
+      inRanges(index, constructors),
+    );
     scanDeletions(line, index, add, patterns.deletion);
-    scanFold(line, index, add, patterns.fold);
   });
   return [...hits.values()];
 }
