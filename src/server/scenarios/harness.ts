@@ -26,6 +26,8 @@ import type { EventRecord } from "../../runtime/events.js";
 import { recoverState, type RecoveryReport } from "../../runtime/recovery.js";
 import type { Session } from "../../runtime/session.js";
 import { createRuntimeState, type RuntimeState } from "../../runtime/state.js";
+import type { Clock } from "../../runtime/ports/clock.js";
+import type { RandomSource } from "../../runtime/ports/random.js";
 import {
   createScriptedDriver,
   type ScriptedDriver,
@@ -54,6 +56,10 @@ export interface ScenarioOptions {
   readonly limits?: Partial<Limits>;
   /** The title of the session. */
   readonly title?: string;
+  /** The clock the scenario runs on; the system clock when it is absent. */
+  readonly clock?: Clock;
+  /** The source of the random identifiers, when the scenario fixes one. */
+  readonly random?: RandomSource;
 }
 
 /**
@@ -257,6 +263,8 @@ export class Scenario {
       configDir: this.configDir,
       withAgents: true,
       driverFactory: this.driver.factory,
+      ...(this.options.clock ? { clock: this.options.clock } : {}),
+      ...(this.options.random ? { random: this.options.random } : {}),
     });
     state.registry.addCustom(SCENARIO_KIND, scriptedAdapter());
     return state;
