@@ -24,6 +24,7 @@ import {
   type InitializeOutcome,
 } from "./acp/connection.js";
 import { messageTextOf } from "./acp/events.js";
+import { whitelistedAgentEnvironment } from "./acp/agent-env.js";
 import { AGENT_TOOLS, agentDepth, agentToolsFor } from "./agent-tools.js";
 import type { EventData, EventKey } from "./kernel/events/registry.js";
 import {
@@ -48,7 +49,13 @@ import type {
   AgentStarter,
   Session,
 } from "./session.js";
-import { judgePermission, type PermissionOutcome } from "./permissions.js";
+import {
+  judgePermission,
+  judgeUnattendedPermission,
+  type PermissionContext,
+  type PermissionOutcome,
+  type PermissionRequestInput,
+} from "./permissions.js";
 import { readReportedUsage } from "./limits.js";
 import type { TimerHandle } from "./ports/clock.js";
 import {
@@ -390,10 +397,8 @@ export class AgentRuntime {
     const connection = await this.#driverFactory({
       command: adapter.launch.argv,
       cwd: intent.cwd,
-      env: {
-        ...adapter.launch.env,
-        [AGENT_TOKEN_VARIABLE]: token,
-      },
+      env: this.#agentEnvironment(adapter, token),
+      envOnly: this.#state.cleanEnvironment,
       shutdown: adapter.shutdown,
       requestTimeoutMs: this.#turnTimeoutMs,
       initializeTimeoutMs: 180_000,
@@ -476,10 +481,8 @@ export class AgentRuntime {
     const connection = await this.#driverFactory({
       command: adapter.launch.argv,
       cwd: worktree?.path ?? intent.cwd,
-      env: {
-        ...adapter.launch.env,
-        [AGENT_TOKEN_VARIABLE]: token,
-      },
+      env: this.#agentEnvironment(adapter, token),
+      envOnly: this.#state.cleanEnvironment,
       shutdown: adapter.shutdown,
       requestTimeoutMs: this.#turnTimeoutMs,
       initializeTimeoutMs: 180_000,
@@ -1177,27 +1180,89 @@ export class AgentRuntime {
     }
     const enriched = withToolCall(request, toolCall);
     const decision = this.#judge(enriched, session, agentPath, adapter);
-    const optionId = decision.optionId;
-    if (optionId !== undefined) {
+    if (decision.optionId === undefined) {
+      return this.#settleUnresolved(
+        session,
+        enriched,
+        agentPath,
+        adapter,
+        decision,
+        requestSeq,
+      );
+    }
+    session?.log.append("permission.decided", agentPath, {
+      requestId: null,
+      rule: decision.rule,
+      option: decision.optionId,
+      answer: null,
+      decidedBy: this.#decider(),
+      cause: requestSeq,
+    });
+    session?.postRuntimeSummary(
+      `The permission request "${enriched.title}" of ${agentPath} was approved automatically by the rule "${decision.rule}".`,
+      undefined,
+      agentPath,
+    );
+    return { outcome: "selected", optionId: decision.optionId };
+  }
+
+  /**
+   * Who decided a request that the engine approved.
+   *
+   * The interactive runtime credits the rule; an unattended run credits the
+   * policy, because the rule is only the part of the policy that matched.
+   *
+   * @returns The decider for the event log.
+   */
+  #decider(): "rule" | "unattended policy" {
+    return this.#state.permissionPolicy === "unattended"
+      ? "unattended policy"
+      : "rule";
+  }
+
+  /**
+   * Settles a request the engine did not approve.
+   *
+   * In an unattended run the request is refused at once, because nobody is
+   * watching it (design section 6, FR-E-3). In an interactive run it waits
+   * for the user, unless there is no session to queue it on.
+   *
+   * @param session - The session the agent belongs to.
+   * @param request - The permission request of the agent.
+   * @param agentPath - The canonical path of the agent.
+   * @param adapter - The adapter of the kind of agent.
+   * @param decision - What the engine decided.
+   * @param requestSeq - The sequence number of the request event.
+   * @returns What the agent is told.
+   */
+  #settleUnresolved(
+    session: Session | undefined,
+    request: PermissionRequest,
+    agentPath: string,
+    adapter: AgentAdapter | undefined,
+    decision: PermissionOutcome,
+    requestSeq: number | undefined,
+  ): PermissionDecision | Promise<PermissionDecision> {
+    if (this.#state.permissionPolicy === "unattended") {
       session?.log.append("permission.decided", agentPath, {
         requestId: null,
         rule: decision.rule,
-        option: optionId,
+        option: null,
         answer: null,
-        decidedBy: "rule",
+        decidedBy: "unattended policy",
         cause: requestSeq,
       });
       session?.postRuntimeSummary(
-        `The permission request "${enriched.title}" of ${agentPath} was approved automatically by the rule "${decision.rule}".`,
-        undefined,
+        `The permission request "${request.title}" of ${agentPath} was denied by the unattended policy: ${decision.reason}.`,
+        requestSeq,
         agentPath,
       );
-      return { outcome: "selected", optionId };
+      return { outcome: "cancelled" };
     }
     if (!session) return { outcome: "cancelled" };
     return this.#awaitDecision(
       session,
-      enriched,
+      request,
       agentPath,
       adapter,
       decision,
@@ -1217,6 +1282,27 @@ export class AgentRuntime {
   }
 
   /**
+   * The environment an agent process is started with.
+   *
+   * The daemon hands the agent the daemon's environment with the adapter's
+   * variables on top. An evaluation run hands it only the whitelisted
+   * variables, the adapter's own variables and the token (A-42).
+   *
+   * @param adapter - The adapter of the kind of agent.
+   * @param token - The token the agent reaches the collaboration server with.
+   * @returns The environment of the process.
+   */
+  #agentEnvironment(adapter: AgentAdapter, token: string): NodeJS.ProcessEnv {
+    const base = this.#state.cleanEnvironment
+      ? {
+          ...whitelistedAgentEnvironment(process.env),
+          ...adapter.launch.env,
+        }
+      : { ...adapter.launch.env };
+    return { ...base, [AGENT_TOKEN_VARIABLE]: token };
+  }
+
+  /**
    * Runs the permission engine on one request (FR-P-3, FR-P-4).
    *
    * @param request - The permission request the agent sent.
@@ -1231,30 +1317,58 @@ export class AgentRuntime {
     agentPath: string,
     adapter: AgentAdapter | undefined,
   ): PermissionOutcome {
-    return judgePermission(
-      {
-        agentPath,
-        kind: request.kind ?? "",
-        title: request.title,
-        rawInput: request.rawInput,
-        options: request.options,
+    const input: PermissionRequestInput = {
+      agentPath,
+      kind: request.kind ?? "",
+      title: request.title,
+      rawInput: request.rawInput,
+      options: request.options,
+    };
+    const context = this.#permissionContext(session, agentPath, adapter);
+    return this.#state.permissionPolicy === "unattended"
+      ? judgeUnattendedPermission(input, context)
+      : judgePermission(input, context);
+  }
+
+  /**
+   * Builds the context the engine judges a request in.
+   *
+   * @param session - The session the agent belongs to.
+   * @param agentPath - The canonical path of the agent.
+   * @param adapter - The adapter of the kind of agent.
+   * @returns The scope, the rules and the matcher.
+   */
+  #permissionContext(
+    session: Session | undefined,
+    agentPath: string,
+    adapter: AgentAdapter | undefined,
+  ): PermissionContext {
+    return {
+      scope: { workingDirectory: this.#workingDirectoryOf(session, agentPath) },
+      rules: {
+        allow: this.#state.config.permissions.allow,
+        ask: this.#state.config.permissions.ask,
+        deny: this.#state.config.permissions.deny,
       },
-      {
-        // A worktree agent may only write inside its own worktree (FR-W-2,
-        // FR-P-4); the rest of the session shares the working directory.
-        scope: {
-          workingDirectory:
-            session?.tree.get(agentPath)?.worktree?.path ??
-            session?.metadata.workspace ??
-            "/",
-        },
-        rules: {
-          allow: this.#state.config.permissions.allow,
-          ask: this.#state.config.permissions.ask,
-          deny: this.#state.config.permissions.deny,
-        },
-        matchPermission: adapter?.mapPermission ?? (() => "unrecognised"),
-      },
+      matchPermission: adapter?.mapPermission ?? (() => "unrecognised"),
+    };
+  }
+
+  /**
+   * The directory an agent may work in.
+   *
+   * A worktree agent may only write inside its own worktree (FR-W-2,
+   * FR-P-4); the rest of the session shares the working directory.
+   *
+   * @param session - The session the agent belongs to.
+   * @param agentPath - The canonical path of the agent.
+   * @returns The working directory of the agent.
+   */
+  #workingDirectoryOf(session: Session | undefined, agentPath: string): string {
+    return (
+      session?.tree.get(agentPath)?.worktree?.path ??
+      session?.metadata.workspace ??
+      "/"
     );
   }
 
@@ -1342,6 +1456,23 @@ export class AgentRuntime {
         ? {}
         : { requestedSchema: request.requestedSchema }),
     });
+    if (this.#state.permissionPolicy === "unattended") {
+      // An evaluation run has nobody to answer a question, so the policy
+      // declines it at once and records who declined it (design section 6,
+      // FR-E-3).
+      session.log.append("question.decided", agentPath, {
+        requestId: null,
+        action: "decline",
+        decidedBy: "unattended policy",
+        cause: requested.seq,
+      });
+      session.postRuntimeSummary(
+        `The question "${title}" of ${agentPath} was declined by the unattended policy.`,
+        requested.seq,
+        agentPath,
+      );
+      return Promise.resolve({ action: "decline" });
+    }
     // A turn that waits for the user is not working (A-15).
     session.tracker.beginWait(agentPath);
     return new Promise((resolve) => {

@@ -30,6 +30,7 @@ import {
 import type { Clock } from "./ports/clock.js";
 import type { RandomSource } from "./ports/random.js";
 import { TokenStore } from "./tokens.js";
+import type { PermissionPolicy } from "./permissions.js";
 import { WorktreeManager } from "./worktree.js";
 
 /**
@@ -90,6 +91,21 @@ export interface RuntimeStateOptions {
   /** The source of the random identifiers and tokens of the runtime. */
   readonly random?: RandomSource;
   /**
+   * How a request the rules do not settle is decided (design S-4).
+   *
+   * The daemon keeps the default, `interactive`, where the request waits for
+   * the user. An evaluation run sets `unattended`, where the policy decides
+   * and nobody is asked.
+   */
+  readonly permissionPolicy?: PermissionPolicy;
+  /**
+   * Whether an agent is given only the whitelisted environment.
+   *
+   * The daemon leaves it off, so the agent inherits the environment of the
+   * daemon. An evaluation run sets it on (design section 6, A-42).
+   */
+  readonly cleanEnvironment?: boolean;
+  /**
    * Builds the connection to an agent, when the runtime starts them.
    *
    * A scripted run passes a factory that answers with an in-process
@@ -118,6 +134,19 @@ export interface RuntimeState {
   readonly clock: Clock;
   /** The source of the random identifiers and tokens (design S-3). */
   readonly random: RandomSource;
+  /**
+   * How a request the rules do not settle is decided (design S-4).
+   *
+   * `interactive` asks the user; `unattended` applies the policy of the
+   * evaluation runs and asks nobody.
+   */
+  readonly permissionPolicy: PermissionPolicy;
+  /**
+   * Whether an agent is given only the whitelisted environment (A-42).
+   *
+   * False on the daemon and the interactive path; true in an evaluation run.
+   */
+  readonly cleanEnvironment: boolean;
   /**
    * The URL of the `/agent` endpoint, when the daemon serves one.
    *
@@ -223,6 +252,8 @@ export function createRuntimeState(
     tokens: new TokenStore(random),
     clock,
     random,
+    permissionPolicy: options.permissionPolicy ?? "interactive",
+    cleanEnvironment: options.cleanEnvironment === true,
     sessions,
     worktrees,
     globalProcessLimit: globalProcessLimit(config),

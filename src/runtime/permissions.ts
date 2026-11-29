@@ -104,6 +104,15 @@ export interface PermissionOutcome {
 }
 
 /**
+ * How a permission request that no rule settles is decided (design S-4).
+ *
+ * `interactive` is the daemon's behaviour: the request waits for the user.
+ * `unattended` is the evaluation behaviour: the runtime decides by the
+ * boundary of design section 6 and never asks.
+ */
+export type PermissionPolicy = "interactive" | "unattended";
+
+/**
  * The commands that only read.
  */
 const READ_COMMANDS: readonly string[] = [
@@ -1079,6 +1088,315 @@ export function judgePermission(
     approved: true,
     rule,
     reason: `every command of the line is on the list: ${segments.join(" | ")}`,
+    optionId: mapping.allowOnce,
+  };
+}
+
+/**
+ * Whether a token names a path that leaves the working directory.
+ *
+ * A relative token stays inside the scope by construction, so only the
+ * absolute forms and the forms that climb out of it are resolved.
+ *
+ * @param token - One token of a command line.
+ * @returns Whether the token could reach outside the working directory.
+ */
+function climbsOutOfScope(token: string): boolean {
+  if (token.startsWith("~")) return true;
+  if (path.isAbsolute(token)) return true;
+  return token.split(/[\\/]/).includes("..");
+}
+
+/**
+ * The first target of a command line that lies outside the working scope.
+ *
+ * The rules of the engine approve a read of any path, because the
+ * interactive boundary leaves that to the user. The unattended boundary of
+ * design section 6 is stricter: every path the agent names, read or written,
+ * must be inside the working directory.
+ *
+ * @param command - The command line of the request.
+ * @param scope - The directory the agent may work in.
+ * @returns The first target outside the scope, or null when all of them are
+ *   inside it.
+ */
+function outsideScopeTarget(command: string, scope: string): string | null {
+  for (const segment of splitCommand(command)) {
+    for (const token of tokenize(segment)) {
+      if (token.startsWith("-") || token.includes("=")) continue;
+      if (!climbsOutOfScope(token)) continue;
+      if (!isInsideScope(expandPath(token), scope)) return token;
+    }
+  }
+  return null;
+}
+
+/**
+ * The path a token names, resolved against the working scope.
+ *
+ * @param target - The token of the command line.
+ * @param scope - The directory the agent may work in.
+ * @returns An absolute path.
+ */
+function scopePath(target: string, scope: string): string {
+  const expanded = expandPath(target);
+  return path.isAbsolute(expanded) ? expanded : path.join(scope, expanded);
+}
+
+/**
+ * The decision about a delete that names its targets.
+ *
+ * Design section 6 puts a delete of a target inside the working directory in
+ * scope. The interactive engine always asks about a delete (FR-P-4); the
+ * unattended policy clears only the ones that stay inside the scope and away
+ * from credentials and the hard-guarded paths.
+ *
+ * @param first - The command of the line.
+ * @param tokens - The tokens of the line.
+ * @param scope - The directory the agent may work in.
+ * @returns Whether the delete may run on its own, and why.
+ */
+function deleteInsideScope(
+  first: string,
+  tokens: readonly string[],
+  scope: string,
+): SegmentDecision {
+  const targets = tokens.slice(1).filter((token) => !token.startsWith("-"));
+  if (targets.length === 0) {
+    return {
+      approved: false,
+      rule: "delete",
+      reason: "the command deletes, but the target cannot be read",
+    };
+  }
+  for (const target of targets) {
+    if (isCredentialPath(target)) {
+      return {
+        approved: false,
+        rule: "credentials",
+        reason: `"${target}" holds a credential`,
+      };
+    }
+    if (!isInsideScope(scopePath(target, scope), scope)) {
+      return {
+        approved: false,
+        rule: "outside the working scope",
+        reason: `"${target}" is outside the working scope`,
+      };
+    }
+  }
+  return {
+    approved: true,
+    rule: "delete inside the working scope",
+    reason: `"${first}" deletes inside the working scope`,
+  };
+}
+
+/**
+ * The decision about a `find` that deletes.
+ *
+ * @param tokens - The tokens of the line.
+ * @param scope - The directory the agent may work in.
+ * @returns Whether the find may run on its own, and why.
+ */
+function findDeleteInsideScope(
+  tokens: readonly string[],
+  scope: string,
+): SegmentDecision {
+  const start = tokens[1];
+  if (start === undefined || start.startsWith("-")) {
+    return {
+      approved: false,
+      rule: "read files",
+      reason: "the find names no directory to search",
+    };
+  }
+  if (
+    isCredentialPath(start) ||
+    !isInsideScope(scopePath(start, scope), scope)
+  ) {
+    return {
+      approved: false,
+      rule: "outside the working scope",
+      reason: `"${start}" is outside the working scope`,
+    };
+  }
+  return {
+    approved: true,
+    rule: "delete inside the working scope",
+    reason: `the find deletes inside the working scope`,
+  };
+}
+
+/**
+ * The decision about a delete or a deleting find under the unattended policy.
+ *
+ * @param segment - One command of the line.
+ * @param scope - The directory the agent may work in.
+ * @returns The decision, or null when the segment is not a delete.
+ */
+function unattendedDeleteDecision(
+  segment: string,
+  scope: string,
+): SegmentDecision | null {
+  const tokens = tokenize(segment);
+  const first = tokens[0] ?? "";
+  if (DELETE_COMMANDS.includes(first)) {
+    return deleteInsideScope(first, tokens, scope);
+  }
+  if (first === "find" && tokens.includes("-delete")) {
+    return findDeleteInsideScope(tokens, scope);
+  }
+  return null;
+}
+
+/**
+ * Judges one command of a line under the unattended policy.
+ *
+ * @param segment - One command of the line.
+ * @param scope - The directory the agent may work in.
+ * @returns The decision and the rule that produced it.
+ */
+function unattendedSegmentDecision(
+  segment: string,
+  scope: string,
+): SegmentDecision {
+  return (
+    unattendedDeleteDecision(segment, scope) ??
+    judgeSegment(segment, { workingDirectory: scope })
+  );
+}
+
+/**
+ * Applies the working-scope boundary to an approved decision.
+ *
+ * @param decision - What the rules decided.
+ * @param command - The command line of the request.
+ * @param scope - The directory the agent may work in.
+ * @returns The decision, or a refusal when a path leaves the scope.
+ */
+function withScope(
+  decision: PermissionOutcome,
+  command: string,
+  scope: string,
+): PermissionOutcome {
+  if (!decision.approved) return decision;
+  const outside = outsideScopeTarget(command, scope);
+  if (outside === null) return decision;
+  return {
+    approved: false,
+    rule: "outside the working scope",
+    reason: `"${outside}" is outside the working scope`,
+  };
+}
+
+/**
+ * The refusal for a command line the policy cannot read, when there is one.
+ *
+ * @param command - The command line of the request.
+ * @param segments - The commands the line chains.
+ * @returns The refusal, or null when the line can be read.
+ */
+function unreadableUnattended(
+  command: string,
+  segments: readonly string[],
+): PermissionOutcome | null {
+  if (hasCommandSubstitution(command)) {
+    return {
+      approved: false,
+      rule: "command substitution",
+      reason: "a command substitution is always asked",
+    };
+  }
+  if (hasUnbalancedQuote(command)) {
+    return {
+      approved: false,
+      rule: "unreadable",
+      reason: "the command line has a quote that is left open",
+    };
+  }
+  if (hasUnknownOperator(command)) {
+    return {
+      approved: false,
+      rule: "unreadable",
+      reason: "the command line holds an operator the engine does not know",
+    };
+  }
+  if (segments.length === 0) {
+    return {
+      approved: false,
+      rule: "unreadable",
+      reason: "the command line holds no command",
+    };
+  }
+  return null;
+}
+
+/**
+ * Judges a permission request under the unattended policy (design S-4).
+ *
+ * The policy is the boundary of design section 6: a request that stays inside
+ * the working directory is approved once; a path outside it, the network, an
+ * unreadable command, an unrecognised request and a hard guard are refused.
+ * A delete is approved only when its targets are inside the scope, which the
+ * interactive engine would leave to the user. A refusal is final; the caller
+ * records it and tells the agent the request was cancelled.
+ *
+ * @param input - The request of the agent.
+ * @param context - The scope, the rules and the matcher.
+ * @returns The decision and the rule that produced it.
+ */
+export function judgeUnattendedPermission(
+  input: PermissionRequestInput,
+  context: PermissionContext,
+): PermissionOutcome {
+  const mapping = context.matchPermission(input.options);
+  if (mapping === "unrecognised") {
+    return {
+      approved: false,
+      rule: "unrecognised options",
+      reason:
+        "the options of the agent cannot be recognised, so the agent is unmanaged and nothing is approved",
+    };
+  }
+  const command = extractCommand(input.rawInput);
+  if (command.trim().length === 0) {
+    return {
+      approved: false,
+      rule: "unreadable",
+      reason: "the request carries no command that can be read",
+    };
+  }
+  const scope = context.scope.workingDirectory;
+  const userRule = userRuleDecision(command, context, mapping);
+  if (userRule) return withScope(userRule, command, scope);
+  const segments = splitCommand(command);
+  const unreadable = unreadableUnattended(command, segments);
+  if (unreadable) return unreadable;
+  let rule = "the default rules";
+  for (const segment of segments) {
+    const decision = unattendedSegmentDecision(segment, scope);
+    if (!decision.approved) {
+      return {
+        approved: false,
+        rule: decision.rule,
+        reason: `"${segment}": ${decision.reason}`,
+      };
+    }
+    rule = decision.rule;
+  }
+  const outside = outsideScopeTarget(command, scope);
+  if (outside !== null) {
+    return {
+      approved: false,
+      rule: "outside the working scope",
+      reason: `"${outside}" is outside the working scope`,
+    };
+  }
+  return {
+    approved: true,
+    rule,
+    reason: `every command of the line is inside the boundary: ${segments.join(" | ")}`,
     optionId: mapping.allowOnce,
   };
 }

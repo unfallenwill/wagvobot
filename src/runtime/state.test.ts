@@ -86,6 +86,10 @@ describe("the resident state", () => {
       "my-agent",
       "acp",
     ]);
+    expect(state.registry.get("my-agent")?.mapPermission([])).toBe(
+      "unrecognised",
+    );
+    expect(state.registry.get("my-agent")?.isInstalled({})).toBe(false);
   });
 });
 
@@ -121,5 +125,20 @@ describe("the edges of the resident state", () => {
       now: () => 42,
     });
     expect(state.sessions).toBeDefined();
+  });
+
+  it("takes the permission policy and the clean environment when they are given", () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-state-"));
+    directories.push(directory);
+    const defaults = createRuntimeState({ configDir: directory });
+    expect(defaults.permissionPolicy).toBe("interactive");
+    expect(defaults.cleanEnvironment).toBe(false);
+    const named = createRuntimeState({
+      configDir: directory,
+      permissionPolicy: "unattended",
+      cleanEnvironment: true,
+    });
+    expect(named.permissionPolicy).toBe("unattended");
+    expect(named.cleanEnvironment).toBe(true);
   });
 });

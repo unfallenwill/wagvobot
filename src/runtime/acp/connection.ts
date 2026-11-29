@@ -45,6 +45,7 @@ import {
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { DEFAULT_SHUTDOWN_PLAN } from "./adapter.js";
+import { launchEnvironment } from "./agent-env.js";
 import { toEvent } from "./events.js";
 import type {
   AcpEvent,
@@ -103,6 +104,14 @@ export interface AcpConnectionOptions {
   readonly cwd: string;
   /** The environment of the agent process, on top of the one of the daemon. */
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * Whether `env` is the whole environment of the agent.
+   *
+   * The daemon leaves it false, so the agent inherits the daemon's
+   * environment. An evaluation run sets it true, so that only the whitelisted
+   * environment and the adapter's own variables reach the agent.
+   */
+  readonly envOnly?: boolean;
   /** How long a request may take before it is given up on. */
   readonly requestTimeoutMs?: number;
   /** How long the handshake may take; the adapter of Codex is downloaded on
@@ -640,7 +649,7 @@ export class AcpConnection {
     }
     const child = spawn(command, options.command.slice(1), {
       cwd: options.cwd,
-      env: { ...process.env, ...options.env },
+      env: launchEnvironment(options.env, options.envOnly),
       stdio: ["pipe", "pipe", "pipe"],
       // The agent leads its own process group, so that one signal reaches the
       // launcher, the adapter and the agent itself (FR-L-7).
