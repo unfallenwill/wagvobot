@@ -36,6 +36,15 @@ export const DECIDED_BY = z
 export type DecidedBy = z.infer<typeof DECIDED_BY>;
 
 /**
+ * The kinds of side effect whose failure the runtime records (D-38).
+ *
+ * The event keeps the kind as a string, so a fifth kind needs no new event.
+ * The runtime uses this union so that the four kinds this step records cannot
+ * drift from the names the event documents.
+ */
+export type EffectKind = "resume" | "cancel" | "worktree" | "snapshot";
+
+/**
  * The payload of an ACP session update, kept as the agent sent it.
  *
  * The vendor fields the protocol does not know are part of the event log, so
@@ -263,6 +272,23 @@ export const EVENT_SCHEMAS = {
       thread: z.number().optional(),
     })
     .describe("An agent unsubscribed from a channel or a thread."),
+  "runtime.effect_failed": z
+    .object({
+      effect: z
+        .string()
+        .describe(
+          "Which kind of effect failed: resume, cancel, worktree or snapshot.",
+        ),
+      target: z
+        .string()
+        .describe(
+          "The agent path, session id or session directory the effect was for.",
+        ),
+      reason: z.string().describe("Why the effect failed."),
+    })
+    .describe(
+      "A side effect failed: which effect, for whom, and why (D-38). The kind is a string, so a fifth effect needs no new event.",
+    ),
   "message.user": z
     .object({ target: z.string(), text: z.string(), from: z.string() })
     .describe("The user sent a message to an agent."),

@@ -802,11 +802,14 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       const node = context.session.tree.get(target);
       if (!node) return failure(`There is no agent at ${target}.`);
       // The agent stays usable: the cancel stops the running turn, not the
-      // process, so the handle is kept.
+      // process, so the handle is kept. A rejected cancel is recorded as
+      // `runtime.effect_failed` and does not fail the tool (D-38).
       await context.session.handles
         .get(target)
         ?.interrupt()
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          context.session.recordEffectFailure("cancel", target, error, target);
+        });
       context.session.setAgentStatus(target, "interrupted");
       return success(`The agent ${target} was interrupted.`, { target });
     },

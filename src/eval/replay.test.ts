@@ -295,6 +295,19 @@ describe("the trace comparison", () => {
     ).toContain("/work/space");
   });
 
+  it("normalises a failed effect like any other event", () => {
+    const line = normaliseEvent(
+      ev(1, "runtime.effect_failed", {
+        effect: "worktree",
+        target: "/work/space/worktree",
+        reason: "git failed in /work/space",
+      }),
+      "/work/space",
+    );
+    expect(line).toContain("runtime.effect_failed");
+    expect(line).toContain("<workspace>");
+  });
+
   it("reports a longer recording and a longer replay", () => {
     const one = [ev(1, "agent.other", { text: "a" })];
     const two = [ev(1, "agent.other", { text: "a" }), ev(2, "agent.other", {})];

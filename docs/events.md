@@ -379,6 +379,16 @@ Fields:
 - `channel (optional)`
 - `thread (optional)`
 
+## `runtime.effect_failed`
+
+A side effect failed: which effect, for whom, and why (D-38). The kind is a string, so a fifth effect needs no new event.
+
+Fields:
+
+- `effect`
+- `target`
+- `reason`
+
 ## `message.user`
 
 The user sent a message to an agent.

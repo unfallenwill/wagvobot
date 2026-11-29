@@ -985,7 +985,9 @@ export class AgentRuntime {
     let timer: TimerHandle | undefined;
     timer = this.#state.clock.schedule(() => {
       timedOut = true;
-      void connection.cancel(sessionId).catch(() => undefined);
+      void connection.cancel(sessionId).catch((error: unknown) => {
+        session.recordEffectFailure("cancel", path, error, path);
+      });
     }, limit);
     let stopReason: string | undefined;
     let failed = false;

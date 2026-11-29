@@ -74,6 +74,8 @@ import {
   mailboxOf,
 } from "./kernel/mailbox.js";
 import type { SessionStateData } from "./kernel/session.js";
+import type { EffectKind } from "./kernel/events/registry.js";
+import { appendEffectFailure, effectFailureReason } from "./effect-failure.js";
 import { runGitSync } from "./git-environment.js";
 import { systemClock, systemRandom } from "./port-defaults/index.js";
 import type { Clock, TimerHandle } from "./ports/clock.js";
@@ -993,7 +995,9 @@ export class Session {
     this.apply(pausedEvent);
     this.postRuntimeSummary(summary, pausedEvent.seq);
     for (const handle of this.handles.values()) {
-      void handle.interrupt().catch(() => undefined);
+      void handle.interrupt().catch((error: unknown) => {
+        this.recordEffectFailure("cancel", handle.path, error, handle.path);
+      });
     }
     this.setState("paused");
     this.writeSnapshot();
@@ -1164,14 +1168,18 @@ export class Session {
       this.setAgentStatus(node.path, "running");
       return { path: node.path, status: "running" };
     } catch (error) {
-      this.setAgentStatus(node.path, "errored");
+      const reason = effectFailureReason(error);
       const code = (error as { code?: unknown }).code;
+      if (code === "worktree_unavailable") {
+        this.recordEffectFailure("worktree", node.path, error, node.path);
+      }
+      this.setAgentStatus(node.path, "errored");
       return {
         code:
           code === "worktree_unavailable"
             ? "worktree_unavailable"
             : "start_failed",
-        reason: error instanceof Error ? error.message : String(error),
+        reason,
       };
     }
   }
@@ -1188,9 +1196,43 @@ export class Session {
   writeSnapshot(): string | undefined {
     // The metadata getter already projects the active time and the usage, so
     // the snapshot is written without touching the state. A failure is
-    // swallowed: the snapshot is a cache of the event log, and no event type
-    // describes a snapshot failure (FR-L-3).
-    return writeSnapshotSafe(path.dirname(this.log.file), this.metadata);
+    // recorded as an event and swallowed: the snapshot is a cache of the
+    // event log, and the caller can go on (FR-L-3, D-38).
+    return writeSnapshotSafe(
+      path.dirname(this.log.file),
+      this.metadata,
+      (error) =>
+        this.recordEffectFailure("snapshot", this.log.directory, error),
+    );
+  }
+
+  /**
+   * Records the failure of a side effect (D-38).
+   *
+   * The event goes through the log's registry seam, and the append itself is
+   * guarded: a log that cannot take the event leaves the caller with the
+   * behaviour it had before. The one effect whose failure is not recorded is
+   * the discard of a worktree while the session is deleted, because the log
+   * is being deleted too (see {@link SessionManager.delete}).
+   *
+   * @param effect - Which kind of effect failed.
+   * @param target - The agent path, session id or session directory.
+   * @param error - What the effect failed with.
+   * @param agent - The agent the effect was for, when it was for one.
+   */
+  recordEffectFailure(
+    effect: EffectKind,
+    target: string,
+    error: unknown,
+    agent?: string,
+  ): void {
+    appendEffectFailure(
+      this.log,
+      effect,
+      target,
+      effectFailureReason(error),
+      agent,
+    );
   }
 
   /**
@@ -1776,7 +1818,9 @@ export class SessionManager {
     const session = this.#sessions.get(id);
     if (!session) return false;
     for (const [agentPath, handle] of session.handles) {
-      await handle.interrupt().catch(() => undefined);
+      await handle.interrupt().catch((error: unknown) => {
+        session.recordEffectFailure("cancel", agentPath, error, agentPath);
+      });
       await session.closeHandle(agentPath, handle);
     }
     session.handles.clear();
@@ -1827,7 +1871,11 @@ export class SessionManager {
     }
     const handles = [...session.handles.entries()];
     await Promise.all(
-      handles.map(([, handle]) => handle.interrupt().catch(() => undefined)),
+      handles.map(([agentPath, handle]) =>
+        handle.interrupt().catch((error: unknown) => {
+          session.recordEffectFailure("cancel", agentPath, error, agentPath);
+        }),
+      ),
     );
     const timedOut = await this.#closeWithin(session, handles, timeoutMs);
     if (timedOut) {
@@ -2004,7 +2052,12 @@ export class SessionManager {
       session.setState("idle");
       return { resumed: false, mode: "fresh" };
     }
-    const handle = await this.starter.start(intent, session.log);
+    const handle = await this.starter
+      .start(intent, session.log)
+      .catch((error: unknown) => {
+        session.recordEffectFailure("resume", session.id, error, ROOT_PATH);
+        throw error;
+      });
     const outcome = this.#resumedWith(session, handle, "fresh");
     session.touch(ROOT_PATH);
     void handle
@@ -2244,6 +2297,9 @@ export class SessionManager {
    */
   async #discardWorktrees(session: Session | undefined): Promise<void> {
     if (!session) return;
+    // A failure here is not recorded as `runtime.effect_failed`: the log of
+    // the session is deleted right after this call, so there is nowhere to
+    // write the event. This is D-38's one exception.
     for (const worktree of session.worktrees.slice()) {
       await this.#worktrees.discard(worktree);
       session.removeWorktree(worktree.path);

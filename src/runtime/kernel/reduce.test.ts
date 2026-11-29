@@ -984,6 +984,7 @@ describe("the reducer of a whole log", () => {
       "daemon.started",
       "daemon.stopped",
       "mailbox.unread",
+      "runtime.effect_failed",
     ]) {
       apply(state, event(2, type));
     }
@@ -1004,5 +1005,23 @@ describe("the reducer of a whole log", () => {
       event(1, "mail.posted", { kind: "message" }, "/root"),
     ]);
     expect(fallback.mailboxes.get("/root")?.unread).toHaveLength(1);
+  });
+});
+
+describe("the reducer of a failed effect", () => {
+  it("ignores runtime.effect_failed without changing the state", () => {
+    const before = reduce([
+      event(1, "session.created", { agentKind: "codex" }),
+    ]);
+    const after = reduce([
+      event(1, "session.created", { agentKind: "codex" }),
+      event(
+        2,
+        "runtime.effect_failed",
+        { effect: "cancel", target: "/root", reason: "refused" },
+        "/root",
+      ),
+    ]);
+    expect(after).toEqual(before);
   });
 });
