@@ -8,7 +8,7 @@ import {
   writeAgentRecords,
 } from "./agent-record.js";
 import { EventLog, writeSnapshot } from "./events.js";
-import { recoverState } from "./recovery.js";
+import { DEFAULT_PROCESS_GUARD, recoverState } from "./recovery.js";
 import { createRuntimeState } from "./state.js";
 import type { SessionMetadata } from "./types.js";
 import { projectRoot } from "../config.js";
@@ -230,6 +230,70 @@ describe("the edges of the recovery", () => {
     expect(
       readAgentRecords(session.directory).every((r) => r.pid === undefined),
     ).toBe(true);
+  });
+});
+
+describe("the pending items across a restart (S-5)", () => {
+  it("invalidates the requests of the previous run and records it", () => {
+    const directory = scratch();
+    const state = createRuntimeState({ configDir: directory });
+    const sessionDir = path.join(state.sessions.directory, "s-pending");
+    const log = new EventLog(sessionDir);
+    log.append("session.created", undefined, { agentKind: "codex" });
+    log.append("agent.spawned", "/root", { kind: "codex", name: "root" });
+    log.append("agent.status", "/root", { status: "running" });
+    log.append("permission.requested", "/root", {
+      title: "run",
+      kind: "execute",
+      pending: true,
+      pendingId: 1,
+      sessionId: "s-pending",
+    });
+    log.append("question.requested", "/root", {
+      message: "which?",
+      mode: "form",
+      pending: true,
+      pendingId: 2,
+      sessionId: "s-pending",
+    });
+    log.close();
+    writeSnapshot(sessionDir, metadata("s-pending", "idle"));
+
+    const report = recoverState(state);
+
+    expect(report.interrupted).toBe(1);
+    const session = state.sessions.get("s-pending");
+    if (!session) throw new Error("the session was not restored");
+    expect(session.decisions.size).toBe(0);
+    const events = session.log.readAll();
+    expect(
+      events.find((event) => event.type === "permission.decided")?.data,
+    ).toMatchObject({
+      requestId: 1,
+      decidedBy: "runtime",
+      reason: "invalidated by a restart",
+    });
+    expect(
+      events.find((event) => event.type === "question.decided")?.data,
+    ).toMatchObject({
+      requestId: 2,
+      decidedBy: "runtime",
+      action: "decline",
+      reason: "invalidated by a restart",
+    });
+  });
+});
+
+describe("the default process guard", () => {
+  it("looks at and signals the real process table", () => {
+    const guard = DEFAULT_PROCESS_GUARD;
+    expect(guard.selfPid).toBe(process.pid);
+    expect(guard.alive(process.pid)).toBe(true);
+    expect(guard.alive(999_999)).toBe(false);
+    expect(guard.cmdline(process.pid)).toContain("node");
+    expect(guard.cmdline(999_999)).toBeNull();
+    expect(() => guard.signal(999_999, "SIGKILL")).not.toThrow();
+    expect(() => guard.signal(process.pid, "SIGCONT")).not.toThrow();
   });
 });
 

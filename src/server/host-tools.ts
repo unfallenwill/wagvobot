@@ -292,11 +292,12 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
         };
       }
       if (args.action === "keep") {
-        session.log.append("agent.worktree", target, {
+        const kept = session.log.append("agent.worktree", target, {
           action: "keep",
           branch: node.worktree.branch,
           path: node.worktree.path,
         });
+        session.apply(kept);
         return {
           text: `The worktree of ${target} is kept.`,
           structured: { path: target, discarded: false },
@@ -936,17 +937,14 @@ async function closeWorktree(
     };
   }
   const cleanup = await facade.state.worktrees.cleanup(info);
-  session.log.append("agent.worktree", target, {
+  const event = session.log.append("agent.worktree", target, {
     action: cleanup.removed ? "remove" : "keep",
     branch: info.branch,
     path: info.path,
     changedFiles: cleanup.changedFiles,
     ...(cleanup.reason === undefined ? {} : { reason: cleanup.reason }),
   });
-  if (cleanup.removed) {
-    session.tree.clearWorktree(target);
-    session.removeWorktree(info.path);
-  }
+  session.apply(event);
   return {
     removed: cleanup.removed,
     branch: info.branch,
@@ -977,11 +975,12 @@ async function discardWorktree(
 ): Promise<WorktreeOutcome> {
   const info = session.findWorktree(attached.path);
   if (!info) {
-    session.log.append("agent.worktree", target, {
+    const event = session.log.append("agent.worktree", target, {
       action: "discard",
       branch: attached.branch,
       path: attached.path,
     });
+    session.apply(event);
     return {
       removed: false,
       branch: attached.branch,
@@ -990,7 +989,7 @@ async function discardWorktree(
     };
   }
   const result = await facade.state.worktrees.discard(info);
-  session.log.append("agent.worktree", target, {
+  const event = session.log.append("agent.worktree", target, {
     action: "discard",
     branch: info.branch,
     path: info.path,
@@ -998,10 +997,7 @@ async function discardWorktree(
     changedFiles: result.changedFiles,
     ...(result.reason === undefined ? {} : { reason: result.reason }),
   });
-  if (result.removed) {
-    session.tree.clearWorktree(target);
-    session.removeWorktree(info.path);
-  }
+  session.apply(event);
   return {
     removed: result.removed,
     branch: info.branch,

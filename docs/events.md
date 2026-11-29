@@ -18,6 +18,9 @@ Fields:
 - `title (optional)`
 - `gitRepository (optional)`
 - `branch (optional)`
+- `limits (optional)`
+- `unmanaged (optional)`
+- `unmanagedReason (optional)`
 
 ## `session.state`
 
@@ -65,6 +68,7 @@ An agent was admitted to the tree.
 Fields:
 
 - `kind (optional)`
+- `name (optional)`
 - `worktree (optional)`
 
 ## `agent.status`
@@ -277,6 +281,8 @@ Fields:
 
 - `recipient`
 - `kind`
+- `id (optional)`
+- `payload (optional)`
 - `atBoundary`
 - `wakes`
 - `reason`
@@ -404,6 +410,13 @@ Fields:
 - `kind`
 - `toolCallId (optional)`
 - `rawInput (optional)`
+- `pending (optional)`
+- `pendingId (optional)`
+- `sessionId (optional)`
+- `description (optional)`
+- `context (optional)`
+- `options (optional)`
+- `rule (optional)`
 - `cause (optional)`
 
 ## `permission.decided`
@@ -416,6 +429,7 @@ Fields:
 - `rule (optional)`
 - `option (optional)`
 - `answer (optional)`
+- `reason (optional)`
 - `decidedBy`
 - `cause (optional)`
 
@@ -428,6 +442,15 @@ Fields:
 - `message`
 - `mode`
 - `requestedSchema (optional)`
+- `pending (optional)`
+- `pendingId (optional)`
+- `sessionId (optional)`
+- `title (optional)`
+- `description (optional)`
+- `context (optional)`
+- `fields (optional)`
+- `rule (optional)`
+- `cause (optional)`
 
 ## `question.decided`
 
@@ -438,6 +461,7 @@ Fields:
 - `requestId (optional)`
 - `action`
 - `content (optional)`
+- `reason (optional)`
 - `decidedBy`
 - `cause (optional)`
 

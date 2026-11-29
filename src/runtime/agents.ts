@@ -56,7 +56,6 @@ import {
   type PermissionOutcome,
   type PermissionRequestInput,
 } from "./permissions.js";
-import { readReportedUsage } from "./limits.js";
 import type { TimerHandle } from "./ports/clock.js";
 import {
   pendingOptions,
@@ -161,7 +160,38 @@ interface WorktreeHandoff {
   readonly files: readonly string[];
 }
 
-/** The names of the collaboration tools the runtime injects. */
+/**
+ * A tool the runtime owns, as the permission of that tool is approved.
+ */
+interface OwnTool {
+  /** The name of the tool. */
+  readonly name: string;
+  /** The option that allows the call once. */
+  readonly optionId: string;
+}
+
+/**
+ * What a permission request ended up being: the settled rules, the enriched
+ * request and whether it has to wait for the user.
+ */
+interface PreparedPermission {
+  /** The adapter of the kind of agent. */
+  readonly adapter: AgentAdapter | undefined;
+  /** The tool the runtime owns, when the request is one of its tools. */
+  readonly own: OwnTool | null;
+  /** The request with the fields of its tool-call update. */
+  readonly enriched: PermissionRequest;
+  /** What the rules decided. */
+  readonly decision: PermissionOutcome;
+  /** Whether the request waits for the user. */
+  readonly queued: boolean;
+  /** The number the queue gives the request, when it waits. */
+  readonly pendingId?: number;
+}
+
+/**
+ * The names of the collaboration tools the runtime injects.
+ */
 const COLLABORATION_TOOL_NAMES: ReadonlySet<string> = new Set(
   AGENT_TOOLS.map((tool) => tool.name),
 );
@@ -622,7 +652,7 @@ export class AgentRuntime {
     session: Session | undefined,
     log: EventLogLike,
   ): void {
-    log.append(event.type, path, event.update);
+    const recorded = log.append(event.type, path, event.update);
     if (session) {
       if (event.type === "agent.message.delta") {
         this.#collectReply(session, path, event.update);
@@ -632,7 +662,9 @@ export class AgentRuntime {
       }
     }
     if (event.type !== "agent.usage" || !session) return;
-    session.recordUsage(path, readReportedUsage(event.update));
+    session.apply(recorded as never);
+    session.touch(path);
+    session.checkBudget();
   }
 
   /**
@@ -754,15 +786,14 @@ export class AgentRuntime {
       ...opening,
     });
     if (worktree && session) {
-      session.tree.setWorktree(intent.path, worktree.branch, worktree.path);
-      session.addWorktree(worktree);
-      log.append("agent.worktree", intent.path, {
+      const worktreeEvent = log.append("agent.worktree", intent.path, {
         branch: worktree.branch,
         path: worktree.path,
         ...(worktree.startCommit === undefined
           ? {}
           : { startCommit: worktree.startCommit }),
       });
+      session.apply(worktreeEvent as never);
     }
     await this.#applyAskFirst(
       connection,
@@ -940,13 +971,15 @@ export class AgentRuntime {
     // dropped rather than attributed to this one (FR-L-2).
     this.#resetReply(session, path);
     this.#setStatus(session, path, "running");
-    session.log.append("agent.turn_started", path, { reason: turnReason });
+    const started = session.log.append("agent.turn_started", path, {
+      reason: turnReason,
+    });
+    session.apply(started);
     const sent = session.log.append("agent.prompt.sent", path, {
       text,
       reason: turnReason,
     });
     session.touch(path);
-    session.tracker.beginTurn(path);
     const limit = session.tracker.limits.turnTimeoutMs;
     let timedOut = false;
     let timer: TimerHandle | undefined;
@@ -963,8 +996,6 @@ export class AgentRuntime {
       failed = true;
     } finally {
       if (timer !== undefined) this.#state.clock.cancel(timer);
-      session.tracker.endTurn(path);
-      session.tracker.endWait(path);
     }
     if (failed) await this.#observeExit(connection);
     const crashed = recordPromptEnd(
@@ -991,6 +1022,7 @@ export class AgentRuntime {
       status,
       reason: timedOut ? "the turn outlived its limit" : (stopReason ?? null),
     });
+    session.apply(ended);
     await this.#finishTurn(session, path, status, normal, ended);
     session.checkBudget();
     // The usage and the active time are part of the snapshot, so a turn
@@ -1102,8 +1134,7 @@ export class AgentRuntime {
    * @param status - The state the agent is in.
    */
   #setStatus(session: Session, path: string, status: AgentStatus): void {
-    session.tree.setStatus(path, status);
-    session.log.append("agent.status", path, { status });
+    session.setAgentStatus(path, status);
   }
 
   /**
@@ -1155,55 +1186,183 @@ export class AgentRuntime {
     session: Session | undefined,
     agentPath: string,
   ): Promise<PermissionDecision> {
+    const prepared = this.#preparePermission(request, session, agentPath);
+    const requestSeq = recordPermissionRequested(
+      session,
+      agentPath,
+      request,
+      prepared.queued
+        ? this.#pendingFields(prepared, session, agentPath, request)
+        : {},
+    );
+    if (prepared.own) {
+      return this.#approveOwn(session, agentPath, prepared.own, requestSeq);
+    }
+    if (prepared.decision.optionId !== undefined) {
+      return this.#approveRule(
+        session,
+        agentPath,
+        prepared.enriched.title,
+        prepared.decision,
+        requestSeq,
+      );
+    }
+    if (!prepared.queued) {
+      return this.#settleUnresolved(
+        session,
+        prepared.enriched,
+        agentPath,
+        prepared.adapter,
+        prepared.decision,
+        requestSeq,
+      );
+    }
+    return this.#awaitDecision(
+      session as Session,
+      prepared.enriched,
+      agentPath,
+      prepared.adapter,
+      prepared.decision,
+      requestSeq,
+      prepared.pendingId,
+    );
+  }
+
+  /**
+   * Runs the rules on one request and says whether it waits.
+   *
+   * @param request - The permission request the agent sent.
+   * @param session - The session the agent belongs to.
+   * @param agentPath - The canonical path of the agent.
+   * @returns What the rules decided and how the request is handled.
+   */
+  #preparePermission(
+    request: PermissionRequest,
+    session: Session | undefined,
+    agentPath: string,
+  ): PreparedPermission {
     const adapter = this.#adapterFor(session);
     // The permission request of an agent can carry an empty title and no raw
     // input; the tool-call update it belongs to carries both. Matching by the
     // tool-call id lets the engine judge the real call.
     const toolCall = toolCallOf(session, agentPath, request.toolCallId);
-    const requestSeq = recordPermissionRequested(session, agentPath, request);
     const own = ownCollaborationDecision(request, toolCall, adapter);
-    if (own) {
-      session?.log.append("permission.decided", agentPath, {
-        requestId: null,
-        rule: "collaboration tool",
-        option: own.optionId,
-        answer: null,
-        decidedBy: "collaboration tool",
-        cause: requestSeq,
-      });
-      session?.postRuntimeSummary(
-        `The permission request for the collaboration tool ${own.name} of ${agentPath} was approved automatically.`,
-        undefined,
-        agentPath,
-      );
-      return { outcome: "selected", optionId: own.optionId };
-    }
     const enriched = withToolCall(request, toolCall);
-    const decision = this.#judge(enriched, session, agentPath, adapter);
-    if (decision.optionId === undefined) {
-      return this.#settleUnresolved(
-        session,
-        enriched,
-        agentPath,
-        adapter,
-        decision,
-        requestSeq,
-      );
-    }
+    const decision = own
+      ? { rule: "collaboration tool", optionId: own.optionId }
+      : this.#judge(enriched, session, agentPath, adapter);
+    const queued =
+      own === null &&
+      session !== undefined &&
+      decision.optionId === undefined &&
+      this.#state.permissionPolicy !== "unattended";
+    return {
+      adapter,
+      own,
+      enriched,
+      decision: decision as PermissionOutcome,
+      queued,
+      ...(queued && session !== undefined
+        ? { pendingId: session.decisions.nextId() }
+        : {}),
+    };
+  }
+
+  /**
+   * The fields a queued request records so the fold can rebuild it.
+   *
+   * @param prepared - What the rules decided.
+   * @param session - The session the agent belongs to.
+   * @param agentPath - The canonical path of the agent.
+   * @param request - The permission request the agent sent.
+   * @returns The fields of the `permission.requested` event.
+   */
+  #pendingFields(
+    prepared: PreparedPermission,
+    session: Session | undefined,
+    agentPath: string,
+    request: PermissionRequest,
+  ): Record<string, unknown> {
+    return {
+      pending: true,
+      pendingId: prepared.pendingId,
+      sessionId: session?.id,
+      description: `The agent ${agentPath} asks: ${prepared.enriched.title}`,
+      context: prepared.enriched.rawInput ?? null,
+      options: pendingOptions(
+        request.options,
+        prepared.adapter?.mapPermission ?? (() => "unrecognised"),
+      ),
+      ...(prepared.decision.rule === undefined
+        ? {}
+        : { rule: prepared.decision.rule }),
+    };
+  }
+
+  /**
+   * Records the automatic approval of one of the runtime's own tools.
+   *
+   * @param session - The session the agent belongs to.
+   * @param agentPath - The canonical path of the agent.
+   * @param own - The tool the runtime owns.
+   * @param cause - The number of the request event.
+   * @returns What the agent is told.
+   */
+  #approveOwn(
+    session: Session | undefined,
+    agentPath: string,
+    own: OwnTool,
+    cause: number | undefined,
+  ): PermissionDecision {
+    session?.log.append("permission.decided", agentPath, {
+      requestId: null,
+      rule: "collaboration tool",
+      option: own.optionId,
+      answer: null,
+      decidedBy: "collaboration tool",
+      cause,
+    });
+    session?.postRuntimeSummary(
+      `The permission request for the collaboration tool ${own.name} of ${agentPath} was approved automatically.`,
+      undefined,
+      agentPath,
+    );
+    return { outcome: "selected", optionId: own.optionId };
+  }
+
+  /**
+   * Records an automatic approval of the rules.
+   *
+   * @param session - The session the agent belongs to.
+   * @param agentPath - The canonical path of the agent.
+   * @param title - The title of the request.
+   * @param decision - What the rules decided.
+   * @param cause - The number of the request event.
+   * @returns What the agent is told.
+   */
+  #approveRule(
+    session: Session | undefined,
+    agentPath: string,
+    title: string,
+    decision: PermissionOutcome,
+    cause: number | undefined,
+  ): PermissionDecision {
     session?.log.append("permission.decided", agentPath, {
       requestId: null,
       rule: decision.rule,
       option: decision.optionId,
       answer: null,
       decidedBy: this.#decider(),
-      cause: requestSeq,
+      cause,
     });
     session?.postRuntimeSummary(
-      `The permission request "${enriched.title}" of ${agentPath} was approved automatically by the rule "${decision.rule}".`,
+      `The permission request "${title}" of ${agentPath} was approved automatically by the rule "${decision.rule}".`,
       undefined,
       agentPath,
     );
-    return { outcome: "selected", optionId: decision.optionId };
+    return decision.optionId === undefined
+      ? { outcome: "cancelled" }
+      : { outcome: "selected", optionId: decision.optionId };
   }
 
   /**
@@ -1383,6 +1542,7 @@ export class AgentRuntime {
    * @param decision - What the engine decided.
    * @param requestSeq - The sequence number of the `permission.requested`
    *   event (A-39).
+   * @param pendingId - The number the request event gave the queue.
    * @returns What the agent is told once the user answers.
    */
   #awaitDecision(
@@ -1392,14 +1552,14 @@ export class AgentRuntime {
     adapter: AgentAdapter | undefined,
     decision: PermissionOutcome,
     requestSeq?: number,
+    pendingId?: number,
   ): Promise<PermissionDecision> {
     const matcher = adapter?.mapPermission ?? (() => "unrecognised");
-    // A turn that waits for the user is not working: the active time stops
-    // until the answer is in (A-15).
-    session.tracker.beginWait(agentPath);
     return new Promise((resolve) => {
+      const id = pendingId ?? session.decisions.nextId();
       let queued: PendingItem | undefined;
-      queued = session.decisions.add(
+      queued = session.decisions.addWithId(
+        id,
         {
           sessionId: session.id,
           agentPath,
@@ -1411,8 +1571,7 @@ export class AgentRuntime {
           rule: decision.rule,
         },
         (answer) => {
-          session.tracker.endWait(agentPath);
-          session.log.append("permission.decided", agentPath, {
+          const decided = session.log.append("permission.decided", agentPath, {
             requestId: queued?.id ?? null,
             rule: decision.rule,
             option: answer.option ?? null,
@@ -1420,6 +1579,7 @@ export class AgentRuntime {
             decidedBy: "user",
             cause: requestSeq,
           });
+          session.apply(decided);
           resolve(this.#decisionOf(answer));
         },
       );
@@ -1449,23 +1609,38 @@ export class AgentRuntime {
       request.message.length > 0
         ? request.message
         : "The agent asked a question.";
+    const unattended = this.#state.permissionPolicy === "unattended";
+    const pendingId = unattended ? undefined : session.decisions.nextId();
     const requested = session.log.append("question.requested", agentPath, {
       message: request.message,
       mode: request.mode,
       ...(request.requestedSchema === undefined
         ? {}
         : { requestedSchema: request.requestedSchema }),
+      ...(pendingId === undefined
+        ? { pending: false }
+        : {
+            pending: true,
+            pendingId,
+            sessionId: session.id,
+            title,
+            description: `The agent ${agentPath} asks: ${title}`,
+            context: request.requestedSchema ?? null,
+            fields: request.requestedSchema ?? null,
+          }),
     });
-    if (this.#state.permissionPolicy === "unattended") {
+    session.apply(requested);
+    if (unattended) {
       // An evaluation run has nobody to answer a question, so the policy
       // declines it at once and records who declined it (design section 6,
       // FR-E-3).
-      session.log.append("question.decided", agentPath, {
+      const decided = session.log.append("question.decided", agentPath, {
         requestId: null,
         action: "decline",
         decidedBy: "unattended policy",
         cause: requested.seq,
       });
+      session.apply(decided);
       session.postRuntimeSummary(
         `The question "${title}" of ${agentPath} was declined by the unattended policy.`,
         requested.seq,
@@ -1473,11 +1648,10 @@ export class AgentRuntime {
       );
       return Promise.resolve({ action: "decline" });
     }
-    // A turn that waits for the user is not working (A-15).
-    session.tracker.beginWait(agentPath);
     return new Promise((resolve) => {
       let queued: PendingItem | undefined;
-      queued = session.decisions.add(
+      queued = session.decisions.addWithId(
+        pendingId ?? session.decisions.nextId(),
         {
           sessionId: session.id,
           agentPath,
@@ -1490,9 +1664,8 @@ export class AgentRuntime {
             : { fields: request.requestedSchema }),
         },
         (answer) => {
-          session.tracker.endWait(agentPath);
           const decision = decisionOfQuestion(answer);
-          session.log.append("question.decided", agentPath, {
+          const decided = session.log.append("question.decided", agentPath, {
             requestId: queued?.id ?? null,
             action: decision.action,
             ...(decision.action === "accept"
@@ -1501,6 +1674,7 @@ export class AgentRuntime {
             decidedBy: "user",
             cause: requested.seq,
           });
+          session.apply(decided);
           resolve(decision);
         },
       );
@@ -1615,12 +1789,14 @@ function systemPromptText(prompt: SystemPrompt): string {
  * @param session - The session the agent belongs to, when there is one.
  * @param agentPath - The canonical path of the agent.
  * @param request - The permission request the agent sent.
+ * @param extra - The fields that say the request was queued.
  * @returns The sequence number of the event, or undefined without a session.
  */
 function recordPermissionRequested(
   session: Session | undefined,
   agentPath: string,
   request: PermissionRequest,
+  extra: Record<string, unknown> = {},
 ): number | undefined {
   if (!session) return undefined;
   const event = session.log.append("permission.requested", agentPath, {
@@ -1630,7 +1806,9 @@ function recordPermissionRequested(
       ? {}
       : { toolCallId: request.toolCallId }),
     ...(request.rawInput === undefined ? {} : { rawInput: request.rawInput }),
-  });
+    ...extra,
+  } as never);
+  session.apply(event);
   return event.seq;
 }
 

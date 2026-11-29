@@ -20,6 +20,18 @@
  */
 import type { EventRecord } from "./events.js";
 import type { EventData, EventKey } from "./kernel/events/registry.js";
+import type { KernelEvent } from "./kernel/event.js";
+import {
+  addChannel,
+  addSubscription,
+  applyBoardEvent,
+  applyLegacySummary,
+  emptyBoard,
+  isValidChannelName as kernelIsValidChannelName,
+  removeSubscription,
+  storePost as kernelStorePost,
+  type BoardState,
+} from "./kernel/board.js";
 import { systemClock } from "./port-defaults/index.js";
 import type { Clock } from "./ports/clock.js";
 
@@ -40,9 +52,6 @@ export const MAX_POST_BYTES = 64 * 1024;
 
 /** The author the runtime posts under when a summary names no agent. */
 export const RUNTIME_AUTHOR = "/root";
-
-/** The shape of a channel name. */
-const CHANNEL_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /**
  * One post of the board (FR-B-1).
@@ -294,22 +303,6 @@ interface PostTarget {
 }
 
 /**
- * The fields of a post an event carries, already checked.
- */
-interface PostFields {
-  /** The number of the post. */
-  readonly id: number;
-  /** The number of the root post of its thread. */
-  readonly thread: number;
-  /** The channel the post lives in. */
-  readonly channel: string;
-  /** The canonical path of the author, or `user`. */
-  readonly author: string;
-  /** The body of the post. */
-  readonly body: string;
-}
-
-/**
  * Something that owns a board, as a rebuild needs it.
  */
 interface BoardOwner {
@@ -318,13 +311,6 @@ interface BoardOwner {
 }
 
 /** The subscriptions of one agent. */
-interface SubscriptionState {
-  /** The channels the agent follows. */
-  readonly channels: Set<string>;
-  /** The threads the agent follows. */
-  readonly threads: Set<number>;
-}
-
 /**
  * Whether a string is a channel name the board accepts.
  *
@@ -332,7 +318,7 @@ interface SubscriptionState {
  * @returns Whether it is a channel name.
  */
 export function isValidChannelName(name: string): boolean {
-  return CHANNEL_NAME.test(name);
+  return kernelIsValidChannelName(name);
 }
 
 /**
@@ -358,28 +344,6 @@ function fieldOf(
   key: "channel" | "author" | "time" | "body",
 ): string {
   return post === undefined ? "" : post[key];
-}
-
-/**
- * Reads a post number out of an event.
- *
- * @param value - What the event carries.
- * @returns The number, or null when it is not a positive integer.
- */
-function numberField(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value > 0
-    ? value
-    : null;
-}
-
-/**
- * Reads a text field out of an event.
- *
- * @param value - What the event carries.
- * @returns The text, or null when the value is not a string.
- */
-function textField(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
 }
 
 /**
@@ -456,20 +420,12 @@ function readLimit(limit: number | undefined): number {
  * The message board of one session (FR-B-1..FR-B-7).
  */
 export class Board {
-  /** The channels, by their name. */
-  readonly #channels = new Map<string, ChannelState>();
-  /** The posts, by their number. */
-  readonly #posts = new Map<number, BoardPost>();
-  /** The threads, by the number of the root post. */
-  readonly #threads = new Map<number, ThreadState>();
-  /** The subscriptions, by the canonical path of the agent. */
-  readonly #subscriptions = new Map<string, SubscriptionState>();
+  /** The folded state of the board. */
+  readonly #state: BoardState = emptyBoard();
   /** Where the events go, when the board writes them. */
   readonly #sink: BoardEventSink | undefined;
   /** The clock the time of a post comes from. */
   readonly #clock: Clock;
-  /** The number of the last post. */
-  #counter = 0;
 
   /**
    * Builds an empty board.
@@ -491,7 +447,7 @@ export class Board {
    * @returns The number of channels.
    */
   get channelCount(): number {
-    return this.#channels.size;
+    return this.#state.channels.size;
   }
 
   /**
@@ -500,7 +456,7 @@ export class Board {
    * @returns The number of posts.
    */
   get postCount(): number {
-    return this.#posts.size;
+    return this.#state.posts.size;
   }
 
   /**
@@ -511,17 +467,20 @@ export class Board {
    */
   ensureDefaults(record = false): void {
     for (const name of DEFAULT_CHANNELS) {
-      if (this.#channels.has(name)) continue;
+      if (this.#state.channels.has(name)) continue;
       if (record) {
         this.#writeChannel(name, undefined, true);
       } else {
-        this.#channels.set(name, { name, createdAt: this.#timestamp() });
+        this.#state.channels.set(name, { name, createdAt: this.#timestamp() });
       }
     }
   }
 
   /**
    * Creates a channel.
+   *
+   * The event is written first and the channel is added from it, so the live
+   * board and a restart fold the same event (FR-K-2, S-5).
    *
    * @param name - The name a channel is known by: lowercase letters, digits,
    *   underscores and dashes, at most 64 of them.
@@ -536,7 +495,7 @@ export class Board {
         `A channel name may only hold lowercase letters, digits, underscores and dashes, at most 64 of them: ${name}`,
       );
     }
-    if (this.#channels.has(name)) {
+    if (this.#state.channels.has(name)) {
       throw new BoardError(
         "channel_exists",
         `There already is a channel called ${name}.`,
@@ -548,10 +507,9 @@ export class Board {
   /**
    * Writes a post or a reply (FR-B-1, FR-B-4).
    *
-   * The author of a post subscribes to its thread, unless the post is one of
-   * the runtime summaries. The subscribers of the channel of a new thread and
-   * the subscribers of the thread of a reply are told about it, and so are
-   * the agents the post names.
+   * The event is written first and the post, its thread and the subscription
+   * of its author are added from it, so the live board and a restart fold the
+   * same event (FR-K-2, S-5).
    *
    * @param input - What to post.
    * @returns The post and the agents to tell about it.
@@ -561,14 +519,10 @@ export class Board {
     const body = this.#validBody(input.body);
     const target = this.#resolveTarget(input);
     const post = this.#buildPost(input, body, target);
-    const isRoot = post.thread === post.id;
-    this.#storePost(post);
-    if (!post.system && post.author !== "user") {
-      this.subscribeToThread(post.author, post.thread);
-    }
-    const notified = this.#recipients(post, isRoot);
     this.#recordPost(post);
-    return { post, notified };
+    const stored = this.#state.posts.get(post.id) ?? post;
+    const notified = this.#recipients(stored, stored.thread === stored.id);
+    return { post: stored, notified };
   }
 
   /**
@@ -589,11 +543,10 @@ export class Board {
     time: string,
     author: string = RUNTIME_AUTHOR,
   ): BoardPost {
-    const channel = this.#channels.get("runtime");
-    if (!channel) {
-      this.#channels.set("runtime", { name: "runtime", createdAt: time });
+    if (!this.#state.channels.has("runtime")) {
+      this.#state.channels.set("runtime", { name: "runtime", createdAt: time });
     }
-    const id = this.#nextNumber();
+    const id = this.#state.counter + 1;
     const post: BoardPost = {
       id,
       channel: "runtime",
@@ -610,44 +563,32 @@ export class Board {
   }
 
   /**
-   * Folds one board event of the log into the board (FR-B-7).
+   * Folds one board event of the log into the board (FR-B-7, S-5).
    *
    * A replay uses this; the events that are not board events are ignored.
    *
    * @param event - The event to read.
    */
   apply(event: EventRecord): void {
-    if (event.type === "board.channel_created") {
-      this.#applyChannel(event);
-      return;
-    }
-    if (event.type === "board.post_created") this.#applyPost(event);
+    applyBoardEvent(this.#state, event);
   }
 
   /**
-   * Whether the board already holds the post derived from an event.
+   * Folds one legacy runtime summary into the board (FR-B-3).
    *
-   * @param sourceSeq - The number of the event.
-   * @returns Whether a post names it.
+   * @param event - The event to read.
    */
-  hasSource(sourceSeq: number): boolean {
-    for (const post of this.#posts.values()) {
-      if (post.sourceSeq === sourceSeq) return true;
-    }
-    return false;
+  applyLegacy(event: KernelEvent): void {
+    applyLegacySummary(this.#state, event);
   }
 
   /**
-   * Whether the board already holds a body.
+   * The state the board folds.
    *
-   * @param body - The body to look for.
-   * @returns Whether a post has exactly that body.
+   * @returns The folded data the board reads and writes.
    */
-  hasBody(body: string): boolean {
-    for (const post of this.#posts.values()) {
-      if (post.body === body) return true;
-    }
-    return false;
+  get state(): BoardState {
+    return this.#state;
   }
 
   /**
@@ -658,7 +599,7 @@ export class Board {
    * @returns The page of channels.
    */
   listChannels(cursor?: string, limit?: number): BoardPage<BoardChannelView> {
-    const items = [...this.#channels.values()].map((channel) =>
+    const items = [...this.#state.channels.values()].map((channel) =>
       this.#channelView(channel),
     );
     return pageOf(items, cursor, limit);
@@ -679,9 +620,10 @@ export class Board {
     limit?: number,
   ): BoardPage<BoardThreadSummary> {
     const channel = this.#requireChannel(channelName);
-    const threads = [...this.#threads.values()]
+    const threads = [...this.#state.threads.values()]
       .filter(
-        (thread) => this.#posts.get(thread.root)?.channel === channel.name,
+        (thread) =>
+          this.#state.posts.get(thread.root)?.channel === channel.name,
       )
       .map((thread) => this.#threadSummary(thread))
       .sort((left, right) =>
@@ -708,13 +650,13 @@ export class Board {
   ): BoardThreadView {
     const thread = this.#requireThread(threadId);
     const posts = thread.posts
-      .map((id) => this.#posts.get(id))
+      .map((id) => this.#state.posts.get(id))
       .filter((post): post is BoardPost => post !== undefined)
       .map((post) => this.#preview(post));
     const page = pageOf(posts, cursor, limit);
     return {
       id: thread.root,
-      channel: this.#posts.get(thread.root)?.channel ?? "",
+      channel: this.#state.posts.get(thread.root)?.channel ?? "",
       replyCount: Math.max(0, thread.posts.length - 1),
       posts: page.items,
       ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
@@ -729,7 +671,7 @@ export class Board {
    * @throws BoardError when the post does not exist.
    */
   readPost(postId: number): BoardPost {
-    const post = this.#posts.get(postId);
+    const post = this.#state.posts.get(postId);
     if (!post) {
       throw new BoardError(
         "no_post",
@@ -760,7 +702,7 @@ export class Board {
         "A search needs a word or phrase to look for.",
       );
     }
-    const matches = [...this.#posts.values()]
+    const matches = [...this.#state.posts.values()]
       .filter((post) => post.body.toLowerCase().includes(needle))
       .sort((left, right) => right.id - left.id)
       .map((post) => this.#preview(post));
@@ -776,30 +718,27 @@ export class Board {
    * @throws BoardError when the target does not exist.
    */
   subscribe(agentPath: string, target: BoardTarget): BoardSubscriptions {
-    const subscription = this.#subscriptionOf(agentPath);
-    if (target.channel !== undefined) {
-      this.#requireChannel(target.channel);
-      subscription.channels.add(target.channel);
-    }
-    if (target.thread !== undefined) {
-      this.#requireThread(target.thread);
-      subscription.threads.add(target.thread);
-    }
     if (target.channel === undefined && target.thread === undefined) {
       throw new BoardError(
         "no_target",
         "Name a channel or a thread to subscribe to.",
       );
     }
+    if (target.channel !== undefined) this.#requireChannel(target.channel);
+    if (target.thread !== undefined) this.#requireThread(target.thread);
     this.#sink?.append("board.subscribed", agentPath, {
       ...(target.channel === undefined ? {} : { channel: target.channel }),
       ...(target.thread === undefined ? {} : { thread: target.thread }),
     });
+    addSubscription(this.#state, agentPath, target.channel, target.thread);
     return this.#subscriptionsOf(agentPath);
   }
 
   /**
    * Unsubscribes an agent from a channel or a thread (FR-B-4).
+   *
+   * The event is written first and the subscription is changed from it, so the
+   * live board and a restart fold the same event (FR-K-2, S-5).
    *
    * @param agentPath - The canonical path of the agent.
    * @param target - The channel to stop following, the thread to stop
@@ -814,30 +753,15 @@ export class Board {
         "Name a channel or a thread to unsubscribe from.",
       );
     }
-    const subscription = this.#subscriptions.get(agentPath);
-    if (!subscription) return this.#subscriptionsOf(agentPath);
-    if (target.channel !== undefined) {
-      subscription.channels.delete(target.channel);
-    }
-    if (target.thread !== undefined) {
-      subscription.threads.delete(target.thread);
+    if (!this.#state.subscriptions.has(agentPath)) {
+      return this.#subscriptionsOf(agentPath);
     }
     this.#sink?.append("board.unsubscribed", agentPath, {
       ...(target.channel === undefined ? {} : { channel: target.channel }),
       ...(target.thread === undefined ? {} : { thread: target.thread }),
     });
+    removeSubscription(this.#state, agentPath, target.channel, target.thread);
     return this.#subscriptionsOf(agentPath);
-  }
-
-  /**
-   * Subscribes an agent to a thread; a post does this for its author
-   * (FR-B-4).
-   *
-   * @param agentPath - The canonical path of the agent.
-   * @param threadId - The number of the root post.
-   */
-  subscribeToThread(agentPath: string, threadId: number): void {
-    this.#subscriptionOf(agentPath).threads.add(threadId);
   }
 
   /**
@@ -864,13 +788,12 @@ export class Board {
     isDefault: boolean,
   ): BoardChannelState {
     const createdAt = this.#timestamp();
-    const channel: ChannelState = { name, createdAt };
-    this.#channels.set(name, channel);
     this.#sink?.append("board.channel_created", agent, {
       name,
       createdAt,
       ...(isDefault ? { default: true } : {}),
     });
+    addChannel(this.#state, name, createdAt);
     return { name, createdAt };
   }
 
@@ -904,8 +827,8 @@ export class Board {
    */
   #resolveTarget(input: BoardPostInput): PostTarget {
     if (input.thread !== undefined) {
-      const root = this.#posts.get(input.thread);
-      const thread = this.#threads.get(input.thread);
+      const root = this.#state.posts.get(input.thread);
+      const thread = this.#state.threads.get(input.thread);
       if (!root || !thread) {
         throw new BoardError(
           "no_thread",
@@ -938,7 +861,7 @@ export class Board {
     body: string,
     target: PostTarget,
   ): BoardPost {
-    const id = this.#nextNumber();
+    const id = this.#state.counter + 1;
     const thread = target.thread === 0 ? id : target.thread;
     return {
       id,
@@ -979,32 +902,32 @@ export class Board {
    * @param post - The post to store.
    */
   #storePost(post: BoardPost): void {
-    this.#posts.set(post.id, post);
-    this.#counter = Math.max(this.#counter, post.id);
-    if (post.thread === post.id) {
-      this.#threads.set(post.id, { root: post.id, posts: [post.id] });
-      return;
-    }
-    this.#threads.get(post.thread)?.posts.push(post.id);
+    kernelStorePost(this.#state, post);
   }
 
   /**
-   * Records a post in the event log (FR-B-7).
+   * Records a post in the event log and folds it back (FR-B-7, FR-K-2).
    *
    * @param post - The post to record.
    */
   #recordPost(post: BoardPost): void {
-    this.#sink?.append("board.post_created", eventAgent(post.author), {
-      post: post.id,
-      channel: post.channel,
-      thread: post.thread,
-      author: post.author,
-      time: post.time,
-      body: post.body,
-      mentions: post.mentions,
-      ...(post.system === true ? { system: true } : {}),
-      ...(post.sourceSeq === undefined ? {} : { sourceSeq: post.sourceSeq }),
-    });
+    const event = this.#sink?.append(
+      "board.post_created",
+      eventAgent(post.author),
+      {
+        post: post.id,
+        channel: post.channel,
+        thread: post.thread,
+        author: post.author,
+        time: post.time,
+        body: post.body,
+        mentions: post.mentions,
+        ...(post.system === true ? { system: true } : {}),
+        ...(post.sourceSeq === undefined ? {} : { sourceSeq: post.sourceSeq }),
+      },
+    );
+    if (event) applyBoardEvent(this.#state, event);
+    else kernelStorePost(this.#state, post);
   }
 
   /**
@@ -1017,7 +940,7 @@ export class Board {
   #recipients(post: BoardPost, isRoot: boolean): readonly string[] {
     if (post.system) return [];
     const recipient = new Set<string>();
-    for (const [agentPath, subscription] of this.#subscriptions) {
+    for (const [agentPath, subscription] of this.#state.subscriptions) {
       const follows = isRoot
         ? subscription.channels.has(post.channel)
         : subscription.threads.has(post.thread);
@@ -1030,73 +953,6 @@ export class Board {
   }
 
   /**
-   * Folds a channel event into the board.
-   *
-   * @param event - The event to read.
-   */
-  #applyChannel(event: EventRecord): void {
-    const name = event.data.name;
-    if (typeof name !== "string" || !isValidChannelName(name)) return;
-    if (this.#channels.has(name)) return;
-    const createdAt =
-      typeof event.data.createdAt === "string"
-        ? event.data.createdAt
-        : event.ts;
-    this.#channels.set(name, { name, createdAt });
-  }
-
-  /**
-   * Folds a post event into the board.
-   *
-   * @param event - The event to read.
-   */
-  #applyPost(event: EventRecord): void {
-    const id = numberField(event.data.post);
-    const thread = numberField(event.data.thread);
-    const channel = textField(event.data.channel);
-    const author = textField(event.data.author);
-    const body = textField(event.data.body);
-    if (id === null || thread === null || this.#posts.has(id)) return;
-    if (channel === null || author === null || body === null) return;
-    if (!this.#channels.has(channel)) {
-      this.#channels.set(channel, { name: channel, createdAt: event.ts });
-    }
-    this.#storePost(
-      this.#postFromEvent(event, { id, thread, channel, author, body }),
-    );
-  }
-
-  /**
-   * Builds the post an event carries.
-   *
-   * @param event - The event to read.
-   * @param fields - The fields that were already validated.
-   * @returns The post.
-   */
-  #postFromEvent(event: EventRecord, fields: PostFields): BoardPost {
-    return {
-      ...fields,
-      time: textField(event.data.time) ?? event.ts,
-      mentions: this.#readMentions(event.data.mentions),
-      ...(event.data.system === true ? { system: true } : {}),
-      ...(typeof event.data.sourceSeq === "number"
-        ? { sourceSeq: event.data.sourceSeq }
-        : {}),
-    };
-  }
-
-  /**
-   * Reads the mentions of a post event.
-   *
-   * @param value - What the event carries.
-   * @returns The mentions, without the entries that are not strings.
-   */
-  #readMentions(value: unknown): readonly string[] {
-    if (!Array.isArray(value)) return [];
-    return value.filter((entry): entry is string => typeof entry === "string");
-  }
-
-  /**
    * The view of one channel.
    *
    * @param channel - The channel to describe.
@@ -1105,7 +961,7 @@ export class Board {
   #channelView(channel: ChannelState): BoardChannelView {
     let threadCount = 0;
     let postCount = 0;
-    for (const post of this.#posts.values()) {
+    for (const post of this.#state.posts.values()) {
       if (post.channel !== channel.name) continue;
       postCount += 1;
       if (post.thread === post.id) threadCount += 1;
@@ -1125,8 +981,8 @@ export class Board {
    * @returns The summary a channel list shows.
    */
   #threadSummary(thread: ThreadState): BoardThreadSummary {
-    const root = this.#posts.get(thread.root);
-    const last = this.#posts.get(thread.posts.at(-1) ?? thread.root);
+    const root = this.#state.posts.get(thread.root);
+    const last = this.#state.posts.get(thread.posts.at(-1) ?? thread.root);
     return {
       id: thread.root,
       channel: fieldOf(root, "channel"),
@@ -1157,30 +1013,13 @@ export class Board {
   }
 
   /**
-   * The subscriptions of an agent, created when there are none.
-   *
-   * @param agentPath - The canonical path of the agent.
-   * @returns The subscriptions of the agent.
-   */
-  #subscriptionOf(agentPath: string): SubscriptionState {
-    const known = this.#subscriptions.get(agentPath);
-    if (known) return known;
-    const created: SubscriptionState = {
-      channels: new Set<string>(),
-      threads: new Set<number>(),
-    };
-    this.#subscriptions.set(agentPath, created);
-    return created;
-  }
-
-  /**
    * The subscriptions of an agent as the tools show them.
    *
    * @param agentPath - The canonical path of the agent.
    * @returns The channels and threads the agent follows.
    */
   #subscriptionsOf(agentPath: string): BoardSubscriptions {
-    const subscription = this.#subscriptions.get(agentPath);
+    const subscription = this.#state.subscriptions.get(agentPath);
     if (!subscription) return { channels: [], threads: [] };
     return {
       channels: [...subscription.channels],
@@ -1196,7 +1035,7 @@ export class Board {
    * @throws BoardError when the channel does not exist.
    */
   #requireChannel(name: string): ChannelState {
-    const channel = this.#channels.get(name);
+    const channel = this.#state.channels.get(name);
     if (!channel) {
       throw new BoardError("no_channel", `There is no channel called ${name}.`);
     }
@@ -1211,7 +1050,7 @@ export class Board {
    * @throws BoardError when the thread does not exist.
    */
   #requireThread(threadId: number): ThreadState {
-    const thread = this.#threads.get(threadId);
+    const thread = this.#state.threads.get(threadId);
     if (!thread) {
       throw new BoardError(
         "no_thread",
@@ -1219,16 +1058,6 @@ export class Board {
       );
     }
     return thread;
-  }
-
-  /**
-   * The next post number.
-   *
-   * @returns The number the next post gets.
-   */
-  #nextNumber(): number {
-    this.#counter += 1;
-    return this.#counter;
   }
 
   /**
@@ -1260,26 +1089,5 @@ export function rebuildBoard(
   const board = session.board;
   board.ensureDefaults(false);
   for (const event of events) board.apply(event);
-  for (const event of events) {
-    if (event.type.startsWith("board.")) continue;
-    if (event.data.channel !== "runtime") continue;
-    const text = runtimeSummaryOf(event);
-    if (text === undefined) continue;
-    if (board.hasSource(event.seq) || board.hasBody(text)) continue;
-    board.restoreRuntimePost(text, event.seq, event.ts);
-  }
-}
-
-/**
- * The summary an event of the runtime channel carries.
- *
- * @param event - The event to read.
- * @returns The text, or undefined when the event carries none.
- */
-export function runtimeSummaryOf(event: EventRecord): string | undefined {
-  for (const key of ["summary", "text", "message"]) {
-    const value = event.data[key];
-    if (typeof value === "string" && value.trim().length > 0) return value;
-  }
-  return undefined;
+  for (const event of events) board.applyLegacy(event);
 }

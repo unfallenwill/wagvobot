@@ -38,7 +38,12 @@ import {
 } from "./board.js";
 import { DecisionQueue } from "./decisions.js";
 import { LimitTracker } from "./limits.js";
-import { Mailbox, type MailItem, type MailKind } from "./mailbox.js";
+import {
+  MAIL_RULES,
+  Mailbox,
+  type MailItem,
+  type MailKind,
+} from "./mailbox.js";
 import {
   AgentTree,
   ALIVE_STATUSES,
@@ -125,6 +130,7 @@ export function readWorkspaceGitState(workspace: string): WorkspaceGitState {
 import {
   DEFAULT_LIMITS,
   type AgentKind,
+  type AgentStatus,
   type AgentUsageReport,
   type Limits,
   type ReportedUsage,
@@ -356,6 +362,299 @@ export class Session {
   }
 
   /**
+   * Folds one event of the log into the live state (FR-K-2, S-5).
+   *
+   * The live path appends an event and then calls this, and a restart calls it
+   * for every event of the log, so the two paths reach the same state through
+   * the same functions.
+   *
+   * @param event - The event to read.
+   */
+  apply(event: EventRecord): void {
+    this.tree.apply(event);
+    this.board.apply(event);
+    this.tracker.apply(event);
+    this.decisions.apply(event);
+    if (event.type === "agent.worktree") this.#applyWorktree(event);
+    if (event.type === "mail.posted" || event.type === "mail.delivered") {
+      const recipient =
+        typeof event.data.recipient === "string"
+          ? event.data.recipient
+          : event.agent;
+      if (recipient !== undefined) this.mailbox(recipient).apply(event);
+    }
+    this.#applyMetadata(event);
+  }
+
+  /**
+   * Folds a worktree event into the list of worktrees (FR-W-2, FR-W-5).
+   *
+   * @param event - The worktree event.
+   */
+  #applyWorktree(event: EventRecord): void {
+    if (event.data.action === "discard" || event.data.action === "remove") {
+      if (typeof event.data.path === "string") {
+        this.removeWorktree(event.data.path);
+      }
+      return;
+    }
+    if (
+      typeof event.data.branch !== "string" ||
+      typeof event.data.path !== "string"
+    ) {
+      return;
+    }
+    this.addWorktree({
+      branch: event.data.branch,
+      path: event.data.path,
+      taskName: event.data.path.split("/").pop() ?? "agent",
+      sessionId: this.id,
+      workspace: this.metadata.workspace,
+    });
+  }
+
+  /**
+   * Folds a legacy `mailbox.unread` event into the mailbox (FR-C-3, S-5).
+   *
+   * The recovery reads it for a mailbox that has no per-piece `mail.posted`
+   * event; a log of the current code has no need of it.
+   *
+   * @param event - The event to read.
+   */
+  applyLegacyUnread(event: EventRecord): void {
+    if (event.type !== "mailbox.unread" || event.agent === undefined) return;
+    const kind = event.data.kind;
+    if (typeof kind !== "string" || !(kind in MAIL_RULES)) return;
+    this.mailbox(event.agent).receive({
+      id: typeof event.data.id === "number" ? event.data.id : 0,
+      kind: kind as MailKind,
+      payload: event.data.payload,
+      at: typeof event.data.at === "string" ? event.data.at : "",
+      atBoundary: false,
+      wakes: false,
+      read: false,
+    });
+  }
+
+  /**
+   * Folds one event into the metadata (FR-L-3, S-5).
+   *
+   * @param event - The event to read.
+   */
+  #applyMetadata(event: EventRecord): void {
+    switch (event.type) {
+      case "session.created":
+        this.#applyCreated(event);
+        return;
+      case "session.state":
+        this.#applySessionState(event);
+        return;
+      case "session.limits":
+        this.#applySessionLimits(event);
+        return;
+      case "session.paused":
+        this.#applySessionPaused(event);
+        return;
+      case "session.resumed":
+        this.#clearPause(event);
+        return;
+      case "agent.unmanaged":
+        this.#applyUnmanaged(event);
+        return;
+      case "agent.resumed":
+        this.#applyAgentResumed(event);
+        return;
+      case "daemon.started":
+        this.#applyDaemonStarted(event);
+        return;
+      case "daemon.stopped":
+        this.#applyDaemonStopped(event);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /**
+   * Folds the creation event into the metadata.
+   *
+   * @param event - The creation event.
+   */
+  #applyCreated(event: EventRecord): void {
+    this.metadata = {
+      ...this.metadata,
+      state: "starting",
+      createdAt: event.ts,
+      updatedAt: event.ts,
+      title: textOf(event.data.title, this.metadata.title),
+      agentKind: textOf(event.data.agentKind, this.metadata.agentKind),
+      workspace: textOf(event.data.workspace, this.metadata.workspace),
+      gitRepository: event.data.gitRepository === true,
+      ...(typeof event.data.branch === "string"
+        ? { branch: event.data.branch }
+        : {}),
+      ...(isObject(event.data.limits)
+        ? { limits: event.data.limits as unknown as Limits }
+        : {}),
+      ...(event.data.unmanaged === true ? { unmanaged: true } : {}),
+      ...(typeof event.data.unmanagedReason === "string"
+        ? { unmanagedReason: event.data.unmanagedReason }
+        : {}),
+    };
+  }
+
+  /**
+   * Folds a state change into the metadata.
+   *
+   * @param event - What the state changed to, and why it failed.
+   */
+  #applySessionState(event: EventRecord): void {
+    const state =
+      typeof event.data.state === "string"
+        ? (event.data.state as SessionState)
+        : this.metadata.state;
+    this.metadata = {
+      ...this.metadata,
+      state,
+      updatedAt: event.ts,
+      ...(typeof event.data.error === "string"
+        ? { error: event.data.error }
+        : {}),
+    };
+  }
+
+  /**
+   * Folds a change of the limits into the metadata.
+   *
+   * @param event - The limits to put in force.
+   */
+  #applySessionLimits(event: EventRecord): void {
+    if (!isObject(event.data.limits)) return;
+    this.metadata = {
+      ...this.metadata,
+      limits: event.data.limits as unknown as Limits,
+      updatedAt: event.ts,
+    };
+  }
+
+  /**
+   * Folds a pause into the metadata.
+   *
+   * @param event - Why the session paused and what the runtime wrote.
+   */
+  #applySessionPaused(event: EventRecord): void {
+    this.metadata = {
+      ...this.metadata,
+      paused: {
+        reason:
+          typeof event.data.reason === "string"
+            ? (event.data.reason as SessionPause["reason"])
+            : "tokens",
+        since: event.ts,
+        summary:
+          typeof event.data.summary === "string" ? event.data.summary : "",
+      },
+      updatedAt: event.ts,
+    };
+  }
+
+  /**
+   * Drops the pause from the metadata.
+   *
+   * @param event - The resume that ended it.
+   */
+  #clearPause(event: EventRecord): void {
+    const { paused: _paused, ...rest } = this.metadata;
+    void _paused;
+    this.metadata = { ...rest, updatedAt: event.ts };
+  }
+
+  /**
+   * Folds the unmanaged mark into the metadata.
+   *
+   * @param event - Why the root cannot be governed.
+   */
+  #applyUnmanaged(event: EventRecord): void {
+    this.metadata = {
+      ...this.metadata,
+      unmanaged: true,
+      ...(typeof event.data.reason === "string"
+        ? { unmanagedReason: event.data.reason }
+        : {}),
+      updatedAt: event.ts,
+    };
+  }
+
+  /**
+   * Folds the resume of the root into the metadata.
+   *
+   * @param event - How the root was continued.
+   */
+  #applyAgentResumed(event: EventRecord): void {
+    this.metadata = {
+      ...this.metadata,
+      interrupted: false,
+      ...(typeof event.data.mode === "string"
+        ? { resumeMode: event.data.mode as "load" | "fresh" }
+        : {}),
+      updatedAt: event.ts,
+    };
+  }
+
+  /**
+   * Folds a recovered start into the metadata.
+   *
+   * @param event - Whether the start read the sessions again.
+   */
+  #applyDaemonStarted(event: EventRecord): void {
+    if (event.data.recovered !== true) return;
+    this.metadata = {
+      ...this.metadata,
+      interrupted: true,
+      interruptedAt: event.ts,
+      updatedAt: event.ts,
+    };
+  }
+
+  /**
+   * Folds a daemon stop into the metadata.
+   *
+   * @param event - Why the daemon stopped.
+   */
+  #applyDaemonStopped(event: EventRecord): void {
+    this.metadata = {
+      ...this.metadata,
+      interrupted: true,
+      interruptedAt: event.ts,
+      updatedAt: event.ts,
+    };
+  }
+
+  /**
+   * Changes the state of an agent and records it (FR-T-2, FR-K-2).
+   *
+   * The event is written first and the tree is changed from it, so the live
+   * tree and a restart fold the same event.
+   *
+   * @param path - The canonical path of the agent.
+   * @param status - The state the agent is in.
+   * @param reason - Why the agent changed state, when the event carries one.
+   * @returns The event that was written.
+   */
+  setAgentStatus(
+    path: string,
+    status: AgentStatus,
+    reason?: string,
+  ): EventRecord {
+    const event = this.log.append("agent.status", path, {
+      status,
+      ...(reason === undefined ? {} : { reason }),
+    });
+    this.apply(event);
+    return event;
+  }
+
+  /**
    * The mailbox of an agent, built when it is not there yet.
    *
    * @param path - The canonical path of the agent.
@@ -412,6 +711,7 @@ export class Session {
    * @param reason - Why the mail was sent.
    * @param cause - The sequence number of the event that caused it (A-39).
    * @returns The piece of mail and the event that was written for it.
+   * @throws Error when the fold did not put the mail into the mailbox.
    */
   postMail(
     recipient: string,
@@ -421,15 +721,24 @@ export class Session {
     reason: string,
     cause?: number,
   ): { item: MailItem; event: EventRecord } {
-    const item = this.mailbox(recipient).post(kind, payload, recipientBusy);
+    const mailbox = this.mailbox(recipient);
+    const id = mailbox.nextId();
+    const atBoundary = recipientBusy;
+    const wakes = !recipientBusy && MAIL_RULES[kind].wakesWhenIdle;
     const event = this.log.append("mail.posted", recipient, {
       recipient,
       kind,
-      atBoundary: item.atBoundary,
-      wakes: item.wakes,
+      id,
+      payload,
+      atBoundary,
+      wakes,
       reason,
       ...(cause === undefined ? {} : { cause }),
     });
+    this.apply(event);
+    const item = mailbox.peek().find((entry) => entry.id === id);
+    if (!item)
+      throw new Error(`The mail ${id} of ${recipient} was not folded.`);
     return { item, event };
   }
 
@@ -531,16 +840,11 @@ export class Session {
    * @param error - Why the session failed, when it failed.
    */
   setState(state: SessionState, error?: string): void {
-    this.metadata = {
-      ...this.metadata,
-      state,
-      updatedAt: this.#clock.timestamp(),
-      ...(error ? { error } : {}),
-    };
-    this.log.append("session.state", undefined, {
+    const event = this.log.append("session.state", undefined, {
       state,
       ...(error ? { error } : {}),
     });
+    this.apply(event);
   }
 
   /**
@@ -553,13 +857,8 @@ export class Session {
    */
   markUnmanaged(reason: string): void {
     if (this.metadata.unmanaged === true) return;
-    this.metadata = {
-      ...this.metadata,
-      unmanaged: true,
-      unmanagedReason: reason,
-      updatedAt: this.#clock.timestamp(),
-    };
-    this.log.append("agent.unmanaged", ROOT_PATH, { reason });
+    const event = this.log.append("agent.unmanaged", ROOT_PATH, { reason });
+    this.apply(event);
     this.writeSnapshot();
   }
 
@@ -625,12 +924,6 @@ export class Session {
       `The session reached its ${reason} limit and was paused; ` +
       "the running turns were cancelled. Raise the limit with " +
       "session_set_limits to continue, or end the session.";
-    const pause: SessionPause = {
-      reason,
-      since: this.#clock.timestamp(),
-      summary,
-    };
-    this.metadata = { ...this.metadata, paused: pause };
     const pausedEvent = this.log.append("session.paused", undefined, {
       reason,
       summary,
@@ -638,6 +931,7 @@ export class Session {
       usage: this.usageReport(),
       limits: this.tracker.limits,
     });
+    this.apply(pausedEvent);
     this.postRuntimeSummary(summary, pausedEvent.seq);
     for (const handle of this.handles.values()) {
       void handle.interrupt().catch(() => undefined);
@@ -655,10 +949,10 @@ export class Session {
   resumePaused(): boolean {
     if (this.metadata.state !== "paused") return false;
     if (this.tracker.exhausted) return false;
-    const { paused: _paused, ...rest } = this.metadata;
-    void _paused;
-    this.metadata = rest;
-    this.log.append("session.resumed", undefined, { reason: "limits_raised" });
+    const event = this.log.append("session.resumed", undefined, {
+      reason: "limits_raised",
+    });
+    this.apply(event);
     this.setState("idle");
     this.writeSnapshot();
     return true;
@@ -718,12 +1012,28 @@ export class Session {
         reason: `The daemon may run ${this.#globalLimit()} agent processes.`,
       };
     }
-    const node = this.#addNode(admitted.parent, taskName);
-    if ("code" in node) return node;
-    const spawned = this.log.append("agent.spawned", node.path, {
-      kind: node.kind,
+    let path: string;
+    try {
+      path = this.tree.nextPath(admitted.parent.path, taskName);
+    } catch (error) {
+      return {
+        code: "unknown_agent_kind",
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    const spawned = this.log.append("agent.spawned", path, {
+      kind: admitted.parent.kind,
+      name: taskName,
       worktree,
     });
+    this.apply(spawned);
+    const node = this.tree.get(path);
+    if (!node) {
+      return {
+        code: "unknown_agent_kind",
+        reason: `The agent ${path} was not added.`,
+      };
+    }
     this.postRuntimeSummary(
       `The agent ${node.path} (${node.kind}) was spawned.`,
       spawned.seq,
@@ -762,24 +1072,6 @@ export class Session {
   }
 
   /**
-   * Adds the node of a new child to the tree.
-   *
-   * @param parent - The node of the parent.
-   * @param taskName - The path segment the new agent gets.
-   * @returns The node of the new agent, or the code and reason of the refusal.
-   */
-  #addNode(parent: AgentNode, taskName: string): AgentNode | SpawnRefusal {
-    try {
-      return this.tree.addChild(parent.path, taskName, parent.kind);
-    } catch (error) {
-      return {
-        code: "unknown_agent_kind",
-        reason: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }
-
-  /**
    * Starts a node that was admitted and gives it its first task (FR-T-3).
    *
    * @param node - The node of the new agent.
@@ -800,7 +1092,7 @@ export class Session {
       const handle = await this.starter.start(
         {
           path: node.path,
-          kind: node.kind,
+          kind: node.kind as AgentKind,
           cwd: this.metadata.workspace,
           sessionId: this.id,
           ...(worktree ? { worktree: true } : {}),
@@ -810,12 +1102,10 @@ export class Session {
       this.handles.set(node.path, handle);
       // The task description is the first input of the new agent (FR-T-3).
       void handle.send(message, "spawn_task").catch(() => undefined);
-      this.tree.setStatus(node.path, "running");
-      this.log.append("agent.status", node.path, { status: "running" });
+      this.setAgentStatus(node.path, "running");
       return { path: node.path, status: "running" };
     } catch (error) {
-      this.tree.setStatus(node.path, "errored");
-      this.log.append("agent.status", node.path, { status: "errored" });
+      this.setAgentStatus(node.path, "errored");
       const code = (error as { code?: unknown }).code;
       return {
         code:
@@ -1018,18 +1308,31 @@ export class SessionManager {
       this.#globalAdmission(),
     );
     this.#sessions.set(id, session);
-    log.append("session.created", undefined, {
+    const created = log.append("session.created", undefined, {
       workspace: input.workspace,
       agentKind: input.agentKind,
       title: metadata.title,
       gitRepository: git.gitRepository,
       ...(git.branch === undefined ? {} : { branch: git.branch }),
+      limits: { ...limits },
+      ...(metadata.unmanaged === true
+        ? {
+            unmanaged: true,
+            ...(metadata.unmanagedReason === undefined
+              ? {}
+              : { unmanagedReason: metadata.unmanagedReason }),
+          }
+        : {}),
     });
+    session.apply(created);
     session.board.ensureDefaults(true);
-    const root = session.tree.addRoot(input.agentKind);
-    const spawned = log.append("agent.spawned", root.path, {
+    const spawned = log.append("agent.spawned", ROOT_PATH, {
       kind: input.agentKind,
+      name: "root",
     });
+    session.apply(spawned);
+    const root = session.tree.get(ROOT_PATH);
+    if (!root) throw new Error("The root agent was not added.");
     session.postRuntimeSummary(
       `The root agent ${root.path} (${input.agentKind}) was spawned.`,
       spawned.seq,
@@ -1068,8 +1371,8 @@ export class SessionManager {
         session.log,
       );
       session.handles.set(root.path, handle);
-      // The root was started but no turn is running: the agent is idle.
-      session.tree.setStatus(root.path, "completed");
+      // The root was started but no turn is running: the agent is idle. The
+      // `session.state` event is what moves the root out of pending_init.
       session.touch(root.path);
       session.setState("idle");
     } catch (error) {
@@ -1080,13 +1383,13 @@ export class SessionManager {
           : error instanceof Error
             ? error.message
             : String(error);
-      session.tree.setStatus(root.path, "errored");
       session.setState("error", reason);
-      session.log.append("session.state", undefined, {
+      const stateEvent = session.log.append("session.state", undefined, {
         state: "error",
         reason,
         code: code ?? null,
       });
+      session.apply(stateEvent);
     }
   }
 
@@ -1253,14 +1556,14 @@ export class SessionManager {
   setLimits(id: string, changes: Partial<Limits>): Limits | null {
     const session = this.#sessions.get(id);
     if (!session) return null;
-    const limits = session.tracker.setLimits(changes);
-    session.metadata = { ...session.metadata, limits: { ...limits } };
-    session.log.append("session.limits", undefined, { limits });
+    const limits = { ...session.tracker.limits, ...changes };
+    const event = session.log.append("session.limits", undefined, { limits });
+    session.apply(event);
     // Raising a limit is the way out of the paused state (FR-R-5): when the
     // session is no longer over budget, it goes back to idle with its agents.
     if (session.metadata.state === "paused") session.resumePaused();
     session.writeSnapshot();
-    return limits;
+    return session.tracker.limits;
   }
 
   /**
@@ -1358,23 +1661,14 @@ export class SessionManager {
     }
     session.handles.clear();
     session.decisions.answerAll({});
-    const interruptedAt = this.#clock.timestamp();
     for (const node of session.tree.list()) {
       if (!ALIVE_STATUSES.includes(node.status)) continue;
-      session.tree.setStatus(node.path, "interrupted");
-      session.log.append("agent.status", node.path, {
-        status: "interrupted",
-        reason,
-      });
+      session.setAgentStatus(node.path, "interrupted", reason);
     }
     session.recordUnread();
-    session.metadata = {
-      ...session.metadata,
-      interrupted: true,
-      interruptedAt,
-    };
     session.setState("idle");
-    session.log.append("daemon.stopped", undefined, { reason });
+    const stopped = session.log.append("daemon.stopped", undefined, { reason });
+    session.apply(stopped);
     this.#clearRecordPids(session, reason);
     session.writeSnapshot();
   }
@@ -1496,12 +1790,11 @@ export class SessionManager {
     resumed: boolean;
     mode: "load" | "fresh";
   } {
+    const event = session.log.append("agent.resumed", ROOT_PATH, {
+      mode: "load",
+    });
+    session.apply(event);
     session.setState("idle");
-    session.metadata = {
-      ...session.metadata,
-      interrupted: false,
-      updatedAt: this.#clock.timestamp(),
-    };
     session.writeSnapshot();
     return { resumed: true, mode: "load" };
   }
@@ -1573,15 +1866,9 @@ export class SessionManager {
     mode: "load" | "fresh",
   ): { resumed: boolean; mode: "load" | "fresh" } {
     session.handles.set(ROOT_PATH, handle);
-    session.tree.setStatus(ROOT_PATH, "completed");
-    session.metadata = {
-      ...session.metadata,
-      interrupted: false,
-      resumeMode: mode,
-      updatedAt: this.#clock.timestamp(),
-    };
-    session.log.append("agent.status", ROOT_PATH, { status: "completed" });
-    session.log.append("agent.resumed", ROOT_PATH, { mode });
+    session.setAgentStatus(ROOT_PATH, "completed");
+    const resumed = session.log.append("agent.resumed", ROOT_PATH, { mode });
+    session.apply(resumed);
     session.setState("idle");
     session.writeSnapshot();
     return { resumed: true, mode };
@@ -1799,6 +2086,27 @@ export class SessionManager {
     }
     return changed;
   }
+}
+
+/**
+ * A text field of an event, or a fallback.
+ *
+ * @param value - The value the event carries.
+ * @param fallback - The text to use when the value is not a string.
+ * @returns The text in force.
+ */
+function textOf(value: unknown, fallback: string): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+/**
+ * Whether a value is a record of event data.
+ *
+ * @param value - The value to check.
+ * @returns Whether it is an object that is not null.
+ */
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 /**

@@ -8,31 +8,28 @@
  *
  * A pending item has no timeout: it waits until the user answers (FR-P-9).
  *
+ * The data of the queue is folded from the request and decision events
+ * (`kernel/decisions.ts`); the callback that releases the blocked turn is not
+ * state and stays here, because it cannot be written to the log.
+ *
  * @file The pending items of a session.
  */
 import type { PermissionMatcher, PermissionOptionView } from "./types.js";
 import { systemClock } from "./port-defaults/index.js";
 import type { Clock } from "./ports/clock.js";
+import type { KernelEvent } from "./kernel/event.js";
+import {
+  addDecision,
+  applyDecisionEvent,
+  nextDecisionId,
+  removeDecision,
+  type DecisionsState,
+  type PendingKind,
+  type PendingOptions,
+  type PendingStateItem,
+} from "./kernel/decisions.js";
 
-/**
- * What kind of thing waits for the user.
- */
-export type PendingKind = "permission" | "question";
-
-/**
- * The two choices a permission request offers (A-11).
- *
- * When the adapter cannot recognise which option is which, the agent's own
- * options are listed verbatim instead (FR-P-6).
- */
-export interface PendingOptions {
-  /** The option that allows the action once, when it is known. */
-  readonly allowOnce?: PermissionOptionView;
-  /** The option that refuses the action, when it is known. */
-  readonly reject?: PermissionOptionView;
-  /** The options as the agent offered them, when they cannot be recognised. */
-  readonly verbatim: readonly PermissionOptionView[];
-}
+export type { PendingKind, PendingOptions };
 
 /**
  * Works out which options the user is offered.
@@ -73,29 +70,7 @@ export interface PendingAnswer {
 /**
  * One thing that waits for the user.
  */
-export interface PendingItem {
-  /** The number of the item within the queue. */
-  readonly id: number;
-  /** The session the item belongs to. */
-  readonly sessionId: string;
-  /** The agent the item came from. */
-  readonly agentPath: string;
-  /** What kind of thing it is. */
-  readonly kind: PendingKind;
-  /** The title the user sees. */
-  readonly title: string;
-  /** What the item is about. */
-  readonly description: string;
-  /** The context the agent attached. */
-  readonly context: unknown;
-  /** The choices of a permission request. */
-  readonly options?: PendingOptions;
-  /** The fields to fill in, for a question. */
-  readonly fields?: unknown;
-  /** When the item arrived. */
-  readonly at: string;
-  /** The rule that matched, for the event log (FR-P-8). */
-  readonly rule?: string;
+export interface PendingItem extends PendingStateItem {
   /** Settles when the user answers. */
   readonly settle: (answer: PendingAnswer) => void;
 }
@@ -104,10 +79,10 @@ export interface PendingItem {
  * The queue of the pending items of one session.
  */
 export class DecisionQueue {
-  /** The items that wait, by their number. */
-  readonly #items = new Map<number, PendingItem>();
-  /** The number of the last item. */
-  #counter = 0;
+  /** The folded data of the queue. */
+  readonly #state: DecisionsState = { items: new Map(), counter: 0 };
+  /** The callbacks that release the blocked turns, by the number. */
+  readonly #settlers = new Map<number, (answer: PendingAnswer) => void>();
   /** The clock the arrival time of an item comes from. */
   readonly #clock: Clock;
 
@@ -121,9 +96,18 @@ export class DecisionQueue {
   }
 
   /**
+   * The data the queue folds.
+   *
+   * @returns The folded data the queue reads and writes.
+   */
+  get state(): DecisionsState {
+    return this.#state;
+  }
+
+  /**
    * Puts an item into the queue.
    *
-   * @param item - The item, without its number and its time.
+   * @param item - The item, without its number, its time and its callback.
    * @param settle - Called with the answer when the user answers the item.
    * @returns The item that was queued.
    */
@@ -131,15 +115,48 @@ export class DecisionQueue {
     item: Omit<PendingItem, "id" | "at" | "settle">,
     settle: (answer: PendingAnswer) => void,
   ): PendingItem {
-    this.#counter += 1;
-    const queued: PendingItem = {
-      ...item,
-      id: this.#counter,
-      at: this.#clock.timestamp(),
-      settle,
-    };
-    this.#items.set(queued.id, queued);
+    return this.addWithId(nextDecisionId(this.#state), item, settle);
+  }
+
+  /**
+   * Puts an item into the queue with the number its event carried.
+   *
+   * @param id - The number the item gets.
+   * @param item - The item, without its number, its time and its callback.
+   * @param settle - Called with the answer when the user answers the item.
+   * @returns The item that was queued.
+   */
+  addWithId(
+    id: number,
+    item: Omit<PendingItem, "id" | "at" | "settle">,
+    settle: (answer: PendingAnswer) => void,
+  ): PendingItem {
+    const at = this.#clock.timestamp();
+    const queued: PendingItem = { ...item, id, at, settle };
+    addDecision(this.#state, {
+      id,
+      sessionId: item.sessionId,
+      agentPath: item.agentPath,
+      kind: item.kind,
+      title: item.title,
+      description: item.description,
+      context: item.context,
+      ...(item.options === undefined ? {} : { options: item.options }),
+      ...(item.fields === undefined ? {} : { fields: item.fields }),
+      at,
+      ...(item.rule === undefined ? {} : { rule: item.rule }),
+    });
+    this.#settlers.set(id, settle);
     return queued;
+  }
+
+  /**
+   * The number the next item would get.
+   *
+   * @returns The number.
+   */
+  nextId(): number {
+    return nextDecisionId(this.#state);
   }
 
   /**
@@ -148,7 +165,7 @@ export class DecisionQueue {
    * @returns The number of items in the queue.
    */
   get size(): number {
-    return this.#items.size;
+    return this.#state.items.size;
   }
 
   /**
@@ -158,7 +175,9 @@ export class DecisionQueue {
    * @returns The item, or null when there is none.
    */
   get(id: number): PendingItem | null {
-    return this.#items.get(id) ?? null;
+    const item = this.#state.items.get(id);
+    if (!item) return null;
+    return this.#withSettler(item);
   }
 
   /**
@@ -167,21 +186,30 @@ export class DecisionQueue {
    * @returns The items.
    */
   list(): PendingItem[] {
-    return [...this.#items.values()];
+    return [...this.#state.items.values()].map((item) =>
+      this.#withSettler(item),
+    );
   }
 
   /**
    * Takes an item out of the queue, because it was answered.
+   *
+   * The callback settles the blocked turn; it writes the decision event before
+   * the item is taken out, so the log names the change before the state makes
+   * it (FR-K-3).
    *
    * @param id - The number of the item.
    * @param answer - The answer the user gave, when there is one.
    * @returns The item that was answered, or null when there was none.
    */
   answer(id: number, answer?: PendingAnswer): PendingItem | null {
-    const item = this.#items.get(id) ?? null;
-    this.#items.delete(id);
-    if (item && answer) item.settle(answer);
-    return item;
+    const item = this.#state.items.get(id);
+    if (!item) return null;
+    const settle = this.#settlers.get(id);
+    if (answer) settle?.(answer);
+    removeDecision(this.#state, id);
+    this.#settlers.delete(id);
+    return this.#withSettler(item);
   }
 
   /**
@@ -194,10 +222,13 @@ export class DecisionQueue {
    * @returns The items that were taken out.
    */
   answerAll(answer: PendingAnswer = {}): PendingItem[] {
-    const taken = [...this.#items.values()];
-    this.#items.clear();
-    for (const item of taken) item.settle(answer);
-    return taken;
+    const taken = [...this.#state.items.values()];
+    for (const item of taken) this.#settlers.get(item.id)?.(answer);
+    for (const item of taken) {
+      removeDecision(this.#state, item.id);
+      this.#settlers.delete(item.id);
+    }
+    return taken.map((item) => this.#withSettler(item));
   }
 
   /**
@@ -208,11 +239,34 @@ export class DecisionQueue {
    */
   answerAllOf(agentPath: string): PendingItem[] {
     const taken: PendingItem[] = [];
-    for (const [id, item] of this.#items) {
+    for (const item of this.#state.items.values()) {
       if (item.agentPath !== agentPath) continue;
-      this.#items.delete(id);
-      taken.push(item);
+      removeDecision(this.#state, item.id);
+      this.#settlers.delete(item.id);
+      taken.push(this.#withSettler(item));
     }
     return taken;
+  }
+
+  /**
+   * Folds one decision event into the queue (FR-K-2, S-5).
+   *
+   * @param event - The event to read.
+   */
+  apply(event: KernelEvent): void {
+    applyDecisionEvent(this.#state, event);
+  }
+
+  /**
+   * Turns a folded item into the item the caller sees.
+   *
+   * @param item - The folded item.
+   * @returns The item with its callback.
+   */
+  #withSettler(item: PendingStateItem): PendingItem {
+    return {
+      ...item,
+      settle: this.#settlers.get(item.id) ?? (() => undefined),
+    };
   }
 }

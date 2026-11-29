@@ -23,6 +23,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/server";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { matchPermissionOptions } from "../../runtime/acp/adapter.js";
 import type { EventRecord } from "../../runtime/events.js";
+import type { BoardState } from "../../runtime/kernel/board.js";
+import type { DecisionsState } from "../../runtime/kernel/decisions.js";
+import type { UsageState } from "../../runtime/kernel/limits.js";
+import type { MailboxesState } from "../../runtime/kernel/mailbox.js";
+import { reduce, type KernelState } from "../../runtime/kernel/reduce.js";
+import type { TreeState } from "../../runtime/kernel/tree.js";
 import { recoverState, type RecoveryReport } from "../../runtime/recovery.js";
 import type { Session } from "../../runtime/session.js";
 import { createRuntimeState, type RuntimeState } from "../../runtime/state.js";
@@ -199,6 +205,244 @@ function normalise(
 }
 
 /**
+ * Sorts values by a text key.
+ *
+ * @template T - The kind of value to sort.
+ * @param values - The values to sort.
+ * @param key - The key to sort by.
+ * @returns The sorted copy.
+ */
+function sortedBy<T>(values: Iterable<T>, key: (value: T) => string): T[] {
+  return [...values].sort((left, right) => key(left).localeCompare(key(right)));
+}
+
+/**
+ * A canonical form of a value, with the keys of every object sorted.
+ *
+ * Two projections that hold the same state produce the same text whether or
+ * not their fields were inserted in the same order.
+ *
+ * @param value - The value to canonicalise.
+ * @returns The canonical value.
+ */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (typeof value !== "object" || value === null) return value;
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    result[key] = canonical((value as Record<string, unknown>)[key]);
+  }
+  return result;
+}
+
+/**
+ * Every agent node and worktree, with the creation times left out.
+ *
+ * @param state - The tree the runtime holds.
+ * @returns The comparable tree, without creation times.
+ */
+function treeView(state: TreeState): unknown {
+  return {
+    nodes: sortedBy(state.nodes.values(), (node) => node.path).map((node) => ({
+      path: node.path,
+      name: node.name,
+      parent: node.parent,
+      kind: node.kind,
+      status: node.status,
+      depth: node.depth,
+      children: [...node.children],
+      ...(node.worktree === undefined
+        ? {}
+        : { worktree: { ...node.worktree } }),
+    })),
+    worktrees: sortedBy(state.worktrees, (tree) => tree.path).map((tree) => ({
+      branch: tree.branch,
+      path: tree.path,
+    })),
+  };
+}
+
+/**
+ * Every channel, post, thread and subscription.
+ *
+ * @param state - The board the runtime holds.
+ * @returns The comparable board.
+ */
+function boardView(state: BoardState): unknown {
+  return {
+    counter: state.counter,
+    channels: sortedBy(state.channels.values(), (channel) => channel.name).map(
+      (channel) => channel.name,
+    ),
+    posts: sortedBy(state.posts.values(), (post) =>
+      String(post.id).padStart(20, "0"),
+    ).map((post) => ({
+      id: post.id,
+      channel: post.channel,
+      thread: post.thread,
+      author: post.author,
+      body: post.body,
+      mentions: [...post.mentions],
+      ...(post.system === true ? { system: true } : {}),
+      ...(post.sourceSeq === undefined ? {} : { sourceSeq: post.sourceSeq }),
+    })),
+    threads: sortedBy(state.threads.values(), (thread) =>
+      String(thread.root).padStart(20, "0"),
+    ).map((thread) => ({ root: thread.root, posts: [...thread.posts] })),
+    subscriptions: sortedBy(
+      state.subscriptions.entries(),
+      ([path]) => path,
+    ).map(([path, subscription]) => ({
+      path,
+      channels: [...subscription.channels].sort(),
+      threads: [...subscription.threads].sort((a, b) => a - b),
+    })),
+  };
+}
+
+/**
+ * The limits, the usage and the active time at a moment.
+ *
+ * @param state - The accounting the runtime holds.
+ * @param now - The moment the active time is measured to.
+ * @returns The comparable accounting.
+ */
+function usageView(state: UsageState, now: number): unknown {
+  const active =
+    state.running.size === 0 || state.waiting.size > 0
+      ? state.activeTimeMs
+      : state.runningSince === null
+        ? state.activeTimeMs
+        : state.activeTimeMs + (now - state.runningSince);
+  return {
+    limits: { ...state.limits },
+    running: [...state.running].sort(),
+    waiting: [...state.waiting].sort(),
+    activeTimeMs: active,
+    usage: sortedBy(state.usage.entries(), ([path]) => path).map(
+      ([path, usage]) => ({
+        path,
+        tokens: usage.tokens,
+        cost: usage.cost,
+        reported: usage.reported,
+        ...(state.contexts.get(path) === undefined
+          ? {}
+          : { context: { ...(state.contexts.get(path) as object) } }),
+      }),
+    ),
+  };
+}
+
+/**
+ * The mail each agent still holds.
+ *
+ * @param state - The mailboxes the runtime holds.
+ * @returns The comparable mailboxes.
+ */
+function mailboxesView(state: MailboxesState): unknown {
+  return sortedBy(state.entries(), ([path]) => path)
+    .filter(([, mailbox]) => mailbox.counter > 0 || mailbox.unread.length > 0)
+    .map(([path, mailbox]) => ({
+      path,
+      counter: mailbox.counter,
+      unread: mailbox.unread.map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        payload: item.payload,
+        atBoundary: item.atBoundary,
+        wakes: item.wakes,
+        read: item.read,
+      })),
+    }));
+}
+
+/**
+ * The decisions that still wait for the user.
+ *
+ * @param state - The queue.
+ * @returns The comparable queue.
+ */
+function pendingView(state: DecisionsState): unknown {
+  return sortedBy(state.items.values(), (item) =>
+    String(item.id).padStart(20, "0"),
+  ).map((item) => {
+    const { at: _at, ...rest } = item as unknown as Record<string, unknown> & {
+      at: string;
+    };
+    void _at;
+    return rest;
+  });
+}
+
+/**
+ * The fields of the metadata the invariant compares.
+ */
+interface MetadataViewState {
+  /** The state of the session. */
+  readonly state: string;
+  /** The title the user gave it. */
+  readonly title: string;
+  /** The kind of agent the session runs. */
+  readonly agentKind: string;
+  /** The working directory of the session. */
+  readonly workspace: string;
+  /** Whether the working directory is a git repository. */
+  readonly gitRepository: boolean;
+  /** The branch the working directory was on. */
+  readonly branch?: string;
+  /** Why the session failed, when it failed. */
+  readonly error?: string;
+  /** Whether the root cannot be governed. */
+  readonly unmanaged?: boolean;
+  /** Why the root cannot be governed. */
+  readonly unmanagedReason?: string;
+  /** Whether the daemon stopped while the session was alive. */
+  readonly interrupted?: boolean;
+  /** How the root was continued the last time it was resumed. */
+  readonly resumeMode?: string;
+  /** Why the session is paused, when it is. */
+  readonly paused?: { reason: string; summary: string };
+}
+
+/**
+ * The banner fields the interface reads.
+ *
+ * @param metadata - The fields the session persisted.
+ * @returns The comparable metadata, without the times that are never pinned.
+ */
+function metadataView(metadata: MetadataViewState): unknown {
+  return {
+    state: metadata.state,
+    title: metadata.title,
+    agentKind: metadata.agentKind,
+    workspace: metadata.workspace,
+    gitRepository: metadata.gitRepository,
+    ...(metadata.branch === undefined ? {} : { branch: metadata.branch }),
+    ...(metadata.error === undefined ? {} : { error: metadata.error }),
+    ...(metadata.unmanaged === undefined
+      ? {}
+      : { unmanaged: metadata.unmanaged }),
+    ...(metadata.unmanagedReason === undefined
+      ? {}
+      : { unmanagedReason: metadata.unmanagedReason }),
+    ...(metadata.interrupted === undefined
+      ? {}
+      : { interrupted: metadata.interrupted }),
+    ...(metadata.resumeMode === undefined
+      ? {}
+      : { resumeMode: metadata.resumeMode }),
+    ...(metadata.paused === undefined
+      ? {}
+      : {
+          paused: {
+            reason: metadata.paused.reason,
+            summary: metadata.paused.summary,
+          },
+        }),
+  };
+}
+
+/**
  * One scenario: the state, the driver, the two MCP servers and the session.
  */
 export class Scenario {
@@ -303,6 +547,7 @@ export class Scenario {
       throw new Error(`The session was not created: ${answer.text}`);
     }
     this.session = session;
+    this.assertConsistent("session_create");
     return answer;
   }
 
@@ -318,6 +563,7 @@ export class Scenario {
     args: Record<string, unknown> = {},
   ): Promise<ToolAnswer> {
     const answer = await this.#host.callTool({ name: tool, arguments: args });
+    this.assertConsistent(tool);
     return toolAnswer(answer);
   }
 
@@ -367,6 +613,7 @@ export class Scenario {
   ): Promise<ToolAnswer> {
     const client = await this.clientFor(agentPath);
     const answer = await client.callTool({ name: tool, arguments: args });
+    this.assertConsistent(`${tool} by ${agentPath}`);
     return toolAnswer(answer);
   }
 
@@ -404,6 +651,81 @@ export class Scenario {
   }
 
   /**
+   * The state the event log folds to (FR-K-2, S-5).
+   *
+   * @returns The folded state of the session.
+   */
+  folded(): KernelState {
+    return reduce(this.session.log.readAll());
+  }
+
+  /**
+   * The live state as the invariant compares it.
+   *
+   * @param now - The moment the active time is measured to.
+   * @returns The deep projection of the live session.
+   */
+  #liveProjection(now: number): unknown {
+    const session = this.session;
+    const mailboxes = new Map(
+      [...session.mailboxes.entries()].map(([path, mailbox]) => [
+        path,
+        mailbox.state,
+      ]),
+    );
+    return canonical({
+      tree: treeView(session.tree.state),
+      board: boardView(session.board.state),
+      usage: usageView(session.tracker.state, now),
+      mailboxes: mailboxesView(mailboxes),
+      pending: pendingView(session.decisions.state),
+      metadata: metadataView(session.metadata),
+    });
+  }
+
+  /**
+   * The folded state as the invariant compares it.
+   *
+   * @param state - The state the log folds to.
+   * @param now - The moment the active time is measured to.
+   * @returns The deep projection of the folded state.
+   */
+  #foldedProjection(state: KernelState, now: number): unknown {
+    return canonical({
+      tree: treeView(state.tree),
+      board: boardView(state.board),
+      usage: usageView(state.usage, now),
+      mailboxes: mailboxesView(state.mailboxes),
+      pending: pendingView(state.decisions),
+      metadata: metadataView(state.session),
+    });
+  }
+
+  /**
+   * Checks that the live state equals the state the log folds to (S-5).
+   *
+   * The check runs after every command of the scenario. It is synchronous, so
+   * no event can arrive between reading the log and reading the live state.
+   *
+   * @param label - What the scenario had just done, for the failure message.
+   * @throws Error when the two states differ.
+   */
+  assertConsistent(label: string): void {
+    if (!this.session) return;
+    const now = this.state.clock.now();
+    const live = this.#liveProjection(now);
+    const folded = this.#foldedProjection(this.folded(), now);
+    const liveText = JSON.stringify(live);
+    const foldedText = JSON.stringify(folded);
+    if (liveText === foldedText) return;
+    throw new Error(
+      `The live state and the folded log differ after ${label}.\n` +
+        `live:   ${liveText}\n` +
+        `folded: ${foldedText}`,
+    );
+  }
+
+  /**
    * Stops the daemon and starts it again on the same configuration directory.
    *
    * The restart is what proves that the tree, the usage and the unread mail
@@ -423,6 +745,7 @@ export class Scenario {
     const session = this.state.sessions.get(id);
     if (!session) throw new Error("The session did not survive the restart.");
     this.session = session;
+    this.assertConsistent("restart");
     return report;
   }
 

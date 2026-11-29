@@ -706,9 +706,9 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       }
       const mailbox = context.session.mailbox(context.identity.agentPath);
       await context.session.waitForMail(context.identity.agentPath, asked);
-      const items = mailbox.drain();
+      const items = mailbox.peek();
       if (items.length > 0) {
-        context.session.log.append(
+        const delivered = context.session.log.append(
           "mail.delivered",
           context.identity.agentPath,
           {
@@ -716,6 +716,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
             mail: items.map((item) => ({ id: item.id, kind: item.kind })),
           },
         );
+        context.session.apply(delivered);
       }
       const senders = [
         ...new Set(
@@ -774,10 +775,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
         await handle.close().catch(() => undefined);
         context.session.handles.delete(target);
       }
-      context.session.tree.setStatus(target, "shutdown");
-      context.session.log.append("agent.status", target, {
-        status: "shutdown",
-      });
+      context.session.setAgentStatus(target, "shutdown");
       context.session.postRuntimeSummary(
         `The agent ${target} was closed.`,
         undefined,
@@ -809,10 +807,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
         .get(target)
         ?.interrupt()
         .catch(() => undefined);
-      context.session.tree.setStatus(target, "interrupted");
-      context.session.log.append("agent.status", target, {
-        status: "interrupted",
-      });
+      context.session.setAgentStatus(target, "interrupted");
       return success(`The agent ${target} was interrupted.`, { target });
     },
   },

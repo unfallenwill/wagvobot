@@ -59,6 +59,9 @@ export const EVENT_SCHEMAS = {
       title: z.string().optional(),
       gitRepository: z.boolean().optional(),
       branch: z.string().optional(),
+      limits: z.unknown().optional(),
+      unmanaged: z.boolean().optional(),
+      unmanagedReason: z.string().optional(),
     })
     .describe("A session was created."),
   "session.state": z
@@ -85,7 +88,11 @@ export const EVENT_SCHEMAS = {
     .object({ reason: z.string().optional() })
     .describe("A paused session went back to idle."),
   "agent.spawned": z
-    .object({ kind: z.string().optional(), worktree: z.boolean().optional() })
+    .object({
+      kind: z.string().optional(),
+      name: z.string().optional(),
+      worktree: z.boolean().optional(),
+    })
     .describe("An agent was admitted to the tree."),
   "agent.status": z
     .object({ status: z.string().optional(), reason: z.string().optional() })
@@ -189,6 +196,8 @@ export const EVENT_SCHEMAS = {
     .object({
       recipient: z.string(),
       kind: z.string(),
+      id: z.number().int().positive().optional(),
+      payload: z.unknown().optional(),
       atBoundary: z.boolean(),
       wakes: z.boolean(),
       reason: z.string(),
@@ -271,6 +280,13 @@ export const EVENT_SCHEMAS = {
       kind: z.string(),
       toolCallId: z.string().optional(),
       rawInput: z.unknown().optional(),
+      pending: z.boolean().optional(),
+      pendingId: z.number().int().positive().optional(),
+      sessionId: z.string().optional(),
+      description: z.string().optional(),
+      context: z.unknown().optional(),
+      options: z.unknown().optional(),
+      rule: z.string().optional(),
       cause,
     })
     .describe("An agent asked for a permission."),
@@ -280,6 +296,7 @@ export const EVENT_SCHEMAS = {
       rule: z.string().optional(),
       option: z.unknown().optional(),
       answer: z.unknown().optional(),
+      reason: z.string().optional(),
       decidedBy: DECIDED_BY,
       cause,
     })
@@ -289,6 +306,15 @@ export const EVENT_SCHEMAS = {
       message: z.string(),
       mode: z.string(),
       requestedSchema: z.unknown().optional(),
+      pending: z.boolean().optional(),
+      pendingId: z.number().int().positive().optional(),
+      sessionId: z.string().optional(),
+      title: z.string().optional(),
+      description: z.string().optional(),
+      context: z.unknown().optional(),
+      fields: z.unknown().optional(),
+      rule: z.string().optional(),
+      cause,
     })
     .describe("An agent asked a question."),
   "question.decided": z
@@ -296,6 +322,7 @@ export const EVENT_SCHEMAS = {
       requestId: z.union([z.number(), z.null()]).optional(),
       action: z.string(),
       content: z.unknown().optional(),
+      reason: z.string().optional(),
       decidedBy: DECIDED_BY,
       cause,
     })

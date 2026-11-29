@@ -1,11 +1,18 @@
 /**
- * The recovery of the sessions after a daemon restart (FR-L-8, FR-L-9).
+ * The recovery of the sessions after a daemon restart (FR-L-8, FR-L-9, S-5).
  *
- * A daemon that starts reads the metadata snapshots, marks the sessions that
- * did not end as interrupted, rebuilds each tree from its event log, cleans
- * the agent processes a crash left behind and puts the unread mail back into
- * the mailboxes. It never starts an agent: a root is only started when the
- * user asks for the session to continue (FR-S-5).
+ * A daemon that starts reads the metadata snapshots to find the sessions,
+ * opens each event log, folds it into the session, invalidates the requests
+ * of the previous run that no longer wait for anyone, cleans the agent
+ * processes a crash left behind and writes the snapshot back. It never starts
+ * an agent: a root is only started when the user asks for the session to
+ * continue (FR-S-5).
+ *
+ * The fold is the same fold the live runtime uses (`Session.apply` and the
+ * kernel reducers), so a restart shows the state the running daemon held. The
+ * unread mail comes from the per-piece `mail.posted` records, which is why a
+ * daemon killed with SIGKILL no longer loses it (A-27, the one visible change
+ * of S-5).
  *
  * The leftover cleanup verifies what it kills. A record that names a process
  * which no longer exists is ignored, and a process whose command line does not
@@ -21,19 +28,18 @@ import {
   writeAgentRecords,
   type AgentProcessRecord,
 } from "./agent-record.js";
-import { rebuildBoard } from "./board.js";
 import { EventLog, readSnapshot, type EventRecord } from "./events.js";
-import { readReportedUsage } from "./limits.js";
-import type { MailKind } from "./mailbox.js";
+import { reduce } from "./kernel/reduce.js";
+import type { KernelState } from "./kernel/reduce.js";
 import type { Session } from "./session.js";
 import type { RuntimeState } from "./state.js";
-import { ALIVE_STATUSES, ROOT_PATH } from "./tree.js";
-import {
-  DEFAULT_LIMITS,
-  type AgentKind,
-  type AgentStatus,
-  type SessionMetadata,
+import type {
+  Limits,
+  SessionMetadata,
+  SessionPause,
+  SessionState,
 } from "./types.js";
+import { DEFAULT_LIMITS } from "./types.js";
 
 /**
  * What the recovery did, for the log and the tests.
@@ -45,7 +51,7 @@ export interface RecoveryReport {
   readonly interrupted: number;
   /** How many leftover agent processes were killed. */
   readonly killed: number;
-  /** How many pieces of unread mail were put back. */
+  /** How many pieces of unread mail the fold put back. */
   readonly restoredMail: number;
 }
 
@@ -145,7 +151,7 @@ export function cmdlineMatches(
 }
 
 /**
- * Recovers the sessions of the daemon (FR-L-8, FR-L-9).
+ * Recovers the sessions of the daemon (FR-L-8, FR-L-9, S-5).
  *
  * @param state - The resident state of the daemon.
  * @param guard - How processes are looked at and signalled.
@@ -165,46 +171,31 @@ export function recoverState(
   }
   for (const id of ids) {
     const sessionDir = path.join(directory, id);
-    const metadata = readSnapshot(sessionDir);
-    if (!metadata) continue;
+    const snapshot = readSnapshot(sessionDir);
+    if (!snapshot) continue;
     const log = new EventLog(sessionDir, state.clock);
     const events = log.readAll();
-    const active = metadata.state !== "ended";
-    const interruptedAt = state.clock.timestamp();
-    const limits = { ...DEFAULT_LIMITS, ...metadata.limits };
-    const session = state.sessions.restore(
-      id,
-      active
-        ? {
-            ...metadata,
-            state: "idle",
-            interrupted: true,
-            interruptedAt,
-            updatedAt: interruptedAt,
-          }
-        : metadata,
-      log,
-      limits,
-    );
-    rebuildTree(session, events);
-    rebuildBoard(session, events);
-    restoreAccounting(session, events, metadata);
+    const folded = reduce(events);
+    const metadata = metadataOf(id, folded, snapshot);
+    const limits: Limits = { ...DEFAULT_LIMITS, ...metadata.limits };
+    const session = state.sessions.restore(id, metadata, log, limits);
+    replay(session, events);
+    seedFromSnapshot(session, events, snapshot);
+    const active = session.metadata.state !== "ended";
     let restoredMail = 0;
     if (active) {
-      restoredMail = restoreUnread(session, events);
+      invalidatePending(session);
       for (const node of session.tree.list()) {
         if (!ALIVE_STATUSES.includes(node.status)) continue;
-        session.tree.setStatus(node.path, "interrupted");
-        log.append("agent.status", node.path, {
-          status: "interrupted",
-          reason: "daemon_stop",
-        });
+        session.setAgentStatus(node.path, "interrupted", "daemon_stop");
       }
-      log.append("daemon.started", undefined, {
+      const started = log.append("daemon.started", undefined, {
         pid: guard.selfPid,
         recovered: true,
       });
+      session.apply(started);
       session.writeSnapshot();
+      restoredMail = unreadCount(session);
       report.interrupted += 1;
     }
     report.killed += cleanLeftovers(session, log, guard);
@@ -216,229 +207,198 @@ export function recoverState(
 }
 
 /**
- * Restores the accounting of a session from its log and its snapshot.
+ * Replays the events of a log through the live fold.
  *
- * The usage comes from the event log when it holds usage reports, because the
- * log is the durable record of what the agents did; a snapshot that carries
- * usage but a log that does not is the fallback. The active time is only in
- * the snapshot (FR-R-3, FR-R-4, FR-L-8).
+ * The events are applied in order. The events of an older log that the
+ * current code no longer writes are applied after them: a `mailbox.unread`
+ * record for a mailbox that has no per-piece mail, and a runtime summary that
+ * was an ordinary event of the runtime channel.
  *
- * @param session - The session to restore.
+ * @param session - The session to fill.
  * @param events - The events of the session.
- * @param metadata - The metadata the snapshot carried.
  */
-function restoreAccounting(
-  session: Session,
-  events: readonly EventRecord[],
-  metadata: SessionMetadata,
-): void {
-  if (!rebuildUsage(session, events) && metadata.usage) {
-    session.tracker.restoreUsage(metadata.usage);
-  }
-  session.tracker.restoreActiveTime(metadata.activeTimeMs ?? 0);
-}
-
-/**
- * Replays the usage reports of the event log (FR-R-3, FR-L-8).
- *
- * The reports are cumulative, so replaying them in order rebuilds the totals
- * of every agent and leaves the tracker ready for the delta of the next
- * report. The session is not paused here; the restored totals make the next
- * check, or the next report, pause it at the same point it would have paused
- * before the restart.
- *
- * @param session - The session to restore.
- * @param events - The events of the session.
- * @returns Whether the log carried a usage report.
- */
-export function rebuildUsage(
-  session: Session,
-  events: readonly EventRecord[],
-): boolean {
-  let replayed = false;
+function replay(session: Session, events: readonly EventRecord[]): void {
+  const posted = new Set<string>();
   for (const event of events) {
-    if (event.type !== "agent.usage" || event.agent === undefined) continue;
-    session.tracker.recordUsage(event.agent, readReportedUsage(event.data));
-    replayed = true;
+    if (event.type !== "mail.posted") continue;
+    const recipient =
+      typeof event.data.recipient === "string"
+        ? event.data.recipient
+        : event.agent;
+    if (recipient !== undefined) posted.add(recipient);
   }
-  return replayed;
+  for (const event of events) session.apply(event);
+  for (const event of events) {
+    session.board.applyLegacy(event);
+    if (event.type !== "mailbox.unread" || event.agent === undefined) continue;
+    if (posted.has(event.agent)) continue;
+    session.applyLegacyUnread(event);
+  }
 }
 
 /**
- * Rebuilds the tree of a session from its event log (FR-L-8).
+ * Seeds the state an older log did not record from the snapshot (FR-L-3).
  *
- * The spawn events name the canonical paths; the parent of an agent is its
- * path without the last segment, and its task name is the last segment. The
- * worktree events attach the worktrees, and the last status event of an agent
- * is the state it had when the daemon stopped.
+ * The snapshot is a cached projection of the state the log makes. A log
+ * written before the accounting became part of the fold may carry no usage
+ * or no turn boundary; for such a log the cached projection is the only
+ * record, and it is taken as it stands.
  *
- * @param session - The session to rebuild.
+ * @param session - The session that was replayed.
  * @param events - The events of the session.
+ * @param snapshot - What the snapshot on disk holds.
  */
-export function rebuildTree(
+function seedFromSnapshot(
   session: Session,
   events: readonly EventRecord[],
+  snapshot: SessionMetadata,
 ): void {
-  const statuses = new Map<string, AgentStatus>();
-  const worktrees = new Map<string, { branch: string; path: string }>();
-  // The root has to exist before a child event can attach to it, even when
-  // the log of the session somehow lacks the spawn event of the root.
-  if (!session.tree.get(ROOT_PATH)) {
-    session.tree.addRoot(session.metadata.agentKind as AgentKind);
+  if (!events.some((event) => event.type === "session.state")) {
+    session.metadata = { ...session.metadata, state: snapshot.state };
   }
-  for (const event of events) {
-    collectEvent(session, event, statuses, worktrees);
+  if (
+    !events.some((event) => event.type === "agent.usage") &&
+    snapshot.usage !== undefined
+  ) {
+    session.tracker.restoreUsage(snapshot.usage);
   }
-  for (const [agentPath, worktree] of worktrees) {
-    session.tree.setWorktree(agentPath, worktree.branch, worktree.path);
-    session.addWorktree({
-      branch: worktree.branch,
-      path: worktree.path,
-      taskName: worktree.path.split("/").pop() ?? "agent",
-      sessionId: session.id,
-      workspace: session.metadata.workspace,
-    });
-  }
-  for (const [agentPath, status] of statuses) {
-    session.tree.setStatus(agentPath, status);
+  if (
+    !events.some((event) => event.type === "agent.turn_started") &&
+    snapshot.activeTimeMs !== undefined
+  ) {
+    session.tracker.restoreActiveTime(snapshot.activeTimeMs);
   }
 }
 
 /**
- * Folds one event of the log into the rebuild of a tree.
+ * Builds the metadata of a restored session from its fold.
  *
- * @param session - The session to rebuild.
- * @param event - The event to read.
- * @param statuses - The last status of every agent, by its path.
- * @param worktrees - The worktree of every agent, by its path.
+ * The fold is the source; the snapshot is the seed for the fields an older log
+ * did not record, which is what the snapshot has always been: a cached
+ * projection (FR-L-3).
+ *
+ * @param id - The identifier of the session.
+ * @param folded - What the event log makes of the session.
+ * @param snapshot - What the snapshot on disk holds.
+ * @returns The metadata of the restored session.
  */
-function collectEvent(
-  session: Session,
-  event: EventRecord,
-  statuses: Map<string, AgentStatus>,
-  worktrees: Map<string, { branch: string; path: string }>,
-): void {
-  if (!event.agent) return;
-  if (event.type === "agent.spawned") {
-    addSpawnedNode(session, event.agent, event.data);
+function metadataOf(
+  id: string,
+  folded: KernelState,
+  snapshot: SessionMetadata,
+): SessionMetadata {
+  const session = folded.session;
+  return {
+    id,
+    title: session.title || snapshot.title,
+    agentKind: session.agentKind || snapshot.agentKind,
+    workspace: session.workspace || snapshot.workspace,
+    state: restoredState(session, snapshot),
+    createdAt: session.createdAt || snapshot.createdAt,
+    updatedAt: session.updatedAt || snapshot.updatedAt,
+    pendingCount: folded.decisions.items.size,
+    gitRepository: session.gitRepository,
+    ...markerFields(session),
+    activeTimeMs: folded.usage.activeTimeMs,
+    limits: { ...session.limits } as unknown as Limits,
+  };
+}
+
+/**
+ * The state a restored session starts in.
+ *
+ * @param session - The metadata the fold built.
+ * @param snapshot - What the snapshot on disk holds.
+ * @returns The state the session is shown in.
+ */
+function restoredState(
+  session: KernelState["session"],
+  snapshot: SessionMetadata,
+): SessionState {
+  return session.state === "starting"
+    ? snapshot.state
+    : (session.state as SessionState);
+}
+
+/**
+ * The optional markers of a restored session.
+ *
+ * @param session - The metadata the fold built.
+ * @returns The fields the session persisted, when they are set.
+ */
+function markerFields(
+  session: KernelState["session"],
+): Partial<SessionMetadata> {
+  const fields: Record<string, unknown> = {};
+  if (session.branch !== undefined) fields.branch = session.branch;
+  if (session.error !== undefined) fields.error = session.error;
+  if (session.interrupted !== undefined) {
+    fields.interrupted = session.interrupted;
   }
-  if (event.type === "agent.worktree") {
-    applyWorktreeEvent(worktrees, event.agent, event.data);
+  if (session.interruptedAt !== undefined) {
+    fields.interruptedAt = session.interruptedAt;
   }
-  if (event.type === "agent.status") {
-    const status = event.data.status;
-    if (typeof status === "string" && isAgentStatus(status)) {
-      statuses.set(event.agent, status);
+  if (session.unmanaged !== undefined) fields.unmanaged = session.unmanaged;
+  if (session.unmanagedReason !== undefined) {
+    fields.unmanagedReason = session.unmanagedReason;
+  }
+  if (session.paused !== undefined) {
+    const paused: SessionPause = {
+      reason: session.paused.reason as SessionPause["reason"],
+      since: session.paused.since,
+      summary: session.paused.summary,
+    };
+    fields.paused = paused;
+  }
+  if (session.resumeMode !== undefined) {
+    fields.resumeMode = session.resumeMode as "load" | "fresh";
+  }
+  return fields as Partial<SessionMetadata>;
+}
+
+/**
+ * Invalidates the pending items the previous daemon left (S-5).
+ *
+ * Nobody waits for an answer anymore, so each open request is decided by the
+ * runtime with the reason of the invalidation, and the fold then shows an
+ * empty queue.
+ *
+ * @param session - The session whose queue is invalidated.
+ */
+function invalidatePending(session: Session): void {
+  for (const item of session.decisions.list()) {
+    if (item.kind === "permission") {
+      const decided = session.log.append("permission.decided", item.agentPath, {
+        requestId: item.id,
+        rule: item.rule ?? "restart",
+        option: null,
+        answer: null,
+        reason: "invalidated by a restart",
+        decidedBy: "runtime",
+      });
+      session.apply(decided);
+      continue;
     }
+    const decided = session.log.append("question.decided", item.agentPath, {
+      requestId: item.id,
+      action: "decline",
+      reason: "invalidated by a restart",
+      decidedBy: "runtime",
+    });
+    session.apply(decided);
   }
 }
 
 /**
- * Folds one worktree event into the rebuild (FR-W-2, FR-W-5).
+ * Counts the unread mail of a session.
  *
- * A cleanup that removed the worktree takes it out again, so a rebuild does
- * not show a directory that is gone.
- *
- * @param worktrees - The worktree of every agent, by its path.
- * @param agentPath - The canonical path of the agent.
- * @param data - What the worktree event carried.
+ * @param session - The session to count.
+ * @returns The number of unread pieces.
  */
-function applyWorktreeEvent(
-  worktrees: Map<string, { branch: string; path: string }>,
-  agentPath: string,
-  data: Record<string, unknown>,
-): void {
-  if (data.action === "discard" || data.action === "remove") {
-    worktrees.delete(agentPath);
-    return;
-  }
-  const branch = data.branch;
-  const worktreePath = data.path;
-  if (typeof branch === "string" && typeof worktreePath === "string") {
-    worktrees.set(agentPath, { branch, path: worktreePath });
-  }
-}
-
-/**
- * Adds one spawned agent to the tree of a session.
- *
- * @param session - The session to rebuild.
- * @param agentPath - The canonical path of the agent.
- * @param data - The data of the spawn event.
- */
-function addSpawnedNode(
-  session: Session,
-  agentPath: string,
-  data: Record<string, unknown>,
-): void {
-  const kind = (
-    typeof data.kind === "string" ? data.kind : session.metadata.agentKind
-  ) as AgentKind;
-  if (agentPath === ROOT_PATH) {
-    if (!session.tree.get(ROOT_PATH)) session.tree.addRoot(kind);
-    return;
-  }
-  const separator = agentPath.lastIndexOf("/");
-  if (separator <= 0) return;
-  const name = agentPath.slice(separator + 1);
-  let parent = agentPath.slice(0, separator);
-  if (!session.tree.get(parent)) parent = ROOT_PATH;
-  if (session.tree.get(agentPath)) return;
-  try {
-    session.tree.addChild(parent, name, kind);
-  } catch {
-    // A path that cannot be rebuilt is dropped rather than breaking the tree.
-  }
-}
-
-/**
- * Whether a string names a status of the tree.
- *
- * @param value - The string to check.
- * @returns Whether it is an agent status.
- */
-function isAgentStatus(value: string): value is AgentStatus {
-  return (
-    value === "pending_init" ||
-    value === "running" ||
-    value === "completed" ||
-    value === "interrupted" ||
-    value === "errored" ||
-    value === "crashed" ||
-    value === "shutdown"
-  );
-}
-
-/**
- * Puts the unread mail of the log back into the mailboxes (FR-C-3).
- *
- * @param session - The session to restore.
- * @param events - The events of the session.
- * @returns How many pieces of mail were restored.
- */
-function restoreUnread(
-  session: Session,
-  events: readonly EventRecord[],
-): number {
-  let restored = 0;
-  for (const event of events) {
-    if (event.type !== "mailbox.unread" || !event.agent) continue;
-    const kind = event.data.kind;
-    if (typeof kind !== "string") continue;
-    session.mailbox(event.agent).restore([
-      {
-        id: typeof event.data.id === "number" ? event.data.id : 0,
-        kind: kind as MailKind,
-        payload: event.data.payload,
-        at: typeof event.data.at === "string" ? event.data.at : "",
-        atBoundary: false,
-        wakes: false,
-        read: false,
-      },
-    ]);
-    restored += 1;
-  }
-  return restored;
+function unreadCount(session: Session): number {
+  let count = 0;
+  for (const [, mailbox] of session.mailboxes) count += mailbox.unreadCount;
+  return count;
 }
 
 /**
@@ -516,3 +476,12 @@ function maySignal(record: AgentProcessRecord, guard: ProcessGuard): boolean {
   }
   return true;
 }
+
+/** The states that mean the agent can still work. */
+const ALIVE_STATUSES: readonly string[] = [
+  "pending_init",
+  "running",
+  "completed",
+  "interrupted",
+  "errored",
+];

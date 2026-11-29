@@ -6,89 +6,56 @@
  * a new one may be admitted. It never starts anything; the thing that runs an
  * agent is the ACP layer, and it is told what to run by the session manager.
  *
+ * The data and the fold live in the kernel (`kernel/tree.ts`), so the live
+ * tree and a restart read the same events through the same functions. This
+ * class only gives the tree its clock for the calls that create a node
+ * directly, which the tests still do.
+ *
  * @file The agent tree of a session.
  */
-import type {
-  AgentKind,
-  AgentStatus,
-  Limits,
-  SpawnErrorCode,
-} from "./types.js";
+import type { Limits, SpawnErrorCode } from "./types.js";
 import { systemClock } from "./port-defaults/index.js";
 import type { Clock } from "./ports/clock.js";
+import type { KernelEvent } from "./kernel/event.js";
+import {
+  addChild,
+  addRoot,
+  aliveCountOf,
+  applyTreeEvent,
+  descendantsOf,
+  listOf,
+  nextChildPath,
+  setStatus,
+  setWorktree,
+  type TreeNode,
+  type TreeState,
+  type AgentStatus,
+  ROOT_PATH,
+  AGENT_STATUSES,
+  ALIVE_STATUSES,
+  isValidTaskName,
+} from "./kernel/tree.js";
 
-/**
- * The canonical path of the root of a session.
- */
-export const ROOT_PATH = "/root";
-
-/**
- * The states an agent can be in (FR-T-2).
- *
- * The first five are alive, the last two are finished. A closed agent stays
- * in the tree.
- */
-export const AGENT_STATUSES: readonly AgentStatus[] = [
-  "pending_init",
-  "running",
-  "completed",
-  "interrupted",
-  "errored",
-  "crashed",
-  "shutdown",
-];
-
-/**
- * The states that mean the agent can still work.
- */
-export const ALIVE_STATUSES: readonly AgentStatus[] = [
-  "pending_init",
-  "running",
-  "completed",
-  "interrupted",
-  "errored",
-];
+export {
+  ROOT_PATH,
+  AGENT_STATUSES,
+  ALIVE_STATUSES,
+  isValidTaskName,
+  type AgentStatus,
+  type TreeNode,
+};
 
 /**
  * One agent of the tree.
  */
-export interface AgentNode {
-  /** The canonical path of the agent. */
-  readonly path: string;
-  /** The task name the agent was spawned with. */
-  readonly name: string;
-  /** The canonical path of the parent, or null for the root. */
-  readonly parent: string | null;
-  /** The kind of agent. */
-  readonly kind: AgentKind;
-  /** The state of the agent. */
-  status: AgentStatus;
-  /** How deep the agent is; the root is zero. */
-  readonly depth: number;
-  /** The canonical paths of the children. */
-  readonly children: string[];
-  /** The worktree of the agent, when it has one. */
-  worktree?: { branch: string; path: string };
-  /** When the agent was added to the tree. */
-  readonly createdAt: string;
-}
-
-/**
- * Why a task name is not a task name (FR-T-1).
- *
- * @param name - The name to check.
- * @returns Whether the name may be used.
- */
-export function isValidTaskName(name: string): boolean {
-  return /^[a-z0-9_]+$/.test(name);
-}
+export type AgentNode = TreeNode;
 
 /**
  * The tree of the agents of one session.
  */
 export class AgentTree {
   /** The agents of the tree, by their canonical path. */
-  readonly #nodes = new Map<string, AgentNode>();
+  readonly #state: TreeState = { nodes: new Map(), worktrees: [] };
   /** The clock the creation time of an agent comes from. */
   readonly #clock: Clock;
 
@@ -102,24 +69,22 @@ export class AgentTree {
   }
 
   /**
+   * The state the tree folds.
+   *
+   * @returns The folded data the tree reads and writes.
+   */
+  get state(): TreeState {
+    return this.#state;
+  }
+
+  /**
    * Adds the root of the tree.
    *
    * @param kind - The kind of agent the root runs.
    * @returns The node of the root.
    */
-  addRoot(kind: AgentKind): AgentNode {
-    const node: AgentNode = {
-      path: ROOT_PATH,
-      name: "root",
-      parent: null,
-      kind,
-      status: "pending_init",
-      depth: 0,
-      children: [],
-      createdAt: this.#clock.timestamp(),
-    };
-    this.#nodes.set(node.path, node);
-    return node;
+  addRoot(kind: string): AgentNode {
+    return addRoot(this.#state, kind, this.#clock.timestamp());
   }
 
   /**
@@ -134,45 +99,36 @@ export class AgentTree {
    * @returns The node of the new agent.
    * @throws Error when the name is not a task name or the parent is unknown.
    */
-  addChild(parentPath: string, name: string, kind: AgentKind): AgentNode {
-    const parent = this.#nodes.get(parentPath);
-    if (!parent) throw new Error(`Unknown agent: ${parentPath}`);
-    if (!isValidTaskName(name)) {
-      throw new Error(
-        `A task name may only hold lowercase letters, digits and underscores: ${name}`,
-      );
-    }
-    const path = this.#uniquePath(parent, name);
-    const node: AgentNode = {
-      path,
+  addChild(parentPath: string, name: string, kind: string): AgentNode {
+    return addChild(
+      this.#state,
+      parentPath,
       name,
-      parent: parentPath,
       kind,
-      status: "pending_init",
-      depth: parent.depth + 1,
-      children: [],
-      createdAt: this.#clock.timestamp(),
-    };
-    this.#nodes.set(path, node);
-    parent.children.push(path);
-    return node;
+      this.#clock.timestamp(),
+    );
   }
 
   /**
    * The canonical path a child of the parent would get.
    *
-   * @param parent - The parent of the child.
+   * @param parentPath - The canonical path of the parent.
    * @param name - The task name of the child.
-   * @returns The path, with the suffix that keeps it unique.
+   * @returns The path the child will get.
+   * @throws Error when the parent is unknown or the name is not a task name.
    */
-  #uniquePath(parent: AgentNode, name: string): string {
-    let candidate = `${parent.path}/${name}`;
-    let suffix = 2;
-    while (this.#nodes.has(candidate)) {
-      candidate = `${parent.path}/${name}_${suffix}`;
-      suffix += 1;
-    }
-    return candidate;
+  nextPath(parentPath: string, name: string): string {
+    return nextChildPath(this.#state, parentPath, name);
+  }
+
+  /**
+   * Folds one event of the log into the tree (FR-K-2, S-5).
+   *
+   * @param event - The event to read.
+   */
+  apply(event: KernelEvent): void {
+    const fallback = this.#state.nodes.get(ROOT_PATH)?.kind ?? "custom";
+    applyTreeEvent(this.#state, event, fallback);
   }
 
   /**
@@ -182,7 +138,7 @@ export class AgentTree {
    * @returns The node of the agent, or null when there is none.
    */
   get(path: string): AgentNode | null {
-    return this.#nodes.get(path) ?? null;
+    return this.#state.nodes.get(path) ?? null;
   }
 
   /**
@@ -193,10 +149,7 @@ export class AgentTree {
    * @returns The node of the agent, or null when there is none.
    */
   setStatus(path: string, status: AgentStatus): AgentNode | null {
-    const node = this.#nodes.get(path);
-    if (!node) return null;
-    node.status = status;
-    return node;
+    return setStatus(this.#state, path, status);
   }
 
   /**
@@ -212,23 +165,7 @@ export class AgentTree {
     branch: string,
     worktreePath: string,
   ): AgentNode | null {
-    const node = this.#nodes.get(path);
-    if (!node) return null;
-    node.worktree = { branch, path: worktreePath };
-    return node;
-  }
-
-  /**
-   * Detaches the worktree from an agent, after it was removed.
-   *
-   * @param path - The canonical path of the agent.
-   * @returns The node of the agent, or null when there is none.
-   */
-  clearWorktree(path: string): AgentNode | null {
-    const node = this.#nodes.get(path);
-    if (!node) return null;
-    delete node.worktree;
-    return node;
+    return setWorktree(this.#state, path, branch, worktreePath);
   }
 
   /**
@@ -237,7 +174,7 @@ export class AgentTree {
    * @returns The nodes, the root first.
    */
   list(): AgentNode[] {
-    return [...this.#nodes.values()];
+    return listOf(this.#state);
   }
 
   /**
@@ -247,18 +184,7 @@ export class AgentTree {
    * @returns The nodes of the descendants.
    */
   descendants(path: string): AgentNode[] {
-    const found: AgentNode[] = [];
-    const walk = (current: string): void => {
-      const node = this.#nodes.get(current);
-      if (!node) return;
-      for (const child of node.children) {
-        const childNode = this.#nodes.get(child);
-        if (childNode) found.push(childNode);
-        walk(child);
-      }
-    };
-    walk(path);
-    return found;
+    return descendantsOf(this.#state, path);
   }
 
   /**
@@ -269,8 +195,7 @@ export class AgentTree {
    * @returns The number of living agents.
    */
   aliveCount(): number {
-    return this.list().filter((node) => ALIVE_STATUSES.includes(node.status))
-      .length;
+    return aliveCountOf(this.#state);
   }
 }
 

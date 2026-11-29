@@ -7,16 +7,24 @@
  * busy; a task and a turn-ended notification wake an idle agent, the other
  * four do not.
  *
+ * The mailbox itself is a fold of the mail events (`kernel/mailbox.ts`): the
+ * live runtime and a restart add and take the same pieces through the same
+ * functions. A caller that puts a piece of mail in without an event (a test,
+ * or a value restored from an older log) still can.
+ *
  * @file The mailboxes of the agents and the delivery rules.
  */
 import { systemClock } from "./port-defaults/index.js";
 import type { Clock } from "./ports/clock.js";
+import type { KernelEvent } from "./kernel/event.js";
+import {
+  applyMailboxEvent,
+  type MailItem,
+  type MailboxState,
+  type MailKind,
+} from "./kernel/mailbox.js";
 
-/**
- * The kinds of mail a mailbox holds (FR-C-1).
- */
-export type MailKind =
-  "task" | "message" | "turn_ended" | "direct_copy" | "board" | "reminder";
+export type { MailItem, MailKind };
 
 /**
  * How one kind of mail is delivered (FR-C-2).
@@ -53,26 +61,6 @@ export const MAIL_RULES: Readonly<Record<MailKind, MailRule>> = {
 };
 
 /**
- * One piece of mail.
- */
-export interface MailItem {
-  /** The number of the piece of mail within the mailbox. */
-  readonly id: number;
-  /** The kind of the mail. */
-  readonly kind: MailKind;
-  /** What the mail carries. */
-  readonly payload: unknown;
-  /** When the mail arrived. */
-  readonly at: string;
-  /** Whether the mail waits for the next message boundary. */
-  readonly atBoundary: boolean;
-  /** Whether the mail wakes an idle agent. */
-  readonly wakes: boolean;
-  /** Whether the mail was read. */
-  read: boolean;
-}
-
-/**
  * A wait for the next piece of mail.
  */
 export interface MailArrival {
@@ -88,10 +76,8 @@ export interface MailArrival {
 export class Mailbox {
   /** The canonical path of the owner. */
   readonly path: string;
-  /** The mail that has not been read. */
-  readonly #unread: MailItem[] = [];
-  /** The number of the last piece of mail. */
-  #counter = 0;
+  /** The folded state of the mailbox. */
+  readonly #state: MailboxState = { unread: [], counter: 0 };
   /** The waits for the next piece of mail. */
   readonly #waiters = new Set<() => void>();
   /** The clock the arrival time of a piece of mail comes from. */
@@ -109,16 +95,34 @@ export class Mailbox {
   }
 
   /**
+   * The state the mailbox folds.
+   *
+   * @returns The folded data the mailbox reads and writes.
+   */
+  get state(): MailboxState {
+    return this.#state;
+  }
+
+  /**
    * How many pieces of mail have not been read.
    *
    * @returns The number of pieces of mail waiting.
    */
   get unreadCount(): number {
-    return this.#unread.length;
+    return this.#state.unread.length;
   }
 
   /**
-   * Puts a piece of mail into the mailbox.
+   * The number the next piece of mail would get.
+   *
+   * @returns The number.
+   */
+  nextId(): number {
+    return this.#state.counter + 1;
+  }
+
+  /**
+   * Puts a piece of mail into the mailbox without an event.
    *
    * @param kind - The kind of the mail.
    * @param payload - What the mail carries.
@@ -126,20 +130,67 @@ export class Mailbox {
    * @returns The piece of mail that was put in.
    */
   post(kind: MailKind, payload: unknown, recipientBusy: boolean): MailItem {
-    this.#counter += 1;
+    return this.receive(
+      this.#item(
+        kind,
+        payload,
+        recipientBusy,
+        this.nextId(),
+        this.#clock.timestamp(),
+      ),
+    );
+  }
+
+  /**
+   * Builds a piece of mail.
+   *
+   * @param kind - The kind of the mail.
+   * @param payload - What the mail carries.
+   * @param recipientBusy - Whether the owner is executing a turn.
+   * @param id - The number the piece gets.
+   * @param at - When the piece arrived.
+   * @returns The piece of mail.
+   */
+  #item(
+    kind: MailKind,
+    payload: unknown,
+    recipientBusy: boolean,
+    id: number,
+    at: string,
+  ): MailItem {
     const rule = MAIL_RULES[kind];
-    const item: MailItem = {
-      id: this.#counter,
+    return {
+      id,
       kind,
       payload,
-      at: this.#clock.timestamp(),
+      at,
       atBoundary: recipientBusy,
       wakes: !recipientBusy && rule.wakesWhenIdle,
       read: false,
     };
-    this.#unread.push(item);
+  }
+
+  /**
+   * Puts a piece of mail into the mailbox.
+   *
+   * @param item - The piece of mail.
+   * @returns The piece of mail that was put in.
+   */
+  receive(item: MailItem): MailItem {
+    const stored: MailItem = { ...item, read: false };
+    this.#state.counter = Math.max(this.#state.counter, stored.id);
+    this.#state.unread.push(stored);
     this.#notifyArrival();
-    return item;
+    return stored;
+  }
+
+  /**
+   * Folds one mail event into this mailbox (FR-K-2, S-5).
+   *
+   * @param event - The event to read.
+   */
+  apply(event: KernelEvent): void {
+    if (applyMailboxEvent(this.#state, event)) this.#notifyArrival();
   }
 
   /**
@@ -152,7 +203,7 @@ export class Mailbox {
    * @returns The wait, with the way to stop it.
    */
   waitForArrival(): MailArrival {
-    if (this.#unread.length > 0) {
+    if (this.#state.unread.length > 0) {
       return { promise: Promise.resolve(), cancel: () => undefined };
     }
     let settle!: () => void;
@@ -184,7 +235,7 @@ export class Mailbox {
    * @returns The pieces of mail, in the order they arrived.
    */
   drain(): MailItem[] {
-    const items = this.#unread.splice(0, this.#unread.length);
+    const items = this.#state.unread.splice(0, this.#state.unread.length);
     for (const item of items) item.read = true;
     return items;
   }
@@ -195,7 +246,7 @@ export class Mailbox {
    * @returns The pieces of mail.
    */
   peek(): MailItem[] {
-    return [...this.#unread];
+    return [...this.#state.unread];
   }
 
   /**
@@ -204,10 +255,6 @@ export class Mailbox {
    * @param items - The pieces of mail to restore.
    */
   restore(items: readonly MailItem[]): void {
-    for (const item of items) {
-      this.#counter = Math.max(this.#counter, item.id);
-      this.#unread.push({ ...item, read: false });
-    }
-    if (items.length > 0) this.#notifyArrival();
+    for (const item of items) this.receive(item);
   }
 }
