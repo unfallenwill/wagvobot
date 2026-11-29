@@ -411,12 +411,19 @@ function applyStatus(state: TreeState, event: KernelEvent): void {
  */
 function applyWorktree(state: TreeState, event: KernelEvent): void {
   if (event.agent === undefined) return;
-  if (event.data.action === "discard" || event.data.action === "remove") {
+  const action = event.data.action;
+  // "remove" always means the directory is gone. A "discard" only says so when
+  // git confirmed it; a refused or legacy discard keeps the record (FR-W-5).
+  if (
+    action === "remove" ||
+    (action === "discard" && event.data.removed === true)
+  ) {
     clearWorktree(state, event.agent);
     const worktreePath = event.data.path;
     if (typeof worktreePath === "string") removeWorktree(state, worktreePath);
     return;
   }
+  if (action === "discard") return;
   const branch = event.data.branch;
   const worktreePath = event.data.path;
   if (typeof branch !== "string" || typeof worktreePath !== "string") return;

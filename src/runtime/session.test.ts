@@ -285,6 +285,40 @@ describe("the states of a session", () => {
   });
 });
 
+describe("the worktree events of a session", () => {
+  it("keeps the record when a discard did not remove the worktree", async () => {
+    const manager = new SessionManager({ configDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    session.apply({
+      seq: 1,
+      ts: "2026-11-29T00:00:00.000Z",
+      type: "agent.worktree",
+      agent: "/root",
+      data: { branch: "b", path: "/x" },
+    });
+    expect(session.tree.get("/root")?.worktree).toEqual({
+      branch: "b",
+      path: "/x",
+    });
+    expect(session.worktrees.map((tree) => tree.path)).toContain("/x");
+    session.apply({
+      seq: 2,
+      ts: "2026-11-29T00:00:01.000Z",
+      type: "agent.worktree",
+      agent: "/root",
+      data: { action: "discard", branch: "b", path: "/x", removed: false },
+    });
+    expect(session.tree.get("/root")?.worktree).toEqual({
+      branch: "b",
+      path: "/x",
+    });
+    expect(session.worktrees.map((tree) => tree.path)).toContain("/x");
+  });
+});
+
 describe("the sessions of the runtime", () => {
   it("lists the sessions with the most recently active first", async () => {
     const manager = new SessionManager({ configDir: scratch() });

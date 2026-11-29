@@ -273,7 +273,7 @@ describe("the tree reducer", () => {
       event(
         14,
         "agent.worktree",
-        { action: "discard", path: "/x" },
+        { action: "discard", path: "/x", removed: true },
         "/root/child",
       ),
     );
@@ -305,6 +305,66 @@ describe("the tree reducer", () => {
     );
     applyTreeEvent(other, event(7, "session.state", { state: "idle" }));
     expect(other.nodes.get(ROOT_PATH)?.status).toBe("running");
+  });
+
+  it("keeps a worktree record when the discard did not remove it", () => {
+    const state = emptyTree();
+    applyTreeEvent(state, event(1, "session.created", {}));
+    applyTreeEvent(
+      state,
+      event(2, "agent.spawned", { name: "child" }, "/root/child"),
+    );
+    applyTreeEvent(
+      state,
+      event(3, "agent.worktree", { branch: "b", path: "/x" }, "/root/child"),
+    );
+    expect(state.nodes.get("/root/child")?.worktree).toEqual({
+      branch: "b",
+      path: "/x",
+    });
+    expect(state.worktrees).toEqual([{ branch: "b", path: "/x" }]);
+    // A refused discard leaves the directory, branch and changes in place.
+    applyTreeEvent(
+      state,
+      event(
+        4,
+        "agent.worktree",
+        { action: "discard", branch: "b", path: "/x", removed: false },
+        "/root/child",
+      ),
+    );
+    expect(state.nodes.get("/root/child")?.worktree).toEqual({
+      branch: "b",
+      path: "/x",
+    });
+    expect(state.worktrees).toEqual([{ branch: "b", path: "/x" }]);
+    // The legacy path writes no `removed` field, and also keeps the record.
+    applyTreeEvent(
+      state,
+      event(
+        5,
+        "agent.worktree",
+        { action: "discard", branch: "b", path: "/x" },
+        "/root/child",
+      ),
+    );
+    expect(state.nodes.get("/root/child")?.worktree).toEqual({
+      branch: "b",
+      path: "/x",
+    });
+    expect(state.worktrees).toEqual([{ branch: "b", path: "/x" }]);
+    // A discard git confirmed clears the node and the list.
+    applyTreeEvent(
+      state,
+      event(
+        6,
+        "agent.worktree",
+        { action: "discard", branch: "b", path: "/x", removed: true },
+        "/root/child",
+      ),
+    );
+    expect(state.nodes.get("/root/child")?.worktree).toBeUndefined();
+    expect(state.worktrees).toEqual([]);
   });
 });
 

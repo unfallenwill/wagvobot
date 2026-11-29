@@ -392,12 +392,19 @@ export class Session {
    * @param event - The worktree event.
    */
   #applyWorktree(event: EventRecord): void {
-    if (event.data.action === "discard" || event.data.action === "remove") {
+    const action = event.data.action;
+    // A refused or legacy discard leaves the directory, the branch and the
+    // changes in place, so the session keeps listing it (FR-W-5).
+    if (
+      action === "remove" ||
+      (action === "discard" && event.data.removed === true)
+    ) {
       if (typeof event.data.path === "string") {
         this.removeWorktree(event.data.path);
       }
       return;
     }
+    if (action === "discard") return;
     if (
       typeof event.data.branch !== "string" ||
       typeof event.data.path !== "string"
