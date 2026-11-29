@@ -48,6 +48,11 @@ const LIFECYCLE_TYPES = new Set([
   "agent.turn_ended",
   "agent.resumed",
   "agent.unloaded",
+  "agent.prompt.opening",
+  "agent.prompt.sent",
+  "agent.prompt.returned",
+  "agent.turn_started",
+  "agent.exited",
 ]);
 
 /**

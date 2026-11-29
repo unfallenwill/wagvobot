@@ -19,6 +19,7 @@
  * @file The message board of a session.
  */
 import type { EventRecord } from "./events.js";
+import type { EventData, EventKey } from "./kernel/events/registry.js";
 
 /** The channels every session starts with (FR-B-3, A-5). */
 export const DEFAULT_CHANNELS: readonly string[] = ["general", "runtime"];
@@ -210,15 +211,17 @@ export interface BoardEventSink {
   /**
    * Appends one event.
    *
-   * @param type - The kind of the event.
+   * The name has to be one of the event registry (FR-K-9).
+   *
+   * @param type - The kind of the event, one of the registry.
    * @param agent - The agent the event is about, when it is about one.
-   * @param data - What the event carries.
+   * @param data - What the event carries; its type comes from the schema.
    * @returns The event that was written.
    */
-  append(
-    type: string,
+  append<K extends EventKey>(
+    type: K,
     agent: string | undefined,
-    data: Record<string, unknown>,
+    data: EventData<K>,
   ): EventRecord;
 }
 
@@ -786,6 +789,10 @@ export class Board {
         "Name a channel or a thread to subscribe to.",
       );
     }
+    this.#sink?.append("board.subscribed", agentPath, {
+      ...(target.channel === undefined ? {} : { channel: target.channel }),
+      ...(target.thread === undefined ? {} : { thread: target.thread }),
+    });
     return this.#subscriptionsOf(agentPath);
   }
 
@@ -813,6 +820,10 @@ export class Board {
     if (target.thread !== undefined) {
       subscription.threads.delete(target.thread);
     }
+    this.#sink?.append("board.unsubscribed", agentPath, {
+      ...(target.channel === undefined ? {} : { channel: target.channel }),
+      ...(target.thread === undefined ? {} : { thread: target.thread }),
+    });
     return this.#subscriptionsOf(agentPath);
   }
 

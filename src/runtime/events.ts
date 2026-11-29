@@ -27,6 +27,11 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import {
+  EVENT_SCHEMAS,
+  type EventData,
+  type EventKey,
+} from "./kernel/events/registry.js";
 import type { SessionMetadata } from "./types.js";
 
 /** The name of the event log inside the session directory. */
@@ -144,16 +149,21 @@ export class EventLog {
   /**
    * Appends an event to the log.
    *
-   * @param type - The kind of event, as in the table of FR-L-2.
+   * The name has to be one of the registry, and the data has to satisfy the
+   * schema of that name (FR-K-9). A name the registry does not hold cannot be
+   * passed: the parameter is typed as a registry key.
+   *
+   * @param type - The kind of event, one of the registry.
    * @param agent - The agent the event is about, when it is about one.
-   * @param data - What the event carries.
+   * @param data - What the event carries; its type comes from the schema.
    * @returns The event that was written.
    */
-  append(
-    type: string,
+  append<K extends EventKey>(
+    type: K,
     agent: string | undefined,
-    data: Record<string, unknown> = {},
+    data: EventData<K>,
   ): EventRecord {
+    EVENT_SCHEMAS[type].parse(data);
     this.#seq += 1;
     const event: EventRecord = {
       seq: this.#seq,

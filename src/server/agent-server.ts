@@ -19,12 +19,14 @@ import {
   agentDepth,
   agentToolsFor,
   type AgentToolDefinition,
+  type AgentToolResult,
 } from "../runtime/agent-tools.js";
 import {
   agentEnvironmentText,
   parentPathOf,
 } from "../runtime/agent-environment.js";
 import type { RuntimeState } from "../runtime/state.js";
+import type { Session } from "../runtime/session.js";
 import type { TokenStore } from "../runtime/tokens.js";
 
 /**
@@ -176,11 +178,22 @@ export function createAgentMcpServer(
         const adapter = options.state.registry.get(
           identity.agentPath.split("/")[1] ?? "",
         );
+        const called = session.log.append("tool.called", identity.agentPath, {
+          tool: tool.name,
+          arguments: args as Record<string, unknown>,
+        });
         const result = await tool.call(args as Record<string, unknown>, {
           identity,
           session,
           matchPermission: adapter?.mapPermission ?? (() => "unrecognised"),
         });
+        recordToolReturned(
+          session,
+          identity.agentPath,
+          tool.name,
+          result,
+          called.seq,
+        );
         return {
           content: [{ type: "text", text: result.text }] as {
             type: "text";
@@ -196,6 +209,43 @@ export function createAgentMcpServer(
     );
   }
   return server;
+}
+
+/**
+ * Records the return of a collaboration tool.
+ *
+ * @param session - The session the caller belongs to.
+ * @param agentPath - The canonical path of the caller.
+ * @param tool - The name of the tool.
+ * @param result - What the tool answered.
+ * @param cause - The sequence number of the `tool.called` event (A-39).
+ */
+function recordToolReturned(
+  session: Session,
+  agentPath: string,
+  tool: string,
+  result: AgentToolResult,
+  cause: number,
+): void {
+  const errorCode = errorCodeOf(result.structured);
+  session.log.append("tool.returned", agentPath, {
+    tool,
+    result: result.structured ?? { text: result.text },
+    ...(errorCode === undefined ? {} : { errorCode }),
+    isError: result.isError === true,
+    cause,
+  });
+}
+
+/**
+ * The error code a structured tool answer carries, when it carries one.
+ *
+ * @param structured - The structured answer of the tool.
+ * @returns The code, or undefined when the answer names none.
+ */
+function errorCodeOf(structured: Record<string, unknown> | undefined): unknown {
+  if (!structured) return undefined;
+  return structured.code ?? structured.error;
 }
 
 /**

@@ -63,8 +63,8 @@ function metadata(id: string): SessionMetadata {
 describe("the event log", () => {
   it("appends an event and numbers it", () => {
     const log = new EventLog(scratch());
-    const first = log.append("session.created", undefined, { a: 1 });
-    const second = log.append("agent.spawned", "/root", { b: 2 });
+    const first = log.append("session.created", undefined, {});
+    const second = log.append("agent.spawned", "/root", {});
     expect(first.seq).toBe(1);
     expect(second.seq).toBe(2);
     expect(log.lastSeq).toBe(2);
@@ -206,7 +206,7 @@ describe("the permissions of the configuration directory", () => {
 describe("the edges of the event log", () => {
   it("leaves a value that is not text alone", () => {
     const log = new EventLog(scratch());
-    log.append("agent.spawned", "/root", { count: 3, flag: true });
+    log.append("agent.other", "/root", { count: 3, flag: true });
     expect(log.list(0, 10)[0].data).toEqual({ count: 3, flag: true });
   });
 

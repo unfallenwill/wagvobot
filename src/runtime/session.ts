@@ -39,7 +39,7 @@ import {
 } from "./board.js";
 import { DecisionQueue } from "./decisions.js";
 import { LimitTracker } from "./limits.js";
-import { Mailbox } from "./mailbox.js";
+import { Mailbox, type MailItem, type MailKind } from "./mailbox.js";
 import {
   AgentTree,
   ALIVE_STATUSES,
@@ -155,8 +155,13 @@ export interface AgentStartIntent {
 export interface AgentHandle {
   /** The canonical path of the agent. */
   readonly path: string;
-  /** Gives the agent something to work on. */
-  send(text: string): Promise<void>;
+  /**
+   * Gives the agent something to work on.
+   *
+   * @param text - What the agent is to do.
+   * @param reason - Why the input is sent, for the event log.
+   */
+  send(text: string, reason?: string): Promise<void>;
   /** Stops the turn the agent is running. */
   interrupt(): Promise<void>;
   /** Asks the agent to leave. */
@@ -358,6 +363,41 @@ export class Session {
   }
 
   /**
+   * Puts a piece of mail into a mailbox and records it (FR-C-1, FR-K-9).
+   *
+   * The `mail.posted` event carries the recipient, the kind, whether the mail
+   * waits for the next message boundary, whether it wakes an idle agent and
+   * why it was sent.
+   *
+   * @param recipient - The canonical path of the agent.
+   * @param kind - What sort of mail it is.
+   * @param payload - What the mail carries.
+   * @param recipientBusy - Whether the recipient is executing a turn.
+   * @param reason - Why the mail was sent.
+   * @param cause - The sequence number of the event that caused it (A-39).
+   * @returns The piece of mail and the event that was written for it.
+   */
+  postMail(
+    recipient: string,
+    kind: MailKind,
+    payload: unknown,
+    recipientBusy: boolean,
+    reason: string,
+    cause?: number,
+  ): { item: MailItem; event: EventRecord } {
+    const item = this.mailbox(recipient).post(kind, payload, recipientBusy);
+    const event = this.log.append("mail.posted", recipient, {
+      recipient,
+      kind,
+      atBoundary: item.atBoundary,
+      wakes: item.wakes,
+      reason,
+      ...(cause === undefined ? {} : { cause }),
+    });
+    return { item, event };
+  }
+
+  /**
    * Creates a channel on the board (FR-B-4, FR-B-7).
    *
    * @param name - The name a channel is known by: lowercase letters, digits,
@@ -432,7 +472,8 @@ export class Session {
   #deliverBoardMail(agentPath: string, post: BoardPostOutcome["post"]): void {
     const node = this.tree.get(agentPath);
     if (!node) return;
-    this.mailbox(agentPath).post(
+    this.postMail(
+      agentPath,
       "board",
       {
         event: "board.post",
@@ -443,6 +484,7 @@ export class Session {
         preview: previewOf(post.body),
       },
       node.status === "running",
+      "board_notification",
     );
   }
 
@@ -715,7 +757,7 @@ export class Session {
     worktree: boolean,
   ): Promise<{ path: string; status: string } | SpawnRefusal> {
     if (!this.starter) {
-      this.mailbox(node.path).post("task", { text: message }, false);
+      this.postMail(node.path, "task", { text: message }, false, "spawn_task");
       return { path: node.path, status: node.status };
     }
     try {
@@ -731,7 +773,7 @@ export class Session {
       );
       this.handles.set(node.path, handle);
       // The task description is the first input of the new agent (FR-T-3).
-      void handle.send(message).catch(() => undefined);
+      void handle.send(message, "spawn_task").catch(() => undefined);
       this.tree.setStatus(node.path, "running");
       this.log.append("agent.status", node.path, { status: "running" });
       return { path: node.path, status: "running" };
@@ -1448,7 +1490,9 @@ export class SessionManager {
     const handle = await this.starter.start(intent, session.log);
     const outcome = this.#resumedWith(session, handle, "fresh");
     session.touch(ROOT_PATH);
-    void handle.send(this.#digest(session)).catch(() => undefined);
+    void handle
+      .send(this.#digest(session), "resume_digest")
+      .catch(() => undefined);
     return outcome;
   }
 

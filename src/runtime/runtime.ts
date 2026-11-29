@@ -298,19 +298,32 @@ export class RuntimeFacade {
     }
     // The user's own message is the record the export builds the conversation
     // from (FR-U-11); it is written before the agent is woken.
-    session.log.append("message.user", target, {
+    const userEvent = session.log.append("message.user", target, {
       target,
       text,
       from: "user",
     });
     const busy = node.status === "running";
-    session.mailbox(target).post("message", { text, from: "user" }, busy);
+    session.postMail(
+      target,
+      "message",
+      { text, from: "user" },
+      busy,
+      "user_message",
+      userEvent.seq,
+    );
     if (!busy) {
       const handle = session.handles.get(target);
-      void handle?.send(text).catch(() => undefined);
+      void handle?.send(text, "user_message").catch(() => undefined);
     }
     if (target !== "/root") {
-      session.mailbox("/root").post("direct_copy", { text, to: target }, false);
+      session.postMail(
+        "/root",
+        "direct_copy",
+        { text, to: target },
+        false,
+        "direct_message_copy",
+      );
     }
     return success(`The message went to ${target}.`, { target, queued: busy });
   }

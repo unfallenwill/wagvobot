@@ -617,14 +617,21 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       if (!nodeOf(context.session, target)) {
         return failure(`There is no agent at ${target}.`);
       }
-      context.session.mailbox(target).post(
+      const text = String(args.message ?? "");
+      const from = context.identity.agentPath;
+      context.session.postMail(
+        target,
         "message",
-        {
-          text: String(args.message ?? ""),
-          from: context.identity.agentPath,
-        },
+        { text, from },
         false,
+        "inter_agent_message",
       );
+      context.session.log.append("message.sent", from, {
+        from,
+        to: target,
+        text,
+        via: "send_message",
+      });
       return success(`The message went to ${target}.`, { target });
     },
   },
@@ -652,21 +659,27 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
         return failure(`There is no agent at ${target}.`);
       }
       const text = String(args.message ?? "");
+      const from = context.identity.agentPath;
       const busy = node.status === "running";
-      context.session.mailbox(target).post(
+      context.session.postMail(
+        target,
         "task",
-        {
-          text,
-          from: context.identity.agentPath,
-        },
+        { text, from },
         busy,
+        "followup_task",
       );
+      context.session.log.append("message.sent", from, {
+        from,
+        to: target,
+        text,
+        via: "followup_task",
+      });
       // An idle agent starts at once (FR-T-13); a busy one gets the task at
       // its next message boundary.
       if (!busy) {
         void context.session.handles
           .get(target)
-          ?.send(text)
+          ?.send(text, "followup_task")
           .catch(() => undefined);
       }
       return success(`The task went to ${target}.`, { target, queued: busy });
@@ -697,6 +710,16 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       const items = mailbox.drain();
+      if (items.length > 0) {
+        context.session.log.append(
+          "mail.delivered",
+          context.identity.agentPath,
+          {
+            recipient: context.identity.agentPath,
+            mail: items.map((item) => ({ id: item.id, kind: item.kind })),
+          },
+        );
+      }
       const senders = [
         ...new Set(
           items.map(

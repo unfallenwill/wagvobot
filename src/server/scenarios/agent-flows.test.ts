@@ -141,14 +141,19 @@ describe("scenario 3: spawning a child", () => {
       status: "running",
     });
     await waitForTurns(scenario, "/root/child", 1);
+    await waitForMail(scenario, "/root", "turn_ended");
     expect(scenario.session.tree.get("/root/child")?.status).toBe("completed");
     expect(since(scenario, at).map((event) => event.type)).toEqual([
+      "tool.called",
       "agent.spawned",
       "board.post_created",
       "agent.started",
       "agent.ask_first",
       "agent.status",
+      "agent.turn_started",
+      "agent.prompt.sent",
       "agent.status",
+      "tool.returned",
       "agent.thought",
       "agent.message.delta",
       "agent.tool_call",
@@ -156,9 +161,11 @@ describe("scenario 3: spawning a child", () => {
       "agent.usage",
       "agent.other",
       "agent.message.delta",
+      "agent.prompt.returned",
       "agent.status",
       "agent.message",
       "agent.turn_ended",
+      "mail.posted",
     ]);
     const answer2 = await scenario.call("/root", "list_agents");
     expect(answer2.structured.agents).toEqual([
@@ -181,7 +188,12 @@ describe("scenario 3: spawning a child", () => {
     });
     expect(answer.isError).toBe(true);
     expect(answer.text).toContain("depth limit of 0");
-    expect(since(scenario, at)).toEqual([]);
+    const events = since(scenario, at);
+    expect(events.map((event) => event.type)).toEqual([
+      "tool.called",
+      "tool.returned",
+    ]);
+    expect(events.some((event) => event.type === "agent.spawned")).toBe(false);
   });
 
   it("refuses when every concurrency slot is taken", async () => {
@@ -257,10 +269,12 @@ describe("scenario 3: spawning a child", () => {
     expect(answer.text).toContain("not signed in");
     expect(scenario.session.tree.get("/root/refused")?.status).toBe("errored");
     expect(since(scenario, at).map((event) => event.type)).toEqual([
+      "tool.called",
       "agent.spawned",
       "board.post_created",
       "agent.started",
       "agent.status",
+      "tool.returned",
     ]);
   });
 });
@@ -275,6 +289,7 @@ describe("scenario 4: a child turn ending while the parent is busy and idle", ()
       text: "parent is busy\n@delay 400",
     });
     await waitForStatus(scenario, "/root", "running");
+    const at = mark(scenario);
     const answer = await scenario.call("/root", "spawn_agent", {
       task_name: "child",
       message: "child is quick\n@delay 50",
@@ -284,11 +299,38 @@ describe("scenario 4: a child turn ending while the parent is busy and idle", ()
     expect(scenario.session.tree.get("/root")?.status).toBe("running");
     const notice = await waitForMail(scenario, "/root", "turn_ended");
     expect(notice).toMatchObject({ atBoundary: true, wakes: false });
+    const events = since(scenario, at);
+    const posted = events.find(
+      (event) =>
+        event.type === "mail.posted" && event.data.kind === "turn_ended",
+    );
+    expect(posted?.data).toMatchObject({
+      recipient: "/root",
+      kind: "turn_ended",
+      atBoundary: true,
+      wakes: false,
+      reason: "child_turn_ended",
+    });
+    const sent = events.find(
+      (event) =>
+        event.type === "agent.prompt.sent" && event.agent === "/root/child",
+    );
+    expect(sent?.data).toMatchObject({
+      text: "child is quick\n@delay 50",
+      reason: "spawn_task",
+    });
+    const started = events.find(
+      (event) =>
+        event.type === "agent.turn_started" && event.agent === "/root/child",
+    );
+    expect(started?.data).toMatchObject({ reason: "spawn_task" });
+    expect(events.some((event) => event.type === "mail.woken")).toBe(false);
     await waitForTurns(scenario, "/root", 1);
   });
 
   it("marks the notice as waking while the parent is idle", async () => {
     const scenario = await start();
+    const at = mark(scenario);
     await scenario.call("/root", "spawn_agent", {
       task_name: "child",
       message: "child is quick",
@@ -297,6 +339,35 @@ describe("scenario 4: a child turn ending while the parent is busy and idle", ()
     expect(scenario.session.tree.get("/root")?.status).toBe("completed");
     const notice = await waitForMail(scenario, "/root", "turn_ended");
     expect(notice).toMatchObject({ atBoundary: false, wakes: true });
+    const events = since(scenario, at);
+    const posted = events.find(
+      (event) =>
+        event.type === "mail.posted" && event.data.kind === "turn_ended",
+    );
+    expect(posted?.data).toMatchObject({
+      recipient: "/root",
+      kind: "turn_ended",
+      atBoundary: false,
+      wakes: true,
+      reason: "child_turn_ended",
+    });
+    const sent = events.find(
+      (event) =>
+        event.type === "agent.prompt.sent" && event.agent === "/root/child",
+    );
+    expect(sent?.data).toMatchObject({
+      text: "child is quick",
+      reason: "spawn_task",
+    });
+    // The runtime records the wake flag of the mail but does not start a turn
+    // from it: no `mail.woken` and no new turn of the idle root.
+    expect(events.some((event) => event.type === "mail.woken")).toBe(false);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === "agent.turn_started" && event.agent === "/root",
+      ),
+    ).toHaveLength(0);
   });
 });
 
@@ -316,9 +387,38 @@ describe("scenario 5: followup_task and send_message", () => {
     expect(answer.isError).toBe(false);
     expect(answer.structured).toEqual({ target: "/root/child", queued: false });
     await waitForTurns(scenario, "/root/child", 2);
-    expect(since(scenario, at).map((event) => event.type)).toContain(
-      "agent.message",
+    const events = since(scenario, at);
+    expect(events.map((event) => event.type)).toContain("agent.message");
+    const sent = events.find((event) => event.type === "message.sent");
+    expect(sent?.data).toMatchObject({
+      from: "/root",
+      to: "/root/child",
+      text: "second",
+      via: "followup_task",
+    });
+    const prompt = events.find(
+      (event) =>
+        event.type === "agent.prompt.sent" && event.agent === "/root/child",
     );
+    expect(prompt?.data).toMatchObject({
+      text: "second",
+      reason: "followup_task",
+    });
+    const started = events.find(
+      (event) =>
+        event.type === "agent.turn_started" && event.agent === "/root/child",
+    );
+    expect(started?.data).toMatchObject({ reason: "followup_task" });
+    const posted = events.find(
+      (event) => event.type === "mail.posted" && event.data.kind === "task",
+    );
+    expect(posted?.data).toMatchObject({
+      recipient: "/root/child",
+      kind: "task",
+      atBoundary: false,
+      wakes: true,
+      reason: "followup_task",
+    });
   });
 
   it("queues a task while the target is busy", async () => {
@@ -334,6 +434,7 @@ describe("scenario 5: followup_task and send_message", () => {
       text: "busy\n@delay 200",
     });
     await waitForStatus(scenario, "/root/child", "running");
+    const at = mark(scenario);
     const answer = await scenario.call("/root", "followup_task", {
       target: "/root/child",
       message: "later",
@@ -345,7 +446,47 @@ describe("scenario 5: followup_task and send_message", () => {
       .peek()
       .find((item) => item.kind === "task");
     expect(task).toMatchObject({ atBoundary: true, wakes: false });
+    const events = since(scenario, at);
+    const posted = events.find(
+      (event) => event.type === "mail.posted" && event.data.kind === "task",
+    );
+    expect(posted?.data).toMatchObject({
+      recipient: "/root/child",
+      kind: "task",
+      atBoundary: true,
+      wakes: false,
+      reason: "followup_task",
+    });
+    const sent = events.find((event) => event.type === "message.sent");
+    expect(sent?.data).toMatchObject({
+      from: "/root",
+      to: "/root/child",
+      text: "later",
+      via: "followup_task",
+    });
     await waitForTurns(scenario, "/root/child", 2);
+  });
+
+  it("refuses the root and a target outside the tree", async () => {
+    const scenario = await start();
+    const message = await scenario.call("/root", "send_message", {
+      target: "/root",
+      message: "hello",
+    });
+    expect(message.isError).toBe(true);
+    expect(message.text).toContain("The root is the user");
+    const task = await scenario.call("/root", "followup_task", {
+      target: "/root",
+      message: "hello",
+    });
+    expect(task.isError).toBe(true);
+    expect(task.text).toContain("The root is the user");
+    const ghost = await scenario.call("/root", "followup_task", {
+      target: "/root/ghost",
+      message: "hello",
+    });
+    expect(ghost.isError).toBe(true);
+    expect(ghost.text).toContain("There is no agent at /root/ghost");
   });
 
   it("does not wake an idle target with send_message", async () => {
@@ -368,7 +509,31 @@ describe("scenario 5: followup_task and send_message", () => {
       .peek()
       .find((item) => item.kind === "message");
     expect(note).toMatchObject({ atBoundary: false, wakes: false });
-    expect(since(scenario, at).map((event) => event.type)).toEqual([]);
+    const events = since(scenario, at);
+    expect(events.map((event) => event.type)).toEqual([
+      "tool.called",
+      "mail.posted",
+      "message.sent",
+      "tool.returned",
+    ]);
+    const sent = events.find((event) => event.type === "message.sent");
+    expect(sent?.data).toMatchObject({
+      from: "/root",
+      to: "/root/child",
+      text: "a note",
+      via: "send_message",
+    });
+    const posted = events.find((event) => event.type === "mail.posted");
+    expect(posted?.data).toMatchObject({
+      recipient: "/root/child",
+      kind: "message",
+      atBoundary: false,
+      wakes: false,
+      reason: "inter_agent_message",
+    });
+    expect(events.some((event) => event.type === "agent.turn_started")).toBe(
+      false,
+    );
   });
 });
 
@@ -377,20 +542,42 @@ describe("scenario 6: wait_agent", () => {
     const scenario = await start({
       limits: { waitAgentMinMs: 1, waitAgentMaxMs: 60_000 },
     });
+    const at = mark(scenario);
     await scenario.call("/root", "spawn_agent", {
       task_name: "child",
       message: "slow child\n@delay 250",
     });
-    const at = mark(scenario);
     const answer = await scenario.call("/root", "wait_agent", {
       timeout_ms: 5000,
     });
     expect(answer.isError).toBe(false);
     expect(answer.structured).toEqual({ senders: ["the runtime"] });
     expect(answer.text).toContain("Something arrived");
-    expect(since(scenario, at).map((event) => event.type)).toContain(
-      "agent.turn_ended",
+    const events = since(scenario, at);
+    expect(events.map((event) => event.type)).toContain("agent.turn_ended");
+    const prompt = events.find(
+      (event) =>
+        event.type === "agent.prompt.sent" && event.agent === "/root/child",
     );
+    expect(prompt?.data).toMatchObject({
+      text: "slow child\n@delay 250",
+      reason: "spawn_task",
+    });
+    const posted = events.find(
+      (event) =>
+        event.type === "mail.posted" && event.data.kind === "turn_ended",
+    );
+    expect(posted?.data).toMatchObject({
+      recipient: "/root",
+      kind: "turn_ended",
+      reason: "child_turn_ended",
+    });
+    const delivered = events.find((event) => event.type === "mail.delivered");
+    expect(delivered?.agent).toBe("/root");
+    expect(delivered?.data).toMatchObject({
+      recipient: "/root",
+      mail: [expect.objectContaining({ kind: "turn_ended" })],
+    });
   });
 
   it("returns an empty answer when the time is up", async () => {
@@ -404,7 +591,12 @@ describe("scenario 6: wait_agent", () => {
     expect(answer.isError).toBe(false);
     expect(answer.structured).toEqual({ senders: [] as string[] });
     expect(answer.text).toContain("Nothing arrived");
-    expect(since(scenario, at)).toEqual([]);
+    const events = since(scenario, at);
+    expect(events.map((event) => event.type)).toEqual([
+      "tool.called",
+      "tool.returned",
+    ]);
+    expect(events.some((event) => event.type === "mail.delivered")).toBe(false);
   });
 });
 

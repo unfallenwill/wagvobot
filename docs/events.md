@@ -1,0 +1,463 @@
+# The event registry
+
+<!-- Generated from src/runtime/kernel/events/registry.ts by
+npm run events:md. Do not edit by hand. -->
+
+Every event of a session log is one of the names below. Each name has a
+zod schema; the type of the event data is inferred from it, and
+`EventLog.append` accepts only these names.
+
+## `session.created`
+
+A session was created.
+
+Fields:
+
+- `workspace (optional)`
+- `agentKind (optional)`
+- `title (optional)`
+- `gitRepository (optional)`
+- `branch (optional)`
+
+## `session.state`
+
+The state of the session changed.
+
+Fields:
+
+- `state`
+- `error (optional)`
+- `reason (optional)`
+- `code (optional)`
+
+## `session.limits`
+
+The limits of the session changed.
+
+Fields:
+
+- `limits (optional)`
+
+## `session.paused`
+
+A limit of the session was reached and its turns stopped.
+
+Fields:
+
+- `reason (optional)`
+- `summary (optional)`
+- `channel (optional)`
+- `usage (optional)`
+- `limits (optional)`
+
+## `session.resumed`
+
+A paused session went back to idle.
+
+Fields:
+
+- `reason (optional)`
+
+## `agent.spawned`
+
+An agent was admitted to the tree.
+
+Fields:
+
+- `kind (optional)`
+- `worktree (optional)`
+
+## `agent.status`
+
+The state of an agent changed.
+
+Fields:
+
+- `status (optional)`
+- `reason (optional)`
+
+## `agent.message`
+
+A complete message of an agent, or the update that carried it.
+
+The payload is a record of the fields the event carries.
+
+## `agent.message.delta`
+
+A fragment of an agent's reply.
+
+The payload is a record of the fields the event carries.
+
+## `agent.thought`
+
+A thought of an agent.
+
+The payload is a record of the fields the event carries.
+
+## `agent.tool_call`
+
+A tool call of an agent and its updates.
+
+The payload is a record of the fields the event carries.
+
+## `agent.plan`
+
+The plan of an agent and its updates.
+
+The payload is a record of the fields the event carries.
+
+## `agent.usage`
+
+The usage an agent reported.
+
+The payload is a record of the fields the event carries.
+
+## `agent.inner_subagent`
+
+The sub-tasks of an agent.
+
+The payload is a record of the fields the event carries.
+
+## `agent.other`
+
+An update of the protocol of any other kind.
+
+The payload is a record of the fields the event carries.
+
+## `agent.unmanaged`
+
+An agent cannot be governed by the permission rules.
+
+Fields:
+
+- `reason`
+
+## `agent.started`
+
+A process of an agent completed the handshake.
+
+Fields:
+
+- `protocolVersion (optional)`
+- `agentInfo (optional)`
+- `authRequired (optional)`
+- `resumed (optional)`
+
+## `agent.session_loaded`
+
+An ACP session of an agent was loaded again.
+
+Fields:
+
+- `acpSessionId`
+
+## `agent.worktree`
+
+A worktree of an agent was created, kept or removed.
+
+Fields:
+
+- `action (optional)`
+- `branch (optional)`
+- `path (optional)`
+- `startCommit (optional)`
+- `changedFiles (optional)`
+- `removed (optional)`
+- `reason (optional)`
+
+## `agent.ask_first`
+
+The ask-before-executing mode of an agent was applied.
+
+Fields:
+
+- `asked (optional)`
+- `applied (optional)`
+- `verified (optional)`
+- `reason (optional)`
+
+## `agent.turn_ended`
+
+A turn of an agent ended.
+
+Fields:
+
+- `status`
+- `reason (optional)`
+
+## `agent.worktree_handoff`
+
+A worktree agent ended a turn and handed its work over.
+
+Fields:
+
+- `branch`
+- `path`
+- `files`
+
+## `agent.resumed`
+
+The root of an interrupted session was resumed.
+
+Fields:
+
+- `mode`
+
+## `agent.unloaded`
+
+An idle agent process was unloaded.
+
+Fields:
+
+- `reason`
+
+## `agent.prompt.opening`
+
+The opening prompt given to an agent when its process starts.
+
+Fields:
+
+- `text`
+
+## `agent.prompt.sent`
+
+An input the runtime sent to an agent, with its whole text.
+
+Fields:
+
+- `text`
+- `reason`
+- `cause (optional)`
+
+## `agent.prompt.returned`
+
+Why an input the runtime sent to an agent ended.
+
+Fields:
+
+- `reason`
+- `status (optional)`
+- `cause (optional)`
+
+## `agent.turn_started`
+
+A turn of an agent started, with the reason it started.
+
+Fields:
+
+- `reason`
+- `cause (optional)`
+
+## `agent.exited`
+
+The process of an agent exited, with what is known about it.
+
+Fields:
+
+- `reason`
+- `code (optional)`
+- `signal (optional)`
+
+## `mailbox.unread`
+
+A piece of unread mail was recorded so that it survives a restart.
+
+Fields:
+
+- `id (optional)`
+- `kind (optional)`
+- `payload (optional)`
+- `at (optional)`
+
+## `mail.posted`
+
+A piece of mail was put into a mailbox.
+
+Fields:
+
+- `recipient`
+- `kind`
+- `atBoundary`
+- `wakes`
+- `reason`
+- `cause (optional)`
+
+## `mail.delivered`
+
+The mail of a mailbox was taken by its owner.
+
+Fields:
+
+- `recipient`
+- `mail`
+- `cause (optional)`
+
+## `mail.woken`
+
+An idle agent started a turn because of a piece of mail.
+
+Fields:
+
+- `recipient`
+- `reason`
+- `kind (optional)`
+- `cause (optional)`
+
+## `daemon.started`
+
+The daemon started and read the sessions again.
+
+Fields:
+
+- `pid (optional)`
+- `recovered (optional)`
+
+## `daemon.stopped`
+
+The daemon stopped the sessions.
+
+Fields:
+
+- `reason`
+
+## `daemon.leftover_killed`
+
+A process a previous daemon left behind was killed.
+
+Fields:
+
+- `pid (optional)`
+- `pgid (optional)`
+
+## `board.channel_created`
+
+A channel was created on the message board.
+
+Fields:
+
+- `name (optional)`
+- `createdAt (optional)`
+- `default (optional)`
+
+## `board.post_created`
+
+A post was written on the message board.
+
+Fields:
+
+- `post (optional)`
+- `channel (optional)`
+- `thread (optional)`
+- `author (optional)`
+- `time (optional)`
+- `body (optional)`
+- `mentions (optional)`
+- `system (optional)`
+- `sourceSeq (optional)`
+
+## `board.subscribed`
+
+An agent subscribed to a channel or a thread.
+
+Fields:
+
+- `channel (optional)`
+- `thread (optional)`
+
+## `board.unsubscribed`
+
+An agent unsubscribed from a channel or a thread.
+
+Fields:
+
+- `channel (optional)`
+- `thread (optional)`
+
+## `message.user`
+
+The user sent a message to an agent.
+
+Fields:
+
+- `target`
+- `text`
+- `from`
+
+## `message.sent`
+
+An agent sent a message or a task to another agent.
+
+Fields:
+
+- `from`
+- `to`
+- `text`
+- `via`
+
+## `permission.requested`
+
+An agent asked for a permission.
+
+Fields:
+
+- `title`
+- `kind`
+- `toolCallId (optional)`
+- `rawInput (optional)`
+- `cause (optional)`
+
+## `permission.decided`
+
+A permission request was decided.
+
+Fields:
+
+- `requestId (optional)`
+- `rule (optional)`
+- `option (optional)`
+- `answer (optional)`
+- `decidedBy`
+- `cause (optional)`
+
+## `question.requested`
+
+An agent asked a question.
+
+Fields:
+
+- `message`
+- `mode`
+- `requestedSchema (optional)`
+
+## `question.decided`
+
+A question of an agent was decided.
+
+Fields:
+
+- `requestId (optional)`
+- `action`
+- `content (optional)`
+- `decidedBy`
+- `cause (optional)`
+
+## `tool.called`
+
+An agent called one of the collaboration tools.
+
+Fields:
+
+- `tool`
+- `arguments`
+
+## `tool.returned`
+
+A collaboration tool returned to its caller.
+
+Fields:
+
+- `tool`
+- `result (optional)`
+- `errorCode (optional)`
+- `isError`
+- `cause (optional)`

@@ -25,6 +25,7 @@ import {
 } from "./acp/connection.js";
 import { messageTextOf } from "./acp/events.js";
 import { AGENT_TOOLS, agentDepth, agentToolsFor } from "./agent-tools.js";
+import type { EventData, EventKey } from "./kernel/events/registry.js";
 import {
   AGENT_TOKEN_VARIABLE,
   agentEnvironmentText,
@@ -407,11 +408,13 @@ export class AgentRuntime {
           code: -32000,
         });
       }
+      const opening = this.#openingOption(intent, session, undefined, outcome);
+      this.#recordOpening(log, intent.path, opening);
       const acpSession = await connection.loadSession({
         sessionId: acpSessionId,
         cwd: intent.cwd,
         mcpServers: this.#collaborationServers(outcome, adapter, token),
-        ...this.#openingOption(intent, session, undefined, outcome),
+        ...opening,
       });
       await this.#applyAskFirst(
         connection,
@@ -526,11 +529,29 @@ export class AgentRuntime {
     session: Session | undefined,
     worktree: WorktreeInfo | undefined,
     outcome: InitializeOutcome,
-  ): { systemPrompt?: SystemPrompt } {
+  ): OpeningOption {
     if (!outcome.sessionCapabilities.systemPrompt) return {};
     return {
       systemPrompt: this.#openingPrompt(intent, session, worktree),
     };
+  }
+
+  /**
+   * Records the opening prompt when the agent accepts one (FR-G-6, FR-K-9).
+   *
+   * @param log - The log of the session, so that the opening is recorded.
+   * @param path - The canonical path of the agent.
+   * @param opening - The option the handshake produced.
+   */
+  #recordOpening(
+    log: EventLogLike,
+    path: string,
+    opening: OpeningOption,
+  ): void {
+    if (!opening.systemPrompt) return;
+    log.append("agent.prompt.opening", path, {
+      text: systemPromptText(opening.systemPrompt),
+    });
   }
 
   /**
@@ -712,10 +733,12 @@ export class AgentRuntime {
         code: -32000,
       });
     }
+    const opening = this.#openingOption(intent, session, worktree, outcome);
+    this.#recordOpening(log, intent.path, opening);
     const acpSession = await connection.newSession({
       cwd: worktree?.path ?? intent.cwd,
       mcpServers: this.#collaborationServers(outcome, adapter, token),
-      ...this.#openingOption(intent, session, worktree, outcome),
+      ...opening,
     });
     if (worktree && session) {
       session.tree.setWorktree(intent.path, worktree.branch, worktree.path);
@@ -827,7 +850,8 @@ export class AgentRuntime {
   ): AgentHandle {
     return {
       path,
-      send: (text) => this.#turn(connection, sessionId, text, session, path),
+      send: (text, reason) =>
+        this.#turn(connection, sessionId, text, session, path, reason),
       interrupt: async () => {
         await connection.cancel(sessionId);
       },
@@ -886,6 +910,7 @@ export class AgentRuntime {
    * @param text - What the agent is to do.
    * @param session - The session the agent belongs to.
    * @param path - The canonical path of the agent.
+   * @param reason - Why the input is sent, for the event log.
    * @returns Nothing; the turn is over when it returns.
    */
   async #turn(
@@ -894,12 +919,19 @@ export class AgentRuntime {
     text: string,
     session: Session | undefined,
     path: string,
+    reason?: string,
   ): Promise<void> {
     if (!session) return;
+    const turnReason = reason ?? "direct";
     // The reply of the new turn starts empty; whatever the last turn left is
     // dropped rather than attributed to this one (FR-L-2).
     this.#resetReply(session, path);
     this.#setStatus(session, path, "running");
+    session.log.append("agent.turn_started", path, { reason: turnReason });
+    const sent = session.log.append("agent.prompt.sent", path, {
+      text,
+      reason: turnReason,
+    });
     session.touch(path);
     session.tracker.beginTurn(path);
     const limit = session.tracker.limits.turnTimeoutMs;
@@ -921,7 +953,15 @@ export class AgentRuntime {
       session.tracker.endWait(path);
     }
     if (failed) await this.#observeExit(connection);
-    const crashed = failed && connection.exited;
+    const crashed = recordPromptEnd(
+      session,
+      path,
+      connection,
+      timedOut,
+      failed,
+      stopReason,
+      sent.seq,
+    );
     const status = turnStatus(timedOut, crashed, failed);
     const normal = status === "completed" && stopReason !== "cancelled";
     this.#setStatus(session, path, status);
@@ -971,7 +1011,7 @@ export class AgentRuntime {
       );
     }
     const handoff = normal ? await this.#handoff(session, path) : undefined;
-    this.#notifyParent(session, path, status, handoff);
+    this.#notifyParent(session, path, status, handoff, ended.seq);
   }
 
   /**
@@ -1052,25 +1092,28 @@ export class AgentRuntime {
    * @param path - The canonical path of the agent.
    * @param status - The state the turn ended in.
    * @param handoff - What a worktree agent changed, when it has a worktree.
+   * @param cause - The sequence number of the `agent.turn_ended` event (A-39).
    */
   #notifyParent(
     session: Session,
     path: string,
     status: string,
     handoff?: WorktreeHandoff,
+    cause?: number,
   ): void {
     const node = session.tree.get(path);
     const parentPath = node?.parent;
     if (!parentPath) return;
     const parent = session.tree.get(parentPath);
     const busy = parent?.status === "running";
-    session
-      .mailbox(parentPath)
-      .post(
-        "turn_ended",
-        { agent: path, status, ...(handoff ? { worktree: handoff } : {}) },
-        busy,
-      );
+    session.postMail(
+      parentPath,
+      "turn_ended",
+      { agent: path, status, ...(handoff ? { worktree: handoff } : {}) },
+      busy,
+      "child_turn_ended",
+      cause,
+    );
   }
 
   /**
@@ -1094,8 +1137,17 @@ export class AgentRuntime {
     // input; the tool-call update it belongs to carries both. Matching by the
     // tool-call id lets the engine judge the real call.
     const toolCall = toolCallOf(session, agentPath, request.toolCallId);
+    const requestSeq = recordPermissionRequested(session, agentPath, request);
     const own = ownCollaborationDecision(request, toolCall, adapter);
     if (own) {
+      session?.log.append("permission.decided", agentPath, {
+        requestId: null,
+        rule: "collaboration tool",
+        option: own.optionId,
+        answer: null,
+        decidedBy: "collaboration tool",
+        cause: requestSeq,
+      });
       session?.postRuntimeSummary(
         `The permission request for the collaboration tool ${own.name} of ${agentPath} was approved automatically.`,
         undefined,
@@ -1107,6 +1159,14 @@ export class AgentRuntime {
     const decision = this.#judge(enriched, session, agentPath, adapter);
     const optionId = decision.optionId;
     if (optionId !== undefined) {
+      session?.log.append("permission.decided", agentPath, {
+        requestId: null,
+        rule: decision.rule,
+        option: optionId,
+        answer: null,
+        decidedBy: "rule",
+        cause: requestSeq,
+      });
       session?.postRuntimeSummary(
         `The permission request "${enriched.title}" of ${agentPath} was approved automatically by the rule "${decision.rule}".`,
         undefined,
@@ -1115,7 +1175,14 @@ export class AgentRuntime {
       return { outcome: "selected", optionId };
     }
     if (!session) return { outcome: "cancelled" };
-    return this.#awaitDecision(session, enriched, agentPath, adapter, decision);
+    return this.#awaitDecision(
+      session,
+      enriched,
+      agentPath,
+      adapter,
+      decision,
+      requestSeq,
+    );
   }
 
   /**
@@ -1180,6 +1247,8 @@ export class AgentRuntime {
    * @param agentPath - The canonical path of the agent.
    * @param adapter - The adapter of the kind of agent.
    * @param decision - What the engine decided.
+   * @param requestSeq - The sequence number of the `permission.requested`
+   *   event (A-39).
    * @returns What the agent is told once the user answers.
    */
   #awaitDecision(
@@ -1188,6 +1257,7 @@ export class AgentRuntime {
     agentPath: string,
     adapter: AgentAdapter | undefined,
     decision: PermissionOutcome,
+    requestSeq?: number,
   ): Promise<PermissionDecision> {
     const matcher = adapter?.mapPermission ?? (() => "unrecognised");
     // A turn that waits for the user is not working: the active time stops
@@ -1213,6 +1283,8 @@ export class AgentRuntime {
             rule: decision.rule,
             option: answer.option ?? null,
             answer: answer.answer ?? null,
+            decidedBy: "user",
+            cause: requestSeq,
           });
           resolve(this.#decisionOf(answer));
         },
@@ -1243,7 +1315,7 @@ export class AgentRuntime {
       request.message.length > 0
         ? request.message
         : "The agent asked a question.";
-    session.log.append("question.requested", agentPath, {
+    const requested = session.log.append("question.requested", agentPath, {
       message: request.message,
       mode: request.mode,
       ...(request.requestedSchema === undefined
@@ -1275,6 +1347,8 @@ export class AgentRuntime {
             ...(decision.action === "accept"
               ? { content: decision.content }
               : {}),
+            decidedBy: "user",
+            cause: requested.seq,
           });
           resolve(decision);
         },
@@ -1350,10 +1424,10 @@ export function decisionOfQuestion(answer: PendingAnswer): ElicitationDecision {
  * The part of the event log the wiring writes into.
  */
 type EventLogLike = {
-  append(
-    type: string,
+  append<K extends EventKey>(
+    type: K,
     agent: string | undefined,
-    data: Record<string, unknown>,
+    data: EventData<K>,
   ): unknown;
 };
 
@@ -1366,6 +1440,106 @@ export const PENDING_KINDS: readonly PendingKind[] = ["permission", "question"];
  * The options a pending permission request carries.
  */
 export { pendingOptions };
+
+/**
+ * The option that carries the opening prompt to a new or loaded session.
+ */
+type OpeningOption = { systemPrompt?: SystemPrompt };
+
+/**
+ * The text of a system prompt, with its non-text blocks left out.
+ *
+ * @param prompt - The system prompt the runtime built.
+ * @returns The opening words the runtime gives the agent.
+ */
+function systemPromptText(prompt: SystemPrompt): string {
+  return prompt.content
+    .map((block) => (block.type === "text" ? block.text : ""))
+    .join("");
+}
+
+/**
+ * Records a permission request and returns the sequence number of its event.
+ *
+ * @param session - The session the agent belongs to, when there is one.
+ * @param agentPath - The canonical path of the agent.
+ * @param request - The permission request the agent sent.
+ * @returns The sequence number of the event, or undefined without a session.
+ */
+function recordPermissionRequested(
+  session: Session | undefined,
+  agentPath: string,
+  request: PermissionRequest,
+): number | undefined {
+  if (!session) return undefined;
+  const event = session.log.append("permission.requested", agentPath, {
+    title: request.title,
+    kind: request.kind,
+    ...(request.toolCallId === undefined
+      ? {}
+      : { toolCallId: request.toolCallId }),
+    ...(request.rawInput === undefined ? {} : { rawInput: request.rawInput }),
+  });
+  return event.seq;
+}
+
+/**
+ * Records the end of a prompt and returns whether the process had exited.
+ *
+ * @param session - The session the agent belongs to.
+ * @param path - The canonical path of the agent.
+ * @param connection - The connection the input was sent over.
+ * @param timedOut - Whether the turn outlived its limit.
+ * @param failed - Whether the turn failed at all.
+ * @param stopReason - The reason the agent gave for stopping, when it did.
+ * @param sentSeq - The sequence number of the `agent.prompt.sent` event.
+ * @returns Whether the process of the agent had exited.
+ */
+function recordPromptEnd(
+  session: Session,
+  path: string,
+  connection: AcpConnection,
+  timedOut: boolean,
+  failed: boolean,
+  stopReason: string | undefined,
+  sentSeq: number,
+): boolean {
+  const crashed = failed && connection.exited;
+  if (crashed) {
+    const exit = connection.exitInfo;
+    session.log.append("agent.exited", path, {
+      reason: "the process exited",
+      ...(exit === undefined ? {} : { code: exit.code, signal: exit.signal }),
+    });
+  }
+  session.log.append("agent.prompt.returned", path, {
+    reason: promptReturnReason(timedOut, crashed, failed, stopReason),
+    status: turnStatus(timedOut, crashed, failed),
+    cause: sentSeq,
+  });
+  return crashed;
+}
+
+/**
+ * Why an input the runtime sent to an agent ended.
+ *
+ * @param timedOut - Whether the turn outlived its limit.
+ * @param crashed - Whether the process of the agent had exited.
+ * @param failed - Whether the turn failed at all.
+ * @param stopReason - The reason the agent gave for stopping, when it did.
+ * @returns The reason recorded in the `agent.prompt.returned` event.
+ */
+function promptReturnReason(
+  timedOut: boolean,
+  crashed: boolean,
+  failed: boolean,
+  stopReason: string | undefined,
+): string {
+  if (timedOut) return "turn_timeout";
+  if (crashed) return "process_exited";
+  if (failed) return "failed";
+  return stopReason ?? "unknown";
+}
 
 /**
  * The state a turn ended in.

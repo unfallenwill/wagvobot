@@ -161,7 +161,10 @@ describe("scenario 2: a user message and the reply", () => {
     await waitForTurns(scenario, "/root", 1);
     expect(since(scenario, at).map((event) => event.type)).toEqual([
       "message.user",
+      "mail.posted",
       "agent.status",
+      "agent.turn_started",
+      "agent.prompt.sent",
       "agent.thought",
       "agent.message.delta",
       "agent.tool_call",
@@ -169,6 +172,7 @@ describe("scenario 2: a user message and the reply", () => {
       "agent.usage",
       "agent.other",
       "agent.message.delta",
+      "agent.prompt.returned",
       "agent.status",
       "agent.message",
       "agent.turn_ended",

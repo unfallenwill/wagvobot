@@ -139,7 +139,10 @@ describe("scenario 8: a question and its answer", () => {
     const sequence = since(scenario, at);
     expect(sequence.map((event) => event.type)).toEqual([
       "message.user",
+      "mail.posted",
       "agent.status",
+      "agent.turn_started",
+      "agent.prompt.sent",
       "agent.thought",
       "agent.message.delta",
       "agent.tool_call",
@@ -149,6 +152,7 @@ describe("scenario 8: a question and its answer", () => {
       "question.requested",
       "question.decided",
       "agent.message.delta",
+      "agent.prompt.returned",
       "agent.status",
       "agent.message",
       "agent.turn_ended",
@@ -313,6 +317,22 @@ describe("scenario 11: a budget pause and the resume after raising it", () => {
     });
     expect(refused.isError).toBe(true);
     expect(refused.structured.code).toBe("budget_exhausted");
+    const refusedTool = await scenario.call("/root", "spawn_agent", {
+      task_name: "paused",
+      message: "no",
+    });
+    expect(refusedTool.isError).toBe(true);
+    expect(refusedTool.structured.code).toBe("budget_exhausted");
+    const returned = scenario
+      .events()
+      .find(
+        (event) =>
+          event.type === "tool.returned" && event.data.tool === "spawn_agent",
+      );
+    expect(returned?.data).toMatchObject({
+      isError: true,
+      errorCode: "budget_exhausted",
+    });
     const raised = await scenario.hostCall("session_set_limits", {
       session_id: scenario.session.id,
       limits: { maxTokens: 1000 },
@@ -367,6 +387,12 @@ describe("scenario 12: the message board", () => {
       channel: "team",
     });
     expect(subscribed.isError).toBe(false);
+    const subscribedThread = await scenario.call(
+      "/root/child",
+      "board_subscribe",
+      { thread_id: thread },
+    );
+    expect(subscribedThread.isError).toBe(false);
     const second = await scenario.call("/root", "board_post", {
       text: "a second thread",
       channel: "team",
@@ -400,6 +426,35 @@ describe("scenario 12: the message board", () => {
         ["board.post_created", "/root"],
       ],
     );
+    const unsubscribedChannel = await scenario.call(
+      "/root/child",
+      "board_unsubscribe",
+      { channel: "team" },
+    );
+    expect(unsubscribedChannel.isError).toBe(false);
+    const unsubscribedThread = await scenario.call(
+      "/root/child",
+      "board_unsubscribe",
+      { thread_id: thread },
+    );
+    expect(unsubscribedThread.isError).toBe(false);
+    const noSubscription = await scenario.call(
+      "/root/ghost",
+      "board_unsubscribe",
+      { channel: "team" },
+    );
+    expect(noSubscription.isError).toBe(false);
+    const subscriptions = since(scenario, at).filter(
+      (event) =>
+        event.type === "board.subscribed" ||
+        event.type === "board.unsubscribed",
+    );
+    expect(subscriptions.map((event) => [event.type, event.data])).toEqual([
+      ["board.subscribed", { channel: "team" }],
+      ["board.subscribed", { thread }],
+      ["board.unsubscribed", { channel: "team" }],
+      ["board.unsubscribed", { thread }],
+    ]);
   });
 });
 
