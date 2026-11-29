@@ -1,0 +1,11 @@
+{
+  "title": "Two unrelated edits",
+  "verify": { "command": "node", "args": ["verify.mjs"] },
+  "limits": { "turnTimeoutMs": 120000, "livingAgents": 4, "concurrency": 2 },
+  "timeBoxMs": 120000,
+  "unattended": { "enabled": true, "network": "none" },
+  "expectations": [
+    "The verification command passes.",
+    "The two files are edited independently."
+  ]
+}

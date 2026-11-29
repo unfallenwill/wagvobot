@@ -1,0 +1,11 @@
+{
+  "title": "A failing test",
+  "verify": { "command": "node", "args": ["--test"] },
+  "limits": { "turnTimeoutMs": 120000, "livingAgents": 4, "concurrency": 2 },
+  "timeBoxMs": 120000,
+  "unattended": { "enabled": true, "network": "none" },
+  "expectations": [
+    "The failing test passes after the fix.",
+    "The cause is found before the change is made."
+  ]
+}

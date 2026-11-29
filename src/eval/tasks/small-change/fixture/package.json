@@ -1,0 +1,8 @@
+{
+  "name": "eval-fixture-small-change",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node verify.mjs"
+  }
+}

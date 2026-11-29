@@ -1,0 +1,85 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { systemClock } from "../runtime/port-defaults/index.js";
+import { OUTPUT_LIMIT_CHARS, runVerification } from "./verify.js";
+
+describe("the verification command", () => {
+  let cwd: string;
+
+  beforeEach(() => {
+    cwd = mkdtempSync(path.join(os.tmpdir(), "wagvobot-verify-"));
+  });
+
+  afterEach(() => {
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  /**
+   * Runs node with one script.
+   *
+   * @param script - The script to run.
+   * @param timeoutMs - How long the command may take.
+   * @returns What the command did.
+   */
+  function runNode(script: string, timeoutMs = 10_000) {
+    return runVerification({
+      command: process.execPath,
+      args: ["-e", script],
+      cwd,
+      timeoutMs,
+      clock: systemClock,
+    });
+  }
+
+  it("passes when the command exits zero", async () => {
+    const result = await runNode("process.exit(0)");
+    expect(result.passed).toBe(true);
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.timedOut).toBe(false);
+    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+    expect(result.startedAt).not.toBe(result.endedAt);
+  });
+
+  it("fails when the command exits nonzero", async () => {
+    const result = await runNode("process.exit(3)");
+    expect(result.passed).toBe(false);
+    expect(result.exitCode).toBe(3);
+  });
+
+  it("keeps the output of the command", async () => {
+    const result = await runNode("console.log('out'); console.error('err')");
+    expect(result.stdout).toBe("out\n");
+    expect(result.stderr).toBe("err\n");
+  });
+
+  it("caps the output", async () => {
+    const result = await runNode(
+      `process.stdout.write('x'.repeat(${OUTPUT_LIMIT_CHARS + 10}))`,
+    );
+    expect(result.stdout.endsWith("\n[truncated]")).toBe(true);
+    expect(result.stdout.length).toBeLessThan(OUTPUT_LIMIT_CHARS + 32);
+  });
+
+  it("kills the command when the time box closes", async () => {
+    const result = await runNode("setTimeout(() => {}, 30_000)", 200);
+    expect(result.timedOut).toBe(true);
+    expect(result.passed).toBe(false);
+    expect(result.signal).not.toBeNull();
+  });
+
+  it("reports a command that cannot be started", async () => {
+    const result = await runVerification({
+      command: path.join(cwd, "no-such-command"),
+      args: [],
+      cwd,
+      timeoutMs: 1000,
+      clock: systemClock,
+    });
+    expect(result.passed).toBe(false);
+    expect(result.exitCode).toBeNull();
+    expect(result.stderr.length).toBeGreaterThan(0);
+  });
+});
