@@ -23,9 +23,10 @@
     "lint:fix": "oxlint --fix",
     "complexity": "biome lint && oxlint -c .oxlintrc.complexity.json",
     "deps": "dependency-cruiser --config .dependency-cruiser.cjs src scripts",
+    "check:system-apis": "node scripts/check-system-apis.mjs",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "gate": "npm run format:check && npm run lint && npm run docs:lint && npm run complexity && npm run deps && npm run typecheck && npm run test:coverage && npm run build",
+    "gate": "npm run format:check && npm run lint && npm run docs:lint && npm run complexity && npm run deps && npm run check:system-apis && npm run typecheck && npm run test:coverage && npm run build",
     "prepare": "husky",
     "docs:lint": "eslint .",
     "events:md": "tsx scripts/events-doc.ts"
