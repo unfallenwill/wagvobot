@@ -1,0 +1,577 @@
+/**
+ * The replay of a recorded trajectory (design S-7, FR-K-6).
+ *
+ * The fixture is a real Codex run recorded through the evaluation runner on
+ * 2026-11-29, with the workspace path rewritten to `<workspace>` and no
+ * token in it. The replay feeds its inputs back to the runtime and compares
+ * the trace it derives with the recording.
+ *
+ * @file The tests of the replay.
+ */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
+import type { EventRecord } from "../runtime/events.js";
+import {
+  ReplayClock,
+  compareTraces,
+  createReplayHandle,
+  normaliseEvent,
+  parseReplayRecording,
+  readReplayFixture,
+  replayRecording,
+  type ReplayRecording,
+  type ReplayResult,
+} from "./replay.js";
+
+/** The fixture recorded from the real run. */
+const FIXTURE = fileURLToPath(
+  new URL("./fixtures/failing-test/trajectory.jsonl", import.meta.url),
+);
+
+/**
+ * Builds one recorded event.
+ *
+ * @param seq - Its sequence number.
+ * @param type - Its type.
+ * @param data - Its data.
+ * @param agent - The agent it belongs to, when it belongs to one.
+ * @returns The event.
+ */
+function ev(
+  seq: number,
+  type: string,
+  data: Record<string, unknown>,
+  agent?: string,
+): EventRecord {
+  return {
+    seq,
+    ts: new Date(seq * 1000).toISOString(),
+    type,
+    ...(agent === undefined ? {} : { agent }),
+    data,
+  };
+}
+
+/** The limits a synthetic session is created with. */
+const LIMITS = {
+  concurrency: 2,
+  livingAgents: 4,
+  depth: 1,
+  turnTimeoutMs: 120_000,
+  activeTimeMs: 10_800_000,
+  waitAgentMinMs: 10_000,
+  waitAgentMaxMs: 3_600_000,
+  waitAgentDefaultMs: 30_000,
+};
+
+/**
+ * Builds a minimal recording with one root turn.
+ *
+ * @param steps - The events between the prompt and its return.
+ * @param session - Overrides for the recorded session.
+ * @returns The events of the recording.
+ */
+function minimalRecording(
+  steps: readonly EventRecord[] = [],
+  session: Record<string, unknown> = {},
+): EventRecord[] {
+  return [
+    ev(1, "session.created", {
+      workspace: "<workspace>",
+      agentKind: "codex",
+      title: "A synthetic task",
+      gitRepository: true,
+      branch: "main",
+      limits: LIMITS,
+      ...session,
+    }),
+    ev(2, "agent.spawned", { kind: "codex", name: "root" }, "/root"),
+    ev(
+      3,
+      "agent.started",
+      {
+        protocolVersion: 1,
+        agentInfo: {
+          name: "@agentclientprotocol/codex-acp",
+          version: "2.12.1",
+        },
+        authRequired: false,
+      },
+      "/root",
+    ),
+    ev(
+      4,
+      "agent.ask_first",
+      {
+        asked: { source: "launch_env", modeId: "workspace-write" },
+        applied: true,
+        verified: true,
+        reason: null,
+      },
+      "/root",
+    ),
+    ev(
+      5,
+      "agent.prompt.sent",
+      { text: "do the task", reason: "eval_task" },
+      "/root",
+    ),
+    ...steps,
+    ev(
+      99,
+      "agent.prompt.returned",
+      {
+        reason: "end_turn",
+        status: "completed",
+        cause: 5,
+      },
+      "/root",
+    ),
+  ];
+}
+
+/**
+ * Parses a recording and builds its replay handle.
+ *
+ * @param events - The events to parse.
+ * @returns The parsed recording and the handle.
+ */
+function handleFor(events: readonly EventRecord[]): {
+  recording: ReplayRecording;
+  handle: ReturnType<typeof createReplayHandle>;
+} {
+  const recording = parseReplayRecording(events);
+  return {
+    recording,
+    handle: createReplayHandle(recording, new ReplayClock(0)),
+  };
+}
+
+describe("the replay of a recorded trajectory", () => {
+  it("produces the recorded trace line by line after normalisation", async () => {
+    const result = await replayFixture();
+    expect(result.comparison.equal).toBe(true);
+    expect(result.comparison.first).toBeUndefined();
+    expect(result.produced.length).toBe(result.comparison.expectedLines.length);
+    expect(result.produced.length).toBe(115);
+  });
+
+  it("reports the first differing sequence when two events are swapped", async () => {
+    const events = readReplayFixture(FIXTURE);
+    const swapped = [...events];
+    const first = swapped.findIndex((event) => event.seq === 14);
+    expect(swapped[first]?.type).toBe("agent.other");
+    expect(swapped[first + 1]?.seq).toBe(15);
+    [swapped[first], swapped[first + 1]] = [
+      swapped[first + 1] as (typeof swapped)[number],
+      swapped[first] as (typeof swapped)[number],
+    ];
+    const result = await replayRecording(swapped, { expected: events });
+    expect(result.comparison.equal).toBe(false);
+    expect(result.comparison.first?.seq).toBe(14);
+  });
+
+  it("returns the kernel state at a sequence number", async () => {
+    const result = await replayFixture();
+    const rootAt = (seq: number): string | undefined =>
+      result.stateAt(seq).tree.nodes.get("/root")?.status;
+    expect(rootAt(8)).toBe("pending_init");
+    expect(rootAt(9)).toBe("completed");
+    expect(rootAt(10)).toBe("running");
+    expect(rootAt(113)).toBe("completed");
+    expect(rootAt(115)).toBe("completed");
+  });
+});
+
+/**
+ * Replays the fixture and returns the result.
+ *
+ * @returns What the replay produced.
+ */
+async function replayFixture(): Promise<ReplayResult> {
+  return replayRecording(readReplayFixture(FIXTURE));
+}
+
+describe("the recording parser", () => {
+  it("refuses a log without a session", () => {
+    expect(() =>
+      parseReplayRecording([ev(1, "agent.started", {}, "/root")]),
+    ).toThrow("session.created");
+  });
+
+  it("refuses a return without a send", () => {
+    const events = [
+      ev(1, "session.created", { agentKind: "codex" }),
+      ev(2, "agent.prompt.returned", { status: "completed" }, "/root"),
+    ];
+    expect(() => parseReplayRecording(events)).toThrow("without sending it");
+  });
+
+  it("refuses a prompt that never returns", () => {
+    const events = [
+      ev(1, "session.created", { agentKind: "codex" }),
+      ev(2, "agent.prompt.sent", { text: "x" }, "/root"),
+    ];
+    expect(() => parseReplayRecording(events)).toThrow("never returned");
+  });
+
+  it("refuses a turn that did not end normally", () => {
+    const events = [
+      ev(1, "session.created", { agentKind: "codex" }),
+      ev(2, "agent.prompt.sent", { text: "x" }, "/root"),
+      ev(3, "agent.prompt.returned", { status: "errored" }, "/root"),
+    ];
+    expect(() => parseReplayRecording(events)).toThrow("completed turns only");
+  });
+
+  it("fills the defaults of a sparse prompt and return", () => {
+    const events = [
+      ev(1, "session.created", { agentKind: "codex" }),
+      ev(2, "agent.prompt.sent", {}, "/root"),
+      ev(3, "agent.prompt.returned", { status: "completed" }, "/root"),
+    ];
+    const recording = parseReplayRecording(events);
+    const agent = recording.agents[0];
+    expect(agent?.started).toBeUndefined();
+    expect(agent?.askFirst).toBeUndefined();
+    expect(agent?.turns[0]?.prompt).toBe("");
+    expect(agent?.turns[0]?.reason).toBe("direct");
+    expect(agent?.turns[0]?.stopReason).toBe("end_turn");
+  });
+});
+
+describe("the replay clock", () => {
+  it("starts at zero when the recorded time is not a number", () => {
+    const clock = new ReplayClock(Number.NaN);
+    expect(clock.now()).toBe(0);
+    expect(clock.timestamp()).toBe("1970-01-01T00:00:00.000Z");
+  });
+
+  it("moves forward only and keeps its timers cancellable", () => {
+    const clock = new ReplayClock(1000);
+    const timer = clock.schedule(() => undefined);
+    clock.advanceTo(2000);
+    clock.advanceTo(1500);
+    clock.advanceTo(Number.NaN);
+    expect(clock.now()).toBe(2000);
+    clock.cancel(timer);
+    expect(() => clock.cancel(timer)).not.toThrow();
+  });
+});
+
+describe("the trace comparison", () => {
+  it("drops timestamps, tokens and the workspace path and sorts keys", () => {
+    const left = normaliseEvent(
+      {
+        seq: 1,
+        ts: "2020-01-01T00:00:00.000Z",
+        type: "agent.other",
+        data: {
+          b: [1, { token: "secret", workspace: "/work/space" }],
+          a: "/work/space/file",
+          time: "2020",
+        },
+      },
+      "/work/space",
+    );
+    const right = normaliseEvent(
+      {
+        seq: 1,
+        ts: "2021-01-01T00:00:00.000Z",
+        type: "agent.other",
+        data: { a: "<workspace>/file", b: [1, { workspace: "<workspace>" }] },
+      },
+      "/work/space",
+    );
+    expect(left).toBe(right);
+  });
+
+  it("leaves strings alone when the workspace is empty", () => {
+    expect(
+      normaliseEvent(ev(1, "agent.other", { text: "/work/space" }), ""),
+    ).toContain("/work/space");
+  });
+
+  it("reports a longer recording and a longer replay", () => {
+    const one = [ev(1, "agent.other", { text: "a" })];
+    const two = [ev(1, "agent.other", { text: "a" }), ev(2, "agent.other", {})];
+    expect(compareTraces(two, one, "/work").first?.seq).toBe(2);
+    expect(compareTraces(two, one, "/work").first?.actual).toBe("(no event)");
+    expect(compareTraces(one, two, "/work").first?.seq).toBe(2);
+    expect(compareTraces(one, two, "/work").first?.expected).toBe("(no event)");
+    expect(compareTraces(one, one, "/work").equal).toBe(true);
+  });
+
+  it("treats an event without a sequence number as sequence zero", () => {
+    const left = [
+      { ts: "x", type: "agent.other", data: {} } as unknown as EventRecord,
+    ];
+    const right = [
+      { seq: 9, ts: "y", type: "agent.other", data: { a: 1 } } as EventRecord,
+    ];
+    expect(compareTraces(left, right, "/work").first?.seq).toBe(0);
+  });
+});
+
+describe("the replay channel", () => {
+  it("drives the handshake and the channel lifecycle", async () => {
+    const { handle } = handleFor(minimalRecording());
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    expect(channel.pid).toBeUndefined();
+    expect(channel.exited).toBe(false);
+    expect(channel.exitInfo).toBeUndefined();
+    expect(channel.stderrTail).toBe("");
+    expect(channel.exitSeen).toBeInstanceOf(Promise);
+    expect((await channel.initialize()).protocolVersion).toBe(1);
+    expect((await channel.newSession()).sessionId).toBe("replay-session");
+    expect((await channel.applyAskFirst()).verified).toBe(true);
+    await channel.cancel();
+    await channel.close();
+    await channel.closeSession();
+    channel.kill();
+    const onEvent = vi.fn();
+    channel.attach({ command: [], cwd: "/tmp", onEvent });
+    const outcome = await channel.prompt("do the task");
+    expect(outcome.stopReason).toBe("end_turn");
+    await expect(channel.prompt("do the task")).rejects.toThrow(
+      "no recorded prompt left",
+    );
+    await expect(
+      handle.driver.open({ kind: "codex", cwd: "/tmp" }),
+    ).rejects.toThrow("no agent left");
+  });
+
+  it("answers the handshake from a sparse recording", async () => {
+    const events = [
+      ev(1, "session.created", { agentKind: "codex" }),
+      ev(2, "agent.started", { agentInfo: {} }, "/root"),
+      ev(
+        3,
+        "agent.ask_first",
+        { applied: false, verified: false, reason: "no" },
+        "/root",
+      ),
+      ev(4, "agent.prompt.sent", { text: "x" }, "/root"),
+      ev(5, "agent.prompt.returned", { status: "completed" }, "/root"),
+    ];
+    const { handle } = handleFor(events);
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    const init = await channel.initialize();
+    expect(init.protocolVersion).toBe(1);
+    expect(init.authRequired).toBe(false);
+    expect(init.agentInfo).toEqual({
+      name: "replayed-agent",
+      version: "replayed",
+    });
+    const ask = await channel.applyAskFirst();
+    expect(ask).toEqual({ applied: false, verified: false, reason: "no" });
+  });
+
+  it("reports a signed-out agent and a missing handshake", async () => {
+    const events = [
+      ev(1, "session.created", { agentKind: "codex" }),
+      ev(2, "agent.started", { authRequired: true }, "/root"),
+      ev(3, "agent.prompt.sent", { text: "x" }, "/root"),
+      ev(4, "agent.prompt.returned", { status: "completed" }, "/root"),
+    ];
+    const { handle } = handleFor(events);
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    const init = await channel.initialize();
+    expect(init.authRequired).toBe(true);
+    expect(init.agentInfo).toBeUndefined();
+    expect(await channel.applyAskFirst()).toEqual({
+      applied: true,
+      verified: true,
+    });
+  });
+
+  it("feeds updates, effect results, permissions and questions", async () => {
+    const saw: string[] = [];
+    const incidents: string[] = [];
+    const events = minimalRecording([
+      ev(6, "agent.other", {}, "/root"),
+      ev(7, "tool.returned", { tool: "spawn_agent", isError: false }, "/root"),
+      ev(
+        8,
+        "permission.requested",
+        {
+          sessionId: "s-1",
+          toolCallId: "c-1",
+          name: "exec",
+          title: "run",
+          kind: "execute",
+          rawInput: { command: "ls" },
+          options: [{ optionId: "a", name: "allow", kind: "allow_once" }],
+        },
+        "/root",
+      ),
+      ev(
+        9,
+        "question.requested",
+        {
+          sessionId: "s-1",
+          message: "which?",
+          mode: "form",
+          requestedSchema: {},
+        },
+        "/root",
+      ),
+    ]);
+    const { handle } = handleFor(events);
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    channel.attach({
+      command: [],
+      cwd: "/tmp",
+      onEvent: (event) => saw.push(`${event.type}:${event.updateKind}`),
+      onPermissionRequest: async (request) => {
+        incidents.push(
+          `${request.sessionId}:${request.toolCallId}:${request.title}`,
+        );
+        return { outcome: "cancelled" };
+      },
+      onElicitationRequest: async (request) => {
+        incidents.push(`${request.sessionId}:${request.message}`);
+        return { action: "decline" };
+      },
+    });
+    expect((await channel.prompt("a-session", "do the task")).stopReason).toBe(
+      "end_turn",
+    );
+    expect(saw).toEqual(["agent.other:", "tool.returned:"]);
+    expect(incidents).toEqual(["s-1:c-1:run", "s-1:which?"]);
+  });
+
+  it("fills the defaults of a bare permission and question", async () => {
+    const requests: string[] = [];
+    const events = minimalRecording([
+      ev(6, "permission.requested", {}, "/root"),
+      ev(7, "question.requested", {}, "/root"),
+      ev(8, "agent.other", { sessionUpdate: 7 }, "/root"),
+    ]);
+    const { handle } = handleFor(events);
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    channel.attach({
+      command: [],
+      cwd: "/tmp",
+      onEvent: (event) => requests.push(event.updateKind),
+      onPermissionRequest: async (request) => {
+        requests.push(`${request.sessionId}/${request.title}/${request.kind}`);
+        return { outcome: "cancelled" };
+      },
+      onElicitationRequest: async (request) => {
+        requests.push(
+          `${request.sessionId}/${request.message}/${request.mode}`,
+        );
+        return { action: "cancel" };
+      },
+    });
+    await channel.prompt("s", "do the task");
+    expect(requests).toEqual(["replay-session//", "replay-session//", ""]);
+  });
+
+  it("refuses a prompt that no recording matches", async () => {
+    const { handle } = handleFor(minimalRecording());
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    channel.attach({ command: [], cwd: "/tmp", onEvent: () => undefined });
+    await expect(channel.prompt("s", "another task")).rejects.toThrow(
+      "differs from the recording",
+    );
+  });
+
+  it("refuses an update when no runtime is attached", async () => {
+    const events = minimalRecording([ev(6, "agent.other", {}, "/root")]);
+    const { handle } = handleFor(events);
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    channel.attach({ command: [], cwd: "/tmp" });
+    await expect(channel.prompt("s", "do the task")).rejects.toThrow(
+      "not attached",
+    );
+  });
+
+  it("refuses a permission without a callback", async () => {
+    const events = minimalRecording([
+      ev(6, "permission.requested", {}, "/root"),
+    ]);
+    const { handle } = handleFor(events);
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    channel.attach({ command: [], cwd: "/tmp", onEvent: () => undefined });
+    await expect(channel.prompt("s", "do the task")).rejects.toThrow(
+      "no callback",
+    );
+  });
+
+  it("refuses a question without a callback", async () => {
+    const events = minimalRecording([ev(6, "question.requested", {}, "/root")]);
+    const { handle } = handleFor(events);
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    channel.attach({ command: [], cwd: "/tmp", onEvent: () => undefined });
+    await expect(channel.prompt("s", "do the task")).rejects.toThrow(
+      "no callback",
+    );
+  });
+});
+
+describe("the replay of a synthetic session", () => {
+  it("replays a sparse session without git state, title or limits", async () => {
+    const events = minimalRecording([], {
+      title: undefined,
+      gitRepository: false,
+      branch: undefined,
+      limits: undefined,
+    });
+    const result = await replayRecording(events, {
+      workspace: "/tmp/replay-x",
+    });
+    expect(result.produced.length).toBeGreaterThan(0);
+    expect(result.comparison.equal).toBe(false);
+  });
+
+  it("refuses a recording with no root turn", async () => {
+    const events = [
+      ev(1, "session.created", { agentKind: "codex", gitRepository: false }),
+      ev(2, "agent.prompt.sent", { text: "x" }, "/other"),
+      ev(3, "agent.prompt.returned", { status: "completed" }, "/other"),
+    ];
+    await expect(replayRecording(events)).rejects.toThrow(
+      "no turn for the root",
+    );
+  });
+
+  it("refuses a recording whose session names no known agent kind", async () => {
+    const events = minimalRecording([], { agentKind: undefined });
+    await expect(replayRecording(events)).rejects.toThrow();
+  });
+});
+
+describe("reading a fixture", () => {
+  it("reports an invalid JSON line and a line that is not an event", () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-fixture-"));
+    try {
+      const invalid = path.join(directory, "invalid.jsonl");
+      writeFileSync(invalid, "not json\n");
+      expect(() => readReplayFixture(invalid)).toThrow("not valid JSON");
+      const wrong = path.join(directory, "wrong.jsonl");
+      writeFileSync(wrong, '{"type":1,"data":{}}\n');
+      expect(() => readReplayFixture(wrong)).toThrow("not a recorded event");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("fills the defaults of a sparse event line", () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-fixture-"));
+    try {
+      const file = path.join(directory, "sparse.jsonl");
+      writeFileSync(file, '{"type":"agent.other","data":{}}\n');
+      const events = readReplayFixture(file);
+      expect(events).toEqual([
+        { seq: 1, ts: "", type: "agent.other", data: {} },
+      ]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});

@@ -1,10 +1,14 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startHttpServer } from "./main.js";
 import { driverNamed } from "./eval/drivers.js";
+import { REPLAY_LIMITS } from "./eval/replay.js";
 import { runEval, type EvalRunOptions } from "./eval/runner.js";
 import { projectRoot, resolveConfig } from "./config.js";
-import { runEvalCommand } from "./cli.js";
+import { runEvalCommand, runReplayCommand } from "./cli.js";
 
 vi.mock("./main.js", () => ({
   startHttpServer: vi.fn(),
@@ -160,5 +164,45 @@ describe("the eval command", () => {
       "[wagvobot] eval: interrupted; the run was cleaned up.",
     );
     expect(process.exitCode).toBe(130);
+  });
+
+  it("prints the three limits of a replay", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const fixture = fileURLToPath(
+      new URL("./eval/fixtures/failing-test/trajectory.jsonl", import.meta.url),
+    );
+    await runReplayCommand(["eval", "replay", fixture]);
+    const printed = log.mock.calls.flat().join("\n");
+    for (const limit of REPLAY_LIMITS) expect(printed).toContain(limit);
+    expect(printed).toContain("the normalised traces are identical");
+    expect(process.exitCode).toBe(0);
+  });
+
+  it("refuses a replay without a fixture path", async () => {
+    await expect(runReplayCommand(["eval", "replay"])).rejects.toThrow(
+      "needs a fixture path",
+    );
+  });
+
+  it("reports the first difference of a replayed fixture", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const fixture = fileURLToPath(
+      new URL("./eval/fixtures/failing-test/trajectory.jsonl", import.meta.url),
+    );
+    const lines = readFileSync(fixture, "utf-8").trimEnd().split("\n");
+    [lines[13], lines[14]] = [lines[14] as string, lines[13] as string];
+    const directory = mkdtempSync(
+      path.join(os.tmpdir(), "wagvobot-replay-cli-"),
+    );
+    try {
+      const swapped = path.join(directory, "swapped.jsonl");
+      writeFileSync(swapped, `${lines.join("\n")}\n`);
+      await runReplayCommand(["eval", "replay", swapped]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+    const printed = log.mock.calls.flat().join("\n");
+    expect(printed).toContain("differ first at seq 15");
+    expect(process.exitCode).toBe(1);
   });
 });

@@ -246,6 +246,14 @@ export interface CreateSessionInput {
   readonly limits?: Partial<Limits>;
   /** Whether the user confirmed an unmanaged root (FR-P-2, A-10). */
   readonly confirmUnmanaged?: boolean;
+  /**
+   * The git state of the workspace, when the caller already knows it.
+   *
+   * A replay reads it from the recording instead of probing the workspace,
+   * which keeps a replay from running git. Every ordinary caller leaves it
+   * out and gets the probe, exactly as before.
+   */
+  readonly gitState?: WorkspaceGitState;
 }
 
 /**
@@ -1462,7 +1470,7 @@ export class SessionManager {
     createPrivateDirectory(directory);
     const log = new EventLog(directory, this.#clock);
     const limits: Limits = { ...DEFAULT_LIMITS, ...input.limits };
-    const git = readWorkspaceGitState(input.workspace);
+    const git = input.gitState ?? readWorkspaceGitState(input.workspace);
     const metadata = this.#metadataFor(id, input, limits, adapter, git);
     const session = new Session(
       id,

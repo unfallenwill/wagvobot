@@ -24,6 +24,11 @@ import { startHttpServer, startStdioServer } from "./main.js";
 import { startDaemon, statusDaemon, stopDaemon } from "./daemon.js";
 import { AGENT_PATH } from "./server/agent-server.js";
 import { driverNamed } from "./eval/drivers.js";
+import {
+  REPLAY_LIMITS,
+  readReplayFixture,
+  replayRecording,
+} from "./eval/replay.js";
 import { EVAL_HOST, runEval } from "./eval/runner.js";
 import type { RuntimeState } from "./runtime/state.js";
 import { createRegistry, type AgentRegistry } from "./runtime/acp/registry.js";
@@ -59,6 +64,7 @@ Usage:
                                 that only speak a stdio MCP server.
   wagvobot sessions             List the sessions and their states.
   wagvobot eval run [options]   Run an evaluation task, unattended, and leave evidence.
+  wagvobot eval replay <file>   Replay a recorded trajectory without an agent.
 
 Evaluation options (eval run):
   --task <name>        The task to run, from src/eval/tasks      (required)
@@ -469,6 +475,49 @@ interface EvalCommandOptions {
 }
 
 /**
+ * Prints the result of a replay and the limits of a replay.
+ *
+ * @param summary - What the replay produced.
+ */
+function printReplaySummary(
+  summary: Awaited<ReturnType<typeof replayRecording>>,
+): void {
+  const { comparison, produced, durationMs } = summary;
+  if (comparison.equal) {
+    console.log(
+      `[wagvobot] replay: ${String(produced.length)} events; the normalised traces are identical (${String(durationMs)} ms).`,
+    );
+  } else {
+    const first = comparison.first;
+    console.log(
+      `[wagvobot] replay: the normalised traces differ first at seq ${String(first?.seq ?? 0)} (position ${String(first?.index ?? 0)}).`,
+    );
+    if (first) {
+      console.log(`[wagvobot] replay: recorded ${first.expected}`);
+      console.log(`[wagvobot] replay: replayed ${first.actual}`);
+    }
+    process.exitCode = 1;
+  }
+  console.log("[wagvobot] replay: what a replay cannot do (design 4.6):");
+  for (const limit of REPLAY_LIMITS) console.log(`- ${limit}`);
+}
+
+/**
+ * Runs the `eval replay` command (design S-7, FR-K-6).
+ *
+ * @param args - The positional arguments of the command line.
+ * @throws Error when the fixture is not named or cannot be read.
+ */
+export async function runReplayCommand(args: readonly string[]): Promise<void> {
+  const fixture = args[2];
+  if (typeof fixture !== "string" || fixture.length === 0) {
+    throw new Error(`The eval replay command needs a fixture path.\n\n${HELP}`);
+  }
+  const events = readReplayFixture(path.resolve(fixture));
+  printReplaySummary(await replayRecording(events));
+}
+
+/**
  * Reads and validates the options of the `eval run` command.
  *
  * @param config - The configuration the command works with.
@@ -540,6 +589,10 @@ export async function runEvalCommand(
   flags: Record<string, string | boolean>,
   args: readonly string[],
 ): Promise<void> {
+  if (args[1] === "replay") {
+    await runReplayCommand(args);
+    return;
+  }
   const options = evalCommandOptions(config, flags, args);
   const driver = await driverNamed(options.driverName);
   const summary = await runEval({
