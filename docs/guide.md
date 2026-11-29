@@ -77,6 +77,7 @@ npm run gate          # 全部质量门禁
 | MCP 路径     | `--path`   | `WAGVOBOT_PATH`               | `/mcp`                      |
 | 配置目录     | `--config` | `WAGVOBOT_CONFIG_DIR`         | `~/.wagvobot`               |
 | 用户配置文件 | —          | —                             | 配置目录里的 `config.json`  |
+| 实验 profile | —          | —                             | 配置目录里的 `profiles/`    |
 | 探测证据目录 | —          | `WAGVOBOT_PROBE_EVIDENCE_DIR` | `<临时目录>/wagvobot-probe` |
 | 探测 scratch | —          | `WAGVOBOT_PROBE_SCRATCH_DIR`  | `<临时目录>`                |
 
@@ -98,11 +99,14 @@ npm run gate          # 全部质量门禁
 }
 ```
 
+实验 profile 放在配置目录的 `profiles/<名字>.json`，用来在不改代码的情况下换掉 agent 看到的文本：`prompts` 里的 `rootOpening`、`childOpening`、`taskWrapper`、`resumeDigest`、`wakeUp`，`tools.descriptions` 按工具名覆盖说明，`tools.disable` 隐藏工具，另有 `rules` 和 `coordination`。profile 里没写的文本沿用内置默认值；没写 `prompts.rootOpening` 时，`config.json` 的 `team.instructions` 仍然生效。profile 不携带启动命令：`launch`、`argv`、`command` 之类的字段会被忽略，自定义 agent 的启动命令只从 `config.json` 的 `agents` 读。常规运行只读配置目录里的 `profiles/`，仓库里的 profile 不生效；评估运行用 `wagvobot eval run --profile <文件>` 按显式路径加载一个仓库里的 profile。每份轨迹的 `session.created` 和评估清单都记着 profile 的哈希。
+
 配置目录里是：
 
 ```
 <config>/
 ├── config.json            # 用户配置文件（可选）
+├── profiles/<name>.json   # 实验 profile（可选）
 ├── wagvobot-<port>.pid
 ├── wagvobot-<port>.log
 ├── probes/<kind>.json

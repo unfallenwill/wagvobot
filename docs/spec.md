@@ -2,13 +2,16 @@
 
 > **状态**：草案，待评审。
 > **日期**：2026-11-28。
-> **修订**：5（2026-11-29）。修订 1 为初版；修订 2 加入指向重构设计
+> **修订**：6（2026-11-30）。修订 1 为初版；修订 2 加入指向重构设计
 > `docs/refactor.md` 的说明和受影响条目的清单（1.1）；修订 3 按设计 S-2
 > 补全 FR-L-2 的事件表和 NFR-8 的轨迹完整性规则；修订 4 按设计 S-4 加入
 > 无人值守模式（FR-P-3、FR-P-8、FR-P-9）、`eval` 子命令（FR-X-2）、
-> NFR-2 的边界说明，以及评估运行的 FR-E-1 到 FR-E-3 和 FR-E-7；本修订按
+> NFR-2 的边界说明，以及评估运行的 FR-E-1 到 FR-E-3 和 FR-E-7；修订 5 按
 > 设计 S-5 写明状态是事件日志的折叠、快照是缓存的投影（FR-L-3）、恢复就是
-> 折叠日志（FR-L-8、FR-L-9），以及邮件逐封记录、强杀之后未读仍在（FR-C-3）。
+> 折叠日志（FR-L-8、FR-L-9），以及邮件逐封记录、强杀之后未读仍在（FR-C-3）；
+> 本修订按设计 S-8 加入实验 profile：配置目录里的 `profiles/`、profile 的
+> 字段、开场说明和工具说明可由 profile 决定，以及 profile 不携带启动命令
+> （FR-X-1、FR-G-6）。
 > **来源**：同日的需求访谈，共五轮、19 个问题；另有实现提交后的一条指示（D-20）。每条决定出自哪一问，见附录 A。
 
 ## English summary
@@ -719,7 +722,7 @@ A-25】。
 **FR-G-5 工具说明。** 每个工具的说明要写清楚它返回什么、会出哪些错误、该怎么用。例如派生出来的
 agent 完成后会通知调用方，不再需要的 agent 要关闭，调用方发出的最后一条消息会显示给用户。
 
-**FR-G-6 开场说明。** root 启动时，运行时告诉它：它的路径是 `/root`，面对的是用户本人，工作目录是什么，有哪些协作工具，并发槽位和深度上限是多少。你可以在配置里追加一段话。开场说明只讲它身处什么环境、有什么工具，不规定它该怎么委派【设定
+**FR-G-6 开场说明。** root 启动时，运行时告诉它：它的路径是 `/root`，面对的是用户本人，工作目录是什么，有哪些协作工具，并发槽位和深度上限是多少。开场说明的文本可以由配置目录里的实验 profile 决定（见 FR-X-1），工具说明也可以由它覆盖；profile 没给出 root 的追加段时，`config.json` 的 `team.instructions` 仍追加到 root 的开场说明后面。开场说明只讲它身处什么环境、有什么工具，不规定它该怎么委派【设定
 A-26】。
 
 ### 6.11 agent 适配器
@@ -782,11 +785,13 @@ D-20】。它是用户级的，只从配置目录读取，不从任何仓库里�
 
 现有的环境变量 `WAGVOBOT_HOST`、`WAGVOBOT_PORT`、`WAGVOBOT_PATH` 和对应的命令行参数都保留，优先级不变。配置目录的开关是 `--config <目录>`，环境变量是 `WAGVOBOT_CONFIG_DIR`，取代了脚手架原有的 `--state-dir` 和 `WAGVOBOT_STATE_DIR`；原来单独指定配置文件路径的 `WAGVOBOT_CONFIG` 不再存在。
 
+配置目录里还可以有 `profiles/`，放实验 profile（`profiles/<名字>.json`）。profile 是可以不改代码就换的那部分：`prompts` 里的 `rootOpening`、`childOpening`、`taskWrapper`、`resumeDigest`、`wakeUp`，`tools.descriptions`（按工具名覆盖说明），`tools.disable`（隐藏工具），`rules`，以及 `coordination`。不写 `prompts.rootOpening` 时，`team.instructions` 仍是 root 开场说明的追加段；不写的其他文本沿用运行时内置的默认值。profile 是数据，不携带启动命令：自定义 agent 的启动命令只从 `config.json` 的 `agents` 读，profile 里的 `launch`、`argv`、`command` 等字段一律忽略【设定 A-33】。常规运行只读配置目录里的 `profiles/`，不读仓库里的 profile；评估运行可以用 `--profile <文件>` 按显式路径加载仓库里的 profile。profile 内容的哈希记在 `session.created` 和评估清单里，用来回答「这份轨迹出自哪一版配置」。
+
 **FR-X-2 命令行。** 现有的 `daemon`、`status`、`stop`、`serve` 保留。新增：
 
 - `wagvobot agents`：列出 agent 种类、是否安装和缓存的能力探测结果；带 `probe` 时执行探测。
 - `wagvobot sessions`：列出会话和状态。
-- `wagvobot eval run`：无人值守地跑一个评估任务并留下证据。选项是 `--task`、`--repeat`、`--parallel`、`--out` 和 `--driver`；`--driver` 默认是真实的 Codex，`scripted` 与 `fake-agent` 只是测试用的驱动缝。
+- `wagvobot eval run`：无人值守地跑一个评估任务并留下证据。选项是 `--task`、`--repeat`、`--parallel`、`--out`、`--driver` 和 `--profile`；`--driver` 默认是真实的 Codex，`scripted` 与 `fake-agent` 只是测试用的驱动缝；`--profile` 按显式路径加载一个实验 profile，常规运行不使用它。
 
 另有 `wagvobot agent-bridge`，供运行时内部使用（见 FR-G-1），你不需要直接调用。
 
