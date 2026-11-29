@@ -20,14 +20,12 @@
  */
 import type { EventRecord } from "./events.js";
 import type { EventData, EventKey } from "./kernel/events/registry.js";
-import type { KernelEvent } from "./kernel/event.js";
 import {
-  addChannel,
   addSubscription,
   applyBoardEvent,
-  applyLegacySummary,
   emptyBoard,
   isValidChannelName as kernelIsValidChannelName,
+  rebuildBoardState,
   removeSubscription,
   storePost as kernelStorePost,
   type BoardState,
@@ -244,6 +242,8 @@ export interface BoardOptions {
   readonly sink?: BoardEventSink;
   /** The clock the time of a post comes from. */
   readonly clock?: Clock;
+  /** The kernel state to read and fold; a fresh one by default. */
+  readonly state?: BoardState;
 }
 
 /**
@@ -347,16 +347,6 @@ function fieldOf(
 }
 
 /**
- * The author field of an event: an agent path, or nothing for the user.
- *
- * @param author - The author of a post.
- * @returns The agent the event is about, or undefined for the user.
- */
-function eventAgent(author: string): string | undefined {
-  return author === "user" ? undefined : author;
-}
-
-/**
  * One page of a list, cut at a cursor (FR-B-5, A-22).
  *
  * @template T - The kind of item the page holds.
@@ -419,9 +409,166 @@ function readLimit(limit: number | undefined): number {
 /**
  * The message board of one session (FR-B-1..FR-B-7).
  */
+/**
+ * Checks and trims the body of a post.
+ *
+ * @param body - The body the caller handed in.
+ * @returns The body in force.
+ * @throws BoardError when the body is empty or too long.
+ */
+export function validPostBody(body: string): string {
+  const trimmed = body.trim();
+  if (trimmed.length === 0) {
+    throw new BoardError("empty_body", "A post needs a body.");
+  }
+  if (Buffer.byteLength(trimmed, "utf-8") > MAX_POST_BYTES) {
+    throw new BoardError(
+      "post_too_long",
+      `A post may hold at most ${MAX_POST_BYTES} bytes.`,
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * The channel and the thread a post goes to.
+ *
+ * @param state - The board to read.
+ * @param input - What to post.
+ * @returns The channel and the thread of the post.
+ * @throws BoardError when the target is missing or does not exist.
+ */
+export function resolvePostTarget(
+  state: BoardState,
+  input: BoardPostInput,
+): PostTarget {
+  if (input.thread !== undefined) {
+    const root = state.posts.get(input.thread);
+    const thread = state.threads.get(input.thread);
+    if (!root || !thread) {
+      throw new BoardError(
+        "no_thread",
+        `There is no thread with the number ${input.thread}.`,
+      );
+    }
+    return { channel: root.channel, thread: thread.root };
+  }
+  if (input.channel === undefined) {
+    throw new BoardError(
+      "no_target",
+      "Name a channel for a new thread or a thread to reply in.",
+    );
+  }
+  if (!state.channels.has(input.channel)) {
+    throw new BoardError(
+      "no_channel",
+      `There is no channel called ${input.channel}.`,
+    );
+  }
+  return { channel: input.channel, thread: 0 };
+}
+
+/**
+ * Cleans the list of agents a post names.
+ *
+ * @param mentions - The agents the caller named.
+ * @param author - The author of the post, which is never notified of it.
+ * @returns The agents to notify once, in the order they were named.
+ */
+export function validMentions(
+  mentions: readonly string[] | undefined,
+  author: string,
+): readonly string[] {
+  const unique = new Set<string>();
+  for (const mention of mentions ?? []) {
+    const path = mention.trim();
+    if (path.length === 0 || path === author) continue;
+    unique.add(path);
+  }
+  return [...unique];
+}
+
+/**
+ * Builds the post a caller wants to write, without writing it.
+ *
+ * @param state - The board to read.
+ * @param input - What to post.
+ * @param time - When the post is written.
+ * @returns The post with its number and its time.
+ */
+export function composePost(
+  state: BoardState,
+  input: BoardPostInput,
+  time: string,
+): BoardPost {
+  const body = validPostBody(input.body);
+  const target = resolvePostTarget(state, input);
+  const id = state.counter + 1;
+  const thread = target.thread === 0 ? id : target.thread;
+  return {
+    id,
+    channel: target.channel,
+    thread,
+    author: input.author,
+    time,
+    body,
+    mentions: validMentions(input.mentions, input.author),
+    ...(input.system === true ? { system: true } : {}),
+    ...(input.sourceSeq === undefined ? {} : { sourceSeq: input.sourceSeq }),
+  };
+}
+
+/**
+ * The event data of a post.
+ *
+ * @param post - The post to record.
+ * @returns What the `board.post_created` event carries.
+ */
+export function postEventData(
+  post: BoardPost,
+): EventData<"board.post_created"> {
+  return {
+    post: post.id,
+    channel: post.channel,
+    thread: post.thread,
+    author: post.author,
+    time: post.time,
+    body: post.body,
+    mentions: post.mentions,
+    ...(post.system === true ? { system: true } : {}),
+    ...(post.sourceSeq === undefined ? {} : { sourceSeq: post.sourceSeq }),
+  };
+}
+
+/**
+ * The agents a post is to be told to (FR-B-4).
+ *
+ * @param state - The board after the post was folded.
+ * @param post - The post that was written.
+ * @returns The canonical paths of the agents, without the author.
+ */
+export function notifiedOf(
+  state: BoardState,
+  post: BoardPost,
+): readonly string[] {
+  if (post.system) return [];
+  const recipient = new Set<string>();
+  const isRoot = post.thread === post.id;
+  for (const [agentPath, subscription] of state.subscriptions) {
+    const follows = isRoot
+      ? subscription.channels.has(post.channel)
+      : subscription.threads.has(post.thread);
+    if (follows) recipient.add(agentPath);
+  }
+  for (const mention of post.mentions) recipient.add(mention);
+  recipient.delete(post.author);
+  recipient.delete("user");
+  return [...recipient];
+}
+
 export class Board {
   /** The folded state of the board. */
-  readonly #state: BoardState = emptyBoard();
+  readonly #state: BoardState;
   /** Where the events go, when the board writes them. */
   readonly #sink: BoardEventSink | undefined;
   /** The clock the time of a post comes from. */
@@ -439,6 +586,7 @@ export class Board {
   constructor(options: BoardOptions = {}) {
     this.#sink = options.sink;
     this.#clock = options.clock ?? systemClock;
+    this.#state = options.state ?? emptyBoard();
   }
 
   /**
@@ -462,46 +610,15 @@ export class Board {
   /**
    * Creates the channels every session starts with (FR-B-3, A-5).
    *
-   * @param record - Whether the creation goes into the event log. A replay
-   *   passes false, because the default channels are implicit.
+   * The creation is implicit in a rebuilt board, because the default channels
+   * need no event of their own; the live session writes their events through
+   * its `openDefaultChannels` method.
    */
-  ensureDefaults(record = false): void {
+  ensureDefaults(): void {
     for (const name of DEFAULT_CHANNELS) {
       if (this.#state.channels.has(name)) continue;
-      if (record) {
-        this.#writeChannel(name, undefined, true);
-      } else {
-        this.#state.channels.set(name, { name, createdAt: this.#timestamp() });
-      }
+      this.#state.channels.set(name, { name, createdAt: this.#timestamp() });
     }
-  }
-
-  /**
-   * Creates a channel.
-   *
-   * The event is written first and the channel is added from it, so the live
-   * board and a restart fold the same event (FR-K-2, S-5).
-   *
-   * @param name - The name a channel is known by: lowercase letters, digits,
-   *   underscores and dashes, at most 64 of them.
-   * @param author - The canonical path of the creator, or `user`.
-   * @returns The channel that was created.
-   * @throws BoardError when the name is not valid or the channel exists.
-   */
-  createChannel(name: string, author: string): BoardChannelState {
-    if (!isValidChannelName(name)) {
-      throw new BoardError(
-        "invalid_channel_name",
-        `A channel name may only hold lowercase letters, digits, underscores and dashes, at most 64 of them: ${name}`,
-      );
-    }
-    if (this.#state.channels.has(name)) {
-      throw new BoardError(
-        "channel_exists",
-        `There already is a channel called ${name}.`,
-      );
-    }
-    return this.#writeChannel(name, eventAgent(author), false);
   }
 
   /**
@@ -516,13 +633,10 @@ export class Board {
    * @throws BoardError when the body or the target is not valid.
    */
   post(input: BoardPostInput): BoardPostOutcome {
-    const body = this.#validBody(input.body);
-    const target = this.#resolveTarget(input);
-    const post = this.#buildPost(input, body, target);
+    const post = composePost(this.#state, input, this.#timestamp());
     this.#recordPost(post);
     const stored = this.#state.posts.get(post.id) ?? post;
-    const notified = this.#recipients(stored, stored.thread === stored.id);
-    return { post: stored, notified };
+    return { post: stored, notified: notifiedOf(this.#state, stored) };
   }
 
   /**
@@ -571,15 +685,6 @@ export class Board {
    */
   apply(event: EventRecord): void {
     applyBoardEvent(this.#state, event);
-  }
-
-  /**
-   * Folds one legacy runtime summary into the board (FR-B-3).
-   *
-   * @param event - The event to read.
-   */
-  applyLegacy(event: KernelEvent): void {
-    applyLegacySummary(this.#state, event);
   }
 
   /**
@@ -775,129 +880,19 @@ export class Board {
   }
 
   /**
-   * Creates a channel and records it (FR-B-7).
+   * The current time, as the board stamps it.
    *
-   * @param name - The name of the channel.
-   * @param agent - The agent the event is about, when there is one.
-   * @param isDefault - Whether the channel is one every session starts with.
-   * @returns The channel that was created.
+   * @returns The time in the format the events carry.
    */
-  #writeChannel(
-    name: string,
-    agent: string | undefined,
-    isDefault: boolean,
-  ): BoardChannelState {
-    const createdAt = this.#timestamp();
-    this.#sink?.append("board.channel_created", agent, {
-      name,
-      createdAt,
-      ...(isDefault ? { default: true } : {}),
-    });
-    addChannel(this.#state, name, createdAt);
-    return { name, createdAt };
-  }
-
-  /**
-   * Checks and trims the body of a post.
-   *
-   * @param body - The body the caller handed in.
-   * @returns The body in force.
-   * @throws BoardError when the body is empty or too long.
-   */
-  #validBody(body: string): string {
-    const trimmed = body.trim();
-    if (trimmed.length === 0) {
-      throw new BoardError("empty_body", "A post needs a body.");
-    }
-    if (Buffer.byteLength(trimmed, "utf-8") > MAX_POST_BYTES) {
-      throw new BoardError(
-        "post_too_long",
-        `A post may hold at most ${MAX_POST_BYTES} bytes.`,
-      );
-    }
-    return trimmed;
-  }
-
-  /**
-   * The channel and the thread a post goes to.
-   *
-   * @param input - What to post.
-   * @returns The channel and the thread of the post.
-   * @throws BoardError when the target is missing or does not exist.
-   */
-  #resolveTarget(input: BoardPostInput): PostTarget {
-    if (input.thread !== undefined) {
-      const root = this.#state.posts.get(input.thread);
-      const thread = this.#state.threads.get(input.thread);
-      if (!root || !thread) {
-        throw new BoardError(
-          "no_thread",
-          `There is no thread with the number ${input.thread}.`,
-        );
-      }
-      return { channel: root.channel, thread: thread.root };
-    }
-    if (input.channel === undefined) {
-      throw new BoardError(
-        "no_target",
-        "Name a channel for a new thread or a thread to reply in.",
-      );
-    }
-    this.#requireChannel(input.channel);
-    return { channel: input.channel, thread: 0 };
-  }
-
-  /**
-   * Builds the post, giving a new thread its own number.
-   *
-   * @param input - What to post.
-   * @param body - The body in force.
-   * @param target - Where the post goes: its channel and, for a reply, the
-   *   thread it belongs to.
-   * @returns The post with its number and its time.
-   */
-  #buildPost(
-    input: BoardPostInput,
-    body: string,
-    target: PostTarget,
-  ): BoardPost {
-    const id = this.#state.counter + 1;
-    const thread = target.thread === 0 ? id : target.thread;
-    return {
-      id,
-      channel: target.channel,
-      thread,
-      author: input.author,
-      time: this.#timestamp(),
-      body,
-      mentions: this.#validMentions(input.mentions, input.author),
-      ...(input.system === true ? { system: true } : {}),
-      ...(input.sourceSeq === undefined ? {} : { sourceSeq: input.sourceSeq }),
-    };
-  }
-
-  /**
-   * Cleans the list of agents a post names.
-   *
-   * @param mentions - The agents the caller named.
-   * @param author - The author of the post, which is never notified of it.
-   * @returns The agents to notify once, in the order they were named.
-   */
-  #validMentions(
-    mentions: readonly string[] | undefined,
-    author: string,
-  ): readonly string[] {
-    const unique = new Set<string>();
-    for (const mention of mentions ?? []) {
-      const path = mention.trim();
-      if (path.length === 0 || path === author) continue;
-      unique.add(path);
-    }
-    return [...unique];
+  timestampNow(): string {
+    return this.#timestamp();
   }
 
   /**
    * Stores a post and its place in its thread.
+   *
+   * The live path writes the `board.post_created` event through the session's
+   * seam; this stores the post for the tests that drive the board directly.
    *
    * @param post - The post to store.
    */
@@ -906,50 +901,12 @@ export class Board {
   }
 
   /**
-   * Records a post in the event log and folds it back (FR-B-7, FR-K-2).
+   * Stores a post the caller built.
    *
-   * @param post - The post to record.
+   * @param post - The post to store.
    */
   #recordPost(post: BoardPost): void {
-    const event = this.#sink?.append(
-      "board.post_created",
-      eventAgent(post.author),
-      {
-        post: post.id,
-        channel: post.channel,
-        thread: post.thread,
-        author: post.author,
-        time: post.time,
-        body: post.body,
-        mentions: post.mentions,
-        ...(post.system === true ? { system: true } : {}),
-        ...(post.sourceSeq === undefined ? {} : { sourceSeq: post.sourceSeq }),
-      },
-    );
-    if (event) applyBoardEvent(this.#state, event);
-    else kernelStorePost(this.#state, post);
-  }
-
-  /**
-   * The agents a post is to be told to (FR-B-4).
-   *
-   * @param post - The post that was written.
-   * @param isRoot - Whether the post starts a thread.
-   * @returns The canonical paths of the agents, without the author.
-   */
-  #recipients(post: BoardPost, isRoot: boolean): readonly string[] {
-    if (post.system) return [];
-    const recipient = new Set<string>();
-    for (const [agentPath, subscription] of this.#state.subscriptions) {
-      const follows = isRoot
-        ? subscription.channels.has(post.channel)
-        : subscription.threads.has(post.thread);
-      if (follows) recipient.add(agentPath);
-    }
-    for (const mention of post.mentions) recipient.add(mention);
-    recipient.delete(post.author);
-    recipient.delete("user");
-    return [...recipient];
+    kernelStorePost(this.#state, post);
   }
 
   /**
@@ -1086,8 +1043,7 @@ export function rebuildBoard(
   session: BoardOwner,
   events: readonly EventRecord[],
 ): void {
-  const board = session.board;
-  board.ensureDefaults(false);
-  for (const event of events) board.apply(event);
-  for (const event of events) board.applyLegacy(event);
+  // The fold itself lives in the kernel; this adapter only reads the state
+  // object the runtime view shares with it.
+  rebuildBoardState(session.board.state, events, session.board.timestampNow());
 }

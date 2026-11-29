@@ -104,3 +104,13 @@ describe("the mailbox", () => {
     expect(mailbox.unreadCount).toBe(1);
   });
 });
+
+describe("a wait that is already satisfied", () => {
+  it("returns at once and lets the caller drop it", () => {
+    const mailbox = new Mailbox("/root");
+    mailbox.post("task", {}, false);
+    const arrival = mailbox.waitForArrival();
+    arrival.cancel();
+    expect(mailbox.unreadCount).toBe(1);
+  });
+});

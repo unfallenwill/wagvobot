@@ -16,9 +16,7 @@
  */
 import { systemClock } from "./port-defaults/index.js";
 import type { Clock } from "./ports/clock.js";
-import type { KernelEvent } from "./kernel/event.js";
 import {
-  applyMailboxEvent,
   type MailItem,
   type MailboxState,
   type MailKind,
@@ -77,21 +75,27 @@ export class Mailbox {
   /** The canonical path of the owner. */
   readonly path: string;
   /** The folded state of the mailbox. */
-  readonly #state: MailboxState = { unread: [], counter: 0 };
+  readonly #state: MailboxState;
   /** The waits for the next piece of mail. */
   readonly #waiters = new Set<() => void>();
   /** The clock the arrival time of a piece of mail comes from. */
   readonly #clock: Clock;
 
   /**
-   * Builds the mailbox of an agent.
+   * Builds a view of a mailbox.
    *
    * @param path - The canonical path of the owner.
    * @param clock - The clock the arrival time of a piece of mail comes from.
+   * @param state - The kernel state to read and fold; a fresh one by default.
    */
-  constructor(path: string, clock: Clock = systemClock) {
+  constructor(
+    path: string,
+    clock: Clock = systemClock,
+    state: MailboxState = { unread: [], counter: 0 },
+  ) {
     this.path = path;
     this.#clock = clock;
+    this.#state = state;
   }
 
   /**
@@ -180,17 +184,8 @@ export class Mailbox {
     const stored: MailItem = { ...item, read: false };
     this.#state.counter = Math.max(this.#state.counter, stored.id);
     this.#state.unread.push(stored);
-    this.#notifyArrival();
+    this.notify();
     return stored;
-  }
-
-  /**
-   * Folds one mail event into this mailbox (FR-K-2, S-5).
-   *
-   * @param event - The event to read.
-   */
-  apply(event: KernelEvent): void {
-    if (applyMailboxEvent(this.#state, event)) this.#notifyArrival();
   }
 
   /**
@@ -223,7 +218,7 @@ export class Mailbox {
   /**
    * Wakes every wait that is still waiting.
    */
-  #notifyArrival(): void {
+  notify(): void {
     const waiters = [...this.#waiters];
     this.#waiters.clear();
     for (const waiter of waiters) waiter();

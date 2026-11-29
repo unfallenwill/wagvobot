@@ -72,8 +72,8 @@ describe("the snapshot of a session", () => {
 
     const snapshot = buildSessionSnapshot(session.metadata, session);
 
-    expect(snapshot.session).toBe(session.metadata);
-    expect(snapshot.session.pendingCount).toBe(0);
+    expect(snapshot.session).toEqual(session.metadata);
+    expect(snapshot.session.pendingCount).toBe(1);
     expect(snapshot.agents.map((agent) => agent.path)).toEqual([
       "/root",
       child.path,

@@ -448,3 +448,27 @@ export function applyLegacySummary(
     sourceSeq: event.seq,
   });
 }
+
+/**
+ * Rebuilds a board from its event log (FR-B-7, FR-L-8).
+ *
+ * The default channels come first, then the board events, then the legacy
+ * runtime summaries an older daemon recorded as ordinary events. This is the
+ * one rebuild both the live fold and the recovery use.
+ *
+ * @param state - The board to change.
+ * @param events - The events of the session, in order.
+ * @param createdAt - When a default channel is dated when it is new.
+ */
+export function rebuildBoardState(
+  state: BoardState,
+  events: readonly KernelEvent[],
+  createdAt: string,
+): void {
+  for (const name of DEFAULT_CHANNELS) {
+    if (state.channels.has(name)) continue;
+    state.channels.set(name, { name, createdAt });
+  }
+  for (const event of events) applyBoardEvent(state, event);
+  for (const event of events) applyLegacySummary(state, event);
+}

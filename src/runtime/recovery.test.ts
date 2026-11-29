@@ -70,6 +70,32 @@ describe("the edges of the recovery", () => {
     });
   });
 
+  it("keeps the optional markers a log carries", () => {
+    const directory = scratch();
+    const state = createRuntimeState({ configDir: directory });
+    const sessionDir = path.join(state.sessions.directory, "s-markers");
+    const log = new EventLog(sessionDir);
+    log.append("session.created", undefined, {
+      workspace: "/tmp",
+      agentKind: "codex",
+      title: "t",
+      branch: "main",
+    });
+    log.append("agent.unmanaged", "/root", { reason: "no rules" });
+    log.append("session.state", undefined, { state: "error", error: "boom" });
+    log.append("agent.resumed", "/root", { mode: "fresh" });
+    log.close();
+    writeSnapshot(sessionDir, metadata("s-markers", "idle"));
+
+    expect(recoverState(state).restored).toBe(1);
+    const restored = state.sessions.get("s-markers");
+    expect(restored?.metadata.branch).toBe("main");
+    expect(restored?.metadata.error).toBe("boom");
+    expect(restored?.metadata.unmanaged).toBe(true);
+    expect(restored?.metadata.unmanagedReason).toBe("no rules");
+    expect(restored?.metadata.resumeMode).toBe("fresh");
+  });
+
   it("rebuilds a tree from the events and drops what it cannot use", () => {
     const directory = scratch();
     const state = createRuntimeState({ configDir: directory });

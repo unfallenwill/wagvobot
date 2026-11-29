@@ -754,7 +754,9 @@ describe("the edges of continuing a session", () => {
       agentKind: "codex",
       workspace: directory,
     });
-    session.metadata = { ...session.metadata, interrupted: true };
+    session.apply(
+      session.log.append("daemon.stopped", undefined, { reason: "test" }),
+    );
 
     const outcome = await state.sessions.resume(session.id);
 
@@ -802,7 +804,9 @@ describe("the edges of continuing a session", () => {
         throw new Error("the root cannot start");
       },
     });
-    session.metadata = { ...session.metadata, interrupted: true };
+    session.apply(
+      session.log.append("daemon.stopped", undefined, { reason: "test" }),
+    );
 
     const answer = await new RuntimeFacade(state).sessionResume(session.id);
 
@@ -828,7 +832,9 @@ describe("the edges of continuing a session", () => {
         close: async () => undefined,
       }),
     });
-    session.metadata = { ...session.metadata, interrupted: true };
+    session.apply(
+      session.log.append("daemon.stopped", undefined, { reason: "test" }),
+    );
 
     const answer = await new RuntimeFacade(state).sessionSend(
       session.id,
@@ -1039,12 +1045,21 @@ describe("the accounting across a restart (FR-R-3, FR-R-4)", () => {
       agentKind: "codex",
       workspace: directory,
     });
-    created.recordUsage("/root", { used: 30, size: 100, cost: 0.1 });
+    // The accounting is written to the snapshot only, so the log carries no
+    // `agent.usage` event and the snapshot is the seed the recovery uses.
+    created.tracker.recordUsage("/root", {
+      used: 30,
+      size: 100,
+      cost: 0.1,
+    });
     created.writeSnapshot();
 
     const second = createRuntimeState({ configDir: directory });
     recoverState(second);
     const restored = second.sessions.get(created.id);
+    expect(
+      created.log.readAll().some((event) => event.type === "agent.usage"),
+    ).toBe(false);
     expect(restored?.tracker.totals).toEqual({
       tokens: 30,
       cost: 0.1,

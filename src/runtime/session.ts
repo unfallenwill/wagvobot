@@ -31,12 +31,17 @@ import {
 import {
   Board,
   BoardError,
+  DEFAULT_CHANNELS,
+  composePost,
+  isValidChannelName,
+  notifiedOf,
+  postEventData,
   previewOf,
   type BoardChannelState,
   type BoardPostInput,
   type BoardPostOutcome,
 } from "./board.js";
-import { DecisionQueue } from "./decisions.js";
+import { DecisionQueue, type PendingAnswer } from "./decisions.js";
 import { LimitTracker } from "./limits.js";
 import {
   MAIL_RULES,
@@ -48,9 +53,21 @@ import {
   AgentTree,
   ALIVE_STATUSES,
   checkAdmission,
+  recordWorktree,
+  removeWorktree as removeTreeWorktree,
   ROOT_PATH,
   type AgentNode,
 } from "./tree.js";
+import {
+  apply as applyKernel,
+  emptyKernelState,
+  type KernelState,
+} from "./kernel/reduce.js";
+import {
+  applyLegacyUnread as applyLegacyUnreadKernel,
+  mailboxOf,
+} from "./kernel/mailbox.js";
+import type { SessionStateData } from "./kernel/session.js";
 import { runGitSync } from "./git-environment.js";
 import { systemClock, systemRandom } from "./port-defaults/index.js";
 import type { Clock, TimerHandle } from "./ports/clock.js";
@@ -254,10 +271,14 @@ export interface GlobalAdmission {
 export class Session {
   /** The identifier the session is known by. */
   readonly id: string;
+  /** The state the event log folds to; the only state the session holds. */
+  readonly #state: KernelState;
+  /** The metadata the snapshot seeded, for the fields an older log omits. */
+  readonly #metadataSeed: SessionMetadata;
   /** The tree of the agents. */
   readonly tree: AgentTree;
-  /** The mailboxes of the agents, by their canonical path. */
-  readonly mailboxes = new Map<string, Mailbox>();
+  /** The views of the mailboxes, by their canonical path. */
+  readonly #mailboxViews = new Map<string, Mailbox>();
   /** The limits and the usage of the session. */
   readonly tracker: LimitTracker;
   /** The event log of the session. */
@@ -268,10 +289,127 @@ export class Session {
   readonly decisions: DecisionQueue;
   /** The layer that starts the agents of this session. */
   readonly starter: AgentStarter | undefined;
-  /** What the interface shows about the session. */
-  metadata: SessionMetadata;
-  /** The worktrees the agents of the session work in. */
-  readonly worktrees: WorktreeInfo[] = [];
+  /** The handles of the running agents, by their canonical path. */
+  readonly handles = new Map<string, AgentHandle>();
+  /** When each agent last did something, for the idle unload (FR-R-6). */
+  readonly lastActivity = new Map<string, number>();
+  /** The clock of every timestamp of the session. */
+  readonly #clock: Clock;
+  /** The clock as a plain function, for the idle unload. */
+  readonly #now: () => number;
+  /** How many agent processes the whole daemon runs (A-1). */
+  readonly #globalAlive: () => number;
+  /** How many agent processes the whole daemon may run (A-1). */
+  readonly #globalLimit: () => number;
+
+  /**
+   * Builds a session.
+   *
+   * The state is built from the kernel's empty state, or is the state a
+   * recovery already folded from the log. The view objects share that state,
+   * so the fold and the views never hold two copies.
+   *
+   * @param id - The identifier the session is known by.
+   * @param metadata - What the interface shows about it.
+   * @param log - Where the events of the session are written.
+   * @param limits - The limits it starts with.
+   * @param starter - The layer that starts the agents, when there is one.
+   * @param clock - The clock every timestamp of the session comes from.
+   * @param global - The process counts of the whole daemon (A-1).
+   * @param state - The folded state a recovery passes; empty otherwise.
+   */
+  constructor(
+    id: string,
+    metadata: SessionMetadata,
+    log: EventLog,
+    limits: Limits,
+    starter?: AgentStarter,
+    clock: Clock = systemClock,
+    global: GlobalAdmission = {
+      alive: () => 0,
+      limit: () => Number.POSITIVE_INFINITY,
+    },
+    state?: KernelState,
+  ) {
+    this.id = id;
+    this.#metadataSeed = metadata;
+    this.log = log;
+    this.#clock = clock;
+    this.#state = state ?? emptyKernelState(limits);
+    this.tree = new AgentTree(clock, this.#state.tree);
+    this.board = new Board({
+      sink: log,
+      clock,
+      state: this.#state.board,
+    });
+    this.tracker = new LimitTracker(
+      limits,
+      () => clock.now(),
+      this.#state.usage,
+    );
+    this.decisions = new DecisionQueue(clock, this.#state.decisions);
+    this.starter = starter;
+    this.#now = () => clock.now();
+    this.#globalAlive = global.alive;
+    this.#globalLimit = global.limit;
+    mailboxOf(this.#state.mailboxes, ROOT_PATH);
+  }
+
+  /**
+   * What the interface shows about the session.
+   *
+   * It is a projection of the folded state: a restart and a live session
+   * derive it the same way, and it is not itself mutable.
+   *
+   * @returns The fields the interface shows.
+   */
+  get metadata(): SessionMetadata {
+    const session = this.#state.session;
+    return {
+      ...baseMetadata(
+        this.id,
+        session,
+        this.#metadataSeed,
+        this.#state.decisions.items.size,
+        this.tracker.activeTimeMs,
+        this.usageReport(),
+      ),
+      ...markerMetadata(session),
+    };
+  }
+
+  /**
+   * The worktrees the agents of the session work in (FR-W-2, FR-W-5).
+   *
+   * It is a projection of the worktrees the tree folds, with the session
+   * facts the worktree events do not carry.
+   *
+   * @returns The worktrees, in the order they were recorded.
+   */
+  get worktrees(): readonly WorktreeInfo[] {
+    const workspace = this.#state.session.workspace;
+    return this.#state.tree.worktrees.map((tree) => ({
+      branch: tree.branch,
+      path: tree.path,
+      taskName: tree.path.split("/").pop() ?? "agent",
+      sessionId: this.id,
+      workspace,
+    }));
+  }
+
+  /**
+   * The mailboxes of the agents, by their canonical path.
+   *
+   * It is a read-only projection of the mailboxes the log folds.
+   *
+   * @returns The views of the mailboxes.
+   */
+  get mailboxes(): ReadonlyMap<string, Mailbox> {
+    for (const agentPath of this.#state.mailboxes.keys()) {
+      this.#mailboxView(agentPath);
+    }
+    return this.#mailboxViews;
+  }
 
   /**
    * Records a worktree the session's agents work in (FR-W-2, FR-W-5).
@@ -282,11 +420,7 @@ export class Session {
    * @param worktree - The worktree that was created.
    */
   addWorktree(worktree: WorktreeInfo): void {
-    const known = this.worktrees.findIndex(
-      (tree) => tree.path === worktree.path,
-    );
-    if (known === -1) this.worktrees.push(worktree);
-    else this.worktrees[known] = worktree;
+    recordWorktree(this.#state.tree, worktree.branch, worktree.path);
   }
 
   /**
@@ -305,119 +439,22 @@ export class Session {
    * @param worktreePath - Where the worktree lived.
    */
   removeWorktree(worktreePath: string): void {
-    const found = this.worktrees.findIndex(
-      (tree) => tree.path === worktreePath,
-    );
-    if (found !== -1) this.worktrees.splice(found, 1);
-  }
-  /** The handles of the running agents, by their canonical path. */
-  readonly handles = new Map<string, AgentHandle>();
-  /** When each agent last did something, for the idle unload (FR-R-6). */
-  readonly lastActivity = new Map<string, number>();
-  /** The clock of every timestamp of the session. */
-  readonly #clock: Clock;
-  /** The clock as a plain function, for the idle unload. */
-  readonly #now: () => number;
-  /** How many agent processes the whole daemon runs (A-1). */
-  readonly #globalAlive: () => number;
-  /** How many agent processes the whole daemon may run (A-1). */
-  readonly #globalLimit: () => number;
-
-  /**
-   * Builds a session.
-   *
-   * @param id - The identifier the session is known by.
-   * @param metadata - What the interface shows about it.
-   * @param log - Where the events of the session are written.
-   * @param limits - The limits it starts with.
-   * @param starter - The layer that starts the agents, when there is one.
-   * @param clock - The clock every timestamp of the session comes from.
-   * @param global - The process counts of the whole daemon (A-1).
-   */
-  constructor(
-    id: string,
-    metadata: SessionMetadata,
-    log: EventLog,
-    limits: Limits,
-    starter?: AgentStarter,
-    clock: Clock = systemClock,
-    global: GlobalAdmission = {
-      alive: () => 0,
-      limit: () => Number.POSITIVE_INFINITY,
-    },
-  ) {
-    this.id = id;
-    this.metadata = metadata;
-    this.log = log;
-    this.#clock = clock;
-    this.tree = new AgentTree(clock);
-    this.board = new Board({ sink: log, clock });
-    this.tracker = new LimitTracker(limits, () => clock.now());
-    this.decisions = new DecisionQueue(clock);
-    this.starter = starter;
-    this.#now = () => clock.now();
-    this.#globalAlive = global.alive;
-    this.#globalLimit = global.limit;
-    this.mailboxes.set(ROOT_PATH, new Mailbox(ROOT_PATH, clock));
+    removeTreeWorktree(this.#state.tree, worktreePath);
   }
 
   /**
    * Folds one event of the log into the live state (FR-K-2, S-5).
    *
-   * The live path appends an event and then calls this, and a restart calls it
-   * for every event of the log, so the two paths reach the same state through
-   * the same functions.
+   * This is the one runtime seam: the live path appends an event and then
+   * calls this, and a recovery folds the log through the same kernel
+   * functions. The state belongs to the kernel; this method delegates to it
+   * and does the one runtime-only side effect, waking the waits for mail.
    *
    * @param event - The event to read.
    */
   apply(event: EventRecord): void {
-    this.tree.apply(event);
-    this.board.apply(event);
-    this.tracker.apply(event);
-    this.decisions.apply(event);
-    if (event.type === "agent.worktree") this.#applyWorktree(event);
-    if (event.type === "mail.posted" || event.type === "mail.delivered") {
-      const recipient =
-        typeof event.data.recipient === "string"
-          ? event.data.recipient
-          : event.agent;
-      if (recipient !== undefined) this.mailbox(recipient).apply(event);
-    }
-    this.#applyMetadata(event);
-  }
-
-  /**
-   * Folds a worktree event into the list of worktrees (FR-W-2, FR-W-5).
-   *
-   * @param event - The worktree event.
-   */
-  #applyWorktree(event: EventRecord): void {
-    const action = event.data.action;
-    // A refused or legacy discard leaves the directory, the branch and the
-    // changes in place, so the session keeps listing it (FR-W-5).
-    if (
-      action === "remove" ||
-      (action === "discard" && event.data.removed === true)
-    ) {
-      if (typeof event.data.path === "string") {
-        this.removeWorktree(event.data.path);
-      }
-      return;
-    }
-    if (action === "discard") return;
-    if (
-      typeof event.data.branch !== "string" ||
-      typeof event.data.path !== "string"
-    ) {
-      return;
-    }
-    this.addWorktree({
-      branch: event.data.branch,
-      path: event.data.path,
-      taskName: event.data.path.split("/").pop() ?? "agent",
-      sessionId: this.id,
-      workspace: this.metadata.workspace,
-    });
+    applyKernel(this.#state, event);
+    this.#notifyMail(event);
   }
 
   /**
@@ -430,211 +467,27 @@ export class Session {
    */
   applyLegacyUnread(event: EventRecord): void {
     if (event.type !== "mailbox.unread" || event.agent === undefined) return;
-    const kind = event.data.kind;
-    if (typeof kind !== "string" || !(kind in MAIL_RULES)) return;
-    this.mailbox(event.agent).receive({
-      id: typeof event.data.id === "number" ? event.data.id : 0,
-      kind: kind as MailKind,
-      payload: event.data.payload,
-      at: typeof event.data.at === "string" ? event.data.at : "",
-      atBoundary: false,
-      wakes: false,
-      read: false,
-    });
+    applyLegacyUnreadKernel(this.#state.mailboxes, event);
+    this.#mailboxViews.get(event.agent)?.notify();
   }
 
   /**
-   * Folds one event into the metadata (FR-L-3, S-5).
+   * Wakes the waits of a mailbox that a mail event changed.
    *
-   * @param event - The event to read.
+   * The waiters are not state: they are the promises of the calls that are
+   * blocked on the mailbox, and they stay in the runtime.
+   *
+   * @param event - The event that was folded.
    */
-  #applyMetadata(event: EventRecord): void {
-    switch (event.type) {
-      case "session.created":
-        this.#applyCreated(event);
-        return;
-      case "session.state":
-        this.#applySessionState(event);
-        return;
-      case "session.limits":
-        this.#applySessionLimits(event);
-        return;
-      case "session.paused":
-        this.#applySessionPaused(event);
-        return;
-      case "session.resumed":
-        this.#clearPause(event);
-        return;
-      case "agent.unmanaged":
-        this.#applyUnmanaged(event);
-        return;
-      case "agent.resumed":
-        this.#applyAgentResumed(event);
-        return;
-      case "daemon.started":
-        this.#applyDaemonStarted(event);
-        return;
-      case "daemon.stopped":
-        this.#applyDaemonStopped(event);
-        return;
-      default:
-        return;
+  #notifyMail(event: EventRecord): void {
+    if (event.type !== "mail.posted" && event.type !== "mail.delivered") {
+      return;
     }
-  }
-
-  /**
-   * Folds the creation event into the metadata.
-   *
-   * @param event - The creation event.
-   */
-  #applyCreated(event: EventRecord): void {
-    this.metadata = {
-      ...this.metadata,
-      state: "starting",
-      createdAt: event.ts,
-      updatedAt: event.ts,
-      title: textOf(event.data.title, this.metadata.title),
-      agentKind: textOf(event.data.agentKind, this.metadata.agentKind),
-      workspace: textOf(event.data.workspace, this.metadata.workspace),
-      gitRepository: event.data.gitRepository === true,
-      ...(typeof event.data.branch === "string"
-        ? { branch: event.data.branch }
-        : {}),
-      ...(isObject(event.data.limits)
-        ? { limits: event.data.limits as unknown as Limits }
-        : {}),
-      ...(event.data.unmanaged === true ? { unmanaged: true } : {}),
-      ...(typeof event.data.unmanagedReason === "string"
-        ? { unmanagedReason: event.data.unmanagedReason }
-        : {}),
-    };
-  }
-
-  /**
-   * Folds a state change into the metadata.
-   *
-   * @param event - What the state changed to, and why it failed.
-   */
-  #applySessionState(event: EventRecord): void {
-    const state =
-      typeof event.data.state === "string"
-        ? (event.data.state as SessionState)
-        : this.metadata.state;
-    this.metadata = {
-      ...this.metadata,
-      state,
-      updatedAt: event.ts,
-      ...(typeof event.data.error === "string"
-        ? { error: event.data.error }
-        : {}),
-    };
-  }
-
-  /**
-   * Folds a change of the limits into the metadata.
-   *
-   * @param event - The limits to put in force.
-   */
-  #applySessionLimits(event: EventRecord): void {
-    if (!isObject(event.data.limits)) return;
-    this.metadata = {
-      ...this.metadata,
-      limits: event.data.limits as unknown as Limits,
-      updatedAt: event.ts,
-    };
-  }
-
-  /**
-   * Folds a pause into the metadata.
-   *
-   * @param event - Why the session paused and what the runtime wrote.
-   */
-  #applySessionPaused(event: EventRecord): void {
-    this.metadata = {
-      ...this.metadata,
-      paused: {
-        reason:
-          typeof event.data.reason === "string"
-            ? (event.data.reason as SessionPause["reason"])
-            : "tokens",
-        since: event.ts,
-        summary:
-          typeof event.data.summary === "string" ? event.data.summary : "",
-      },
-      updatedAt: event.ts,
-    };
-  }
-
-  /**
-   * Drops the pause from the metadata.
-   *
-   * @param event - The resume that ended it.
-   */
-  #clearPause(event: EventRecord): void {
-    const { paused: _paused, ...rest } = this.metadata;
-    void _paused;
-    this.metadata = { ...rest, updatedAt: event.ts };
-  }
-
-  /**
-   * Folds the unmanaged mark into the metadata.
-   *
-   * @param event - Why the root cannot be governed.
-   */
-  #applyUnmanaged(event: EventRecord): void {
-    this.metadata = {
-      ...this.metadata,
-      unmanaged: true,
-      ...(typeof event.data.reason === "string"
-        ? { unmanagedReason: event.data.reason }
-        : {}),
-      updatedAt: event.ts,
-    };
-  }
-
-  /**
-   * Folds the resume of the root into the metadata.
-   *
-   * @param event - How the root was continued.
-   */
-  #applyAgentResumed(event: EventRecord): void {
-    this.metadata = {
-      ...this.metadata,
-      interrupted: false,
-      ...(typeof event.data.mode === "string"
-        ? { resumeMode: event.data.mode as "load" | "fresh" }
-        : {}),
-      updatedAt: event.ts,
-    };
-  }
-
-  /**
-   * Folds a recovered start into the metadata.
-   *
-   * @param event - Whether the start read the sessions again.
-   */
-  #applyDaemonStarted(event: EventRecord): void {
-    if (event.data.recovered !== true) return;
-    this.metadata = {
-      ...this.metadata,
-      interrupted: true,
-      interruptedAt: event.ts,
-      updatedAt: event.ts,
-    };
-  }
-
-  /**
-   * Folds a daemon stop into the metadata.
-   *
-   * @param event - Why the daemon stopped.
-   */
-  #applyDaemonStopped(event: EventRecord): void {
-    this.metadata = {
-      ...this.metadata,
-      interrupted: true,
-      interruptedAt: event.ts,
-      updatedAt: event.ts,
-    };
+    const recipient =
+      typeof event.data.recipient === "string"
+        ? event.data.recipient
+        : event.agent;
+    if (recipient !== undefined) this.#mailboxViews.get(recipient)?.notify();
   }
 
   /**
@@ -668,10 +521,27 @@ export class Session {
    * @returns The mailbox of the agent.
    */
   mailbox(path: string): Mailbox {
-    const known = this.mailboxes.get(path);
+    return this.#mailboxView(path);
+  }
+
+  /**
+   * The view of a mailbox, built when it is not there yet.
+   *
+   * The view shares the mailbox state the kernel folds; the waiters it holds
+   * are runtime bookkeeping and are not state.
+   *
+   * @param path - The canonical path of the agent.
+   * @returns The view of the mailbox.
+   */
+  #mailboxView(path: string): Mailbox {
+    const known = this.#mailboxViews.get(path);
     if (known) return known;
-    const created = new Mailbox(path, this.#clock);
-    this.mailboxes.set(path, created);
+    const created = new Mailbox(
+      path,
+      this.#clock,
+      mailboxOf(this.#state.mailboxes, path),
+    );
+    this.#mailboxViews.set(path, created);
     return created;
   }
 
@@ -728,8 +598,8 @@ export class Session {
     reason: string,
     cause?: number,
   ): { item: MailItem; event: EventRecord } {
-    const mailbox = this.mailbox(recipient);
-    const id = mailbox.nextId();
+    const mailboxState = mailboxOf(this.#state.mailboxes, recipient);
+    const id = mailboxState.counter + 1;
     const atBoundary = recipientBusy;
     const wakes = !recipientBusy && MAIL_RULES[kind].wakesWhenIdle;
     const event = this.log.append("mail.posted", recipient, {
@@ -743,7 +613,9 @@ export class Session {
       ...(cause === undefined ? {} : { cause }),
     });
     this.apply(event);
-    const item = mailbox.peek().find((entry) => entry.id === id);
+    const item = this.mailbox(recipient)
+      .peek()
+      .find((entry) => entry.id === id);
     if (!item)
       throw new Error(`The mail ${id} of ${recipient} was not folded.`);
     return { item, event };
@@ -759,7 +631,26 @@ export class Session {
    * @throws BoardError when the name is not valid or the channel exists.
    */
   createBoardChannel(name: string, author: string): BoardChannelState {
-    return this.board.createChannel(name, author);
+    if (!isValidChannelName(name)) {
+      throw new BoardError(
+        "invalid_channel_name",
+        `A channel name may only hold lowercase letters, digits, underscores and dashes, at most 64 of them: ${name}`,
+      );
+    }
+    if (this.#state.board.channels.has(name)) {
+      throw new BoardError(
+        "channel_exists",
+        `There already is a channel called ${name}.`,
+      );
+    }
+    const createdAt = this.#clock.timestamp();
+    const event = this.log.append(
+      "board.channel_created",
+      author === "user" ? undefined : author,
+      { name, createdAt },
+    );
+    this.apply(event);
+    return { name, createdAt };
   }
 
   /**
@@ -782,11 +673,19 @@ export class Session {
         `There is no agent at ${mention} to notify.`,
       );
     }
-    const outcome = this.board.post(input);
-    for (const agentPath of outcome.notified) {
-      this.#deliverBoardMail(agentPath, outcome.post);
+    const post = composePost(this.#state.board, input, this.#clock.timestamp());
+    const event = this.log.append(
+      "board.post_created",
+      post.author === "user" ? undefined : post.author,
+      postEventData(post),
+    );
+    this.apply(event);
+    const stored = this.#state.board.posts.get(post.id) ?? post;
+    const notified = notifiedOf(this.#state.board, stored);
+    for (const agentPath of notified) {
+      this.#deliverBoardMail(agentPath, stored);
     }
-    return outcome;
+    return { post: stored, notified };
   }
 
   /**
@@ -806,13 +705,24 @@ export class Session {
     sourceSeq?: number,
     about: string = ROOT_PATH,
   ): BoardPostOutcome["post"] {
-    return this.board.post({
-      author: about,
-      body: text,
-      channel: "runtime",
-      system: true,
-      ...(sourceSeq === undefined ? {} : { sourceSeq }),
-    }).post;
+    const post = composePost(
+      this.#state.board,
+      {
+        author: about,
+        body: text,
+        channel: "runtime",
+        system: true,
+        ...(sourceSeq === undefined ? {} : { sourceSeq }),
+      },
+      this.#clock.timestamp(),
+    );
+    const event = this.log.append(
+      "board.post_created",
+      post.author === "user" ? undefined : post.author,
+      postEventData(post),
+    );
+    this.apply(event);
+    return this.#state.board.posts.get(post.id) ?? post;
   }
 
   /**
@@ -908,7 +818,12 @@ export class Session {
    * @returns Whether the report paused the session.
    */
   recordUsage(path: string, usage: ReportedUsage): boolean {
-    this.tracker.recordUsage(path, usage);
+    const event = this.log.append("agent.usage", path, {
+      used: usage.used,
+      size: usage.size,
+      ...(usage.cost === undefined ? {} : { cost: { amount: usage.cost } }),
+    });
+    this.apply(event);
     this.touch(path);
     return this.checkBudget();
   }
@@ -1134,12 +1049,59 @@ export class Session {
    * @returns The path of the snapshot.
    */
   writeSnapshot(): string {
-    this.metadata = {
-      ...this.metadata,
-      activeTimeMs: this.tracker.activeTimeMs,
-      usage: this.usageReport(),
-    };
+    // The metadata getter already projects the active time and the usage, so
+    // the snapshot is written without touching the state.
     return writeSnapshot(path.dirname(this.log.file), this.metadata);
+  }
+
+  /**
+   * Creates the channels every session starts with (FR-B-3, A-5).
+   *
+   * The creation is an event, so a restart folds the same channels.
+   */
+  openDefaultChannels(): void {
+    for (const name of DEFAULT_CHANNELS) {
+      if (this.#state.board.channels.has(name)) continue;
+      const createdAt = this.#clock.timestamp();
+      const event = this.log.append("board.channel_created", undefined, {
+        name,
+        createdAt,
+        default: true,
+      });
+      this.apply(event);
+    }
+  }
+
+  /**
+   * Releases every pending item of the session (FR-S-6).
+   *
+   * The settler of an item writes the decision event that takes it out of the
+   * queue; an item without a settler gets the same event written here, so the
+   * live queue stays equal to the folded one.
+   *
+   * @param answer - The answer every item is settled with.
+   */
+  releasePending(answer: PendingAnswer = {}): void {
+    for (const item of this.decisions.list()) item.settle(answer);
+    for (const item of this.decisions.list()) {
+      const decided =
+        item.kind === "permission"
+          ? this.log.append("permission.decided", item.agentPath, {
+              requestId: item.id,
+              rule: item.rule ?? "runtime",
+              option: null,
+              answer: null,
+              reason: "the session stopped",
+              decidedBy: "runtime",
+            })
+          : this.log.append("question.decided", item.agentPath, {
+              requestId: item.id,
+              action: "decline",
+              reason: "the session stopped",
+              decidedBy: "runtime",
+            });
+      this.apply(decided);
+    }
   }
 
   /**
@@ -1332,7 +1294,7 @@ export class SessionManager {
         : {}),
     });
     session.apply(created);
-    session.board.ensureDefaults(true);
+    session.openDefaultChannels();
     const spawned = log.append("agent.spawned", ROOT_PATH, {
       kind: input.agentKind,
       name: "root",
@@ -1613,7 +1575,7 @@ export class SessionManager {
       await handle.close().catch(() => undefined);
     }
     session.handles.clear();
-    session.decisions.answerAll({});
+    session.releasePending();
     session.recordUnread();
     this.#clearRecordPids(session, "session_stopped");
     session.setState("ended");
@@ -1667,7 +1629,7 @@ export class SessionManager {
       for (const [, handle] of handles) handle.kill?.();
     }
     session.handles.clear();
-    session.decisions.answerAll({});
+    session.releasePending();
     for (const node of session.tree.list()) {
       if (!ALIVE_STATUSES.includes(node.status)) continue;
       session.setAgentStatus(node.path, "interrupted", reason);
@@ -1733,13 +1695,14 @@ export class SessionManager {
   /**
    * Opens a session that was persisted by an earlier daemon (FR-L-8).
    *
-   * The caller rebuilds the tree from the event log; this puts the session
+   * The caller folds the event log into the state; this puts the session
    * back into the manager so that the server tier can use it.
    *
    * @param id - The identifier the session is known by.
    * @param metadata - What the snapshot says about it.
    * @param log - Its event log.
    * @param limits - The limits it runs with.
+   * @param state - The folded state a recovery passes; empty otherwise.
    * @returns The restored session.
    */
   restore(
@@ -1747,6 +1710,7 @@ export class SessionManager {
     metadata: SessionMetadata,
     log: EventLog,
     limits: Limits,
+    state?: KernelState,
   ): Session {
     const session = new Session(
       id,
@@ -1756,6 +1720,7 @@ export class SessionManager {
       this.starter,
       this.#clock,
       this.#globalAdmission(),
+      state,
     );
     this.#sessions.set(id, session);
     return session;
@@ -2096,24 +2061,74 @@ export class SessionManager {
 }
 
 /**
- * A text field of an event, or a fallback.
+ * The core fields of the metadata, as the fold and the snapshot seed it.
  *
- * @param value - The value the event carries.
- * @param fallback - The text to use when the value is not a string.
- * @returns The text in force.
+ * @param id - The identifier the session is known by.
+ * @param session - The metadata the fold built.
+ * @param seed - The metadata the snapshot seeded.
+ * @param pendingCount - How many items wait for the user.
+ * @param activeTimeMs - How long the session has been active.
+ * @param usage - The usage of the session and its agents.
+ * @returns The core metadata.
  */
-function textOf(value: unknown, fallback: string): string {
-  return typeof value === "string" ? value : fallback;
+function baseMetadata(
+  id: string,
+  session: SessionStateData,
+  seed: SessionMetadata,
+  pendingCount: number,
+  activeTimeMs: number,
+  usage: SessionUsageReport,
+): SessionMetadata {
+  return {
+    id,
+    title: session.title || seed.title,
+    agentKind: session.agentKind || seed.agentKind,
+    workspace: session.workspace || seed.workspace,
+    state:
+      session.state === "starting"
+        ? seed.state
+        : (session.state as SessionState),
+    createdAt: session.createdAt || seed.createdAt,
+    updatedAt: session.updatedAt || seed.updatedAt,
+    pendingCount,
+    gitRepository: session.gitRepository,
+    activeTimeMs,
+    usage,
+    limits: { ...session.limits } as unknown as Limits,
+  };
 }
 
 /**
- * Whether a value is a record of event data.
+ * The optional markers of the metadata the fold set.
  *
- * @param value - The value to check.
- * @returns Whether it is an object that is not null.
+ * @param session - The metadata the fold built.
+ * @returns The markers that are set.
  */
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+function markerMetadata(session: SessionStateData): Partial<SessionMetadata> {
+  const fields: Record<string, unknown> = {};
+  if (session.branch !== undefined) fields.branch = session.branch;
+  if (session.error !== undefined) fields.error = session.error;
+  if (session.interrupted !== undefined) {
+    fields.interrupted = session.interrupted;
+  }
+  if (session.interruptedAt !== undefined) {
+    fields.interruptedAt = session.interruptedAt;
+  }
+  if (session.unmanaged !== undefined) fields.unmanaged = session.unmanaged;
+  if (session.unmanagedReason !== undefined) {
+    fields.unmanagedReason = session.unmanagedReason;
+  }
+  if (session.paused !== undefined) {
+    fields.paused = {
+      reason: session.paused.reason as SessionPause["reason"],
+      since: session.paused.since,
+      summary: session.paused.summary,
+    };
+  }
+  if (session.resumeMode !== undefined) {
+    fields.resumeMode = session.resumeMode as "load" | "fresh";
+  }
+  return fields as Partial<SessionMetadata>;
 }
 
 /**

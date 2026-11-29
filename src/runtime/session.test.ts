@@ -285,6 +285,38 @@ describe("the states of a session", () => {
   });
 });
 
+describe("the legacy fold of a session", () => {
+  it("folds a legacy unread record and keeps the default channels once", async () => {
+    const manager = new SessionManager({ configDir: scratch() });
+    const session = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    session.openDefaultChannels();
+    expect(session.board.channelCount).toBe(2);
+    session.applyLegacyUnread({
+      seq: 1,
+      ts: "2026-11-29T00:00:00.000Z",
+      type: "mailbox.unread",
+      agent: "/root",
+      data: {
+        id: 1,
+        kind: "task",
+        payload: { text: "old" },
+        at: "2026-11-29T00:00:00.000Z",
+      },
+    });
+    expect(session.mailbox("/root").unreadCount).toBe(1);
+    session.applyLegacyUnread({
+      seq: 2,
+      ts: "2026-11-29T00:00:01.000Z",
+      type: "agent.status",
+      data: { status: "idle" },
+    });
+    expect(session.mailbox("/root").unreadCount).toBe(1);
+  });
+});
+
 describe("the worktree events of a session", () => {
   it("keeps the record when a discard did not remove the worktree", async () => {
     const manager = new SessionManager({ configDir: scratch() });

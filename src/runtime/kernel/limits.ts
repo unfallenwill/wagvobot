@@ -344,6 +344,75 @@ export function contextOf(
 }
 
 /**
+ * The usage of one agent, as a snapshot carried it.
+ */
+export interface UsageSnapshotAgent {
+  /** The canonical path of the agent. */
+  readonly path: string;
+  /** The tokens that were spent. */
+  readonly tokens: number;
+  /** The cost that was spent. */
+  readonly cost: number;
+  /** Whether the agent reported its usage. */
+  readonly reported: boolean;
+  /** The context window the agent last reported. */
+  readonly context?: {
+    /** The tokens that are in the context. */
+    readonly used: number;
+    /** The size of the context window. */
+    readonly size: number;
+  };
+}
+
+/**
+ * The usage a snapshot carried, when the log recorded none.
+ */
+export interface UsageSnapshot {
+  /** The usage of every agent. */
+  readonly agents: readonly UsageSnapshotAgent[];
+}
+
+/**
+ * Takes back the usage a snapshot persisted (FR-R-3, FR-L-8).
+ *
+ * A log written before the accounting became part of the fold carries no
+ * `agent.usage` events; for such a log the snapshot is the only record.
+ *
+ * @param state - The accounting to change.
+ * @param report - The usage the snapshot carried.
+ */
+export function restoreUsage(state: UsageState, report: UsageSnapshot): void {
+  for (const agent of report.agents) {
+    state.usage.set(agent.path, {
+      tokens: agent.tokens,
+      cost: agent.cost,
+      reported: agent.reported,
+    });
+    state.reported.set(agent.path, {
+      used: agent.context?.used ?? 0,
+      cost: agent.cost,
+    });
+    if (agent.context) {
+      state.contexts.set(agent.path, { ...agent.context });
+    }
+  }
+}
+
+/**
+ * Takes back the active time a snapshot persisted (FR-R-4, FR-L-8).
+ *
+ * @param state - The accounting to change.
+ * @param milliseconds - The active time of the session in milliseconds.
+ */
+export function restoreActiveTime(
+  state: UsageState,
+  milliseconds: number,
+): void {
+  state.activeTimeMs = Math.max(0, milliseconds);
+  state.runningSince = null;
+}
+
+/**
  * Reads the usage an agent reported (FR-R-3).
  *
  * @param update - The usage update the agent sent.

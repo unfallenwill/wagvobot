@@ -17,10 +17,8 @@
 import type { PermissionMatcher, PermissionOptionView } from "./types.js";
 import { systemClock } from "./port-defaults/index.js";
 import type { Clock } from "./ports/clock.js";
-import type { KernelEvent } from "./kernel/event.js";
 import {
   addDecision,
-  applyDecisionEvent,
   nextDecisionId,
   removeDecision,
   type DecisionsState,
@@ -80,19 +78,24 @@ export interface PendingItem extends PendingStateItem {
  */
 export class DecisionQueue {
   /** The folded data of the queue. */
-  readonly #state: DecisionsState = { items: new Map(), counter: 0 };
+  readonly #state: DecisionsState;
   /** The callbacks that release the blocked turns, by the number. */
   readonly #settlers = new Map<number, (answer: PendingAnswer) => void>();
   /** The clock the arrival time of an item comes from. */
   readonly #clock: Clock;
 
   /**
-   * Builds an empty queue.
+   * Builds a view of a queue.
    *
    * @param clock - The clock the arrival time of an item comes from.
+   * @param state - The kernel state to read and fold; a fresh one by default.
    */
-  constructor(clock: Clock = systemClock) {
+  constructor(
+    clock: Clock = systemClock,
+    state: DecisionsState = { items: new Map(), counter: 0 },
+  ) {
     this.#clock = clock;
+    this.#state = state;
   }
 
   /**
@@ -246,15 +249,6 @@ export class DecisionQueue {
       taken.push(this.#withSettler(item));
     }
     return taken;
-  }
-
-  /**
-   * Folds one decision event into the queue (FR-K-2, S-5).
-   *
-   * @param event - The event to read.
-   */
-  apply(event: KernelEvent): void {
-    applyDecisionEvent(this.#state, event);
   }
 
   /**

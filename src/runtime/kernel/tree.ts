@@ -428,6 +428,24 @@ function applyWorktree(state: TreeState, event: KernelEvent): void {
   const worktreePath = event.data.path;
   if (typeof branch !== "string" || typeof worktreePath !== "string") return;
   setWorktree(state, event.agent, branch, worktreePath);
+  recordWorktree(state, branch, worktreePath);
+}
+
+/**
+ * Records a worktree the agents of the session work in.
+ *
+ * The same path is replaced rather than listed twice, so a recovered session
+ * and a live spawn cannot describe one worktree as two.
+ *
+ * @param state - The tree to change.
+ * @param branch - The name of the branch the worktree is on.
+ * @param worktreePath - Where the worktree lives on disk.
+ */
+export function recordWorktree(
+  state: TreeState,
+  branch: string,
+  worktreePath: string,
+): void {
   const known = state.worktrees.findIndex((tree) => tree.path === worktreePath);
   if (known === -1) state.worktrees.push({ branch, path: worktreePath });
   else state.worktrees[known] = { branch, path: worktreePath };

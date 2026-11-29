@@ -9,6 +9,7 @@ import {
   DEFAULT_CHANNELS,
   MAX_POST_BYTES,
   PREVIEW_LENGTH,
+  notifiedOf,
   previewOf,
   rebuildBoard,
 } from "./board.js";
@@ -637,6 +638,20 @@ describe("the board tools of the agents", () => {
 });
 
 describe("the edges of the board", () => {
+  it("keeps the defaults and notifies nobody of a system post", () => {
+    const board = new Board();
+    board.ensureDefaults();
+    board.ensureDefaults();
+    expect(board.channelCount).toBe(DEFAULT_CHANNELS.length);
+    const post = board.post({
+      author: "/root",
+      channel: "general",
+      body: "runtime note",
+      system: true,
+    }).post;
+    expect(notifiedOf(board.state, post)).toEqual([]);
+  });
+
   it("restores a runtime post without a default channel", () => {
     const board = new Board();
     const post = board.restoreRuntimePost("boot", 7, "2026-01-01T00:00:00Z");
@@ -646,7 +661,7 @@ describe("the edges of the board", () => {
 
   it("refuses a post without a target and a body that is too long", () => {
     const board = new Board();
-    board.ensureDefaults(false);
+    board.ensureDefaults();
     expect(() => board.post({ author: "user", body: "x" })).toThrow(BoardError);
     expect(() =>
       board.post({
@@ -659,7 +674,7 @@ describe("the edges of the board", () => {
 
   it("drops empty mentions and mentions of the author", () => {
     const board = new Board();
-    board.ensureDefaults(false);
+    board.ensureDefaults();
     const post = board.post({
       author: "/root",
       channel: "general",
@@ -671,7 +686,7 @@ describe("the edges of the board", () => {
 
   it("lets an agent that never subscribed unsubscribe", () => {
     const board = new Board();
-    board.ensureDefaults(false);
+    board.ensureDefaults();
     expect(board.unsubscribe("/nobody", { channel: "general" })).toEqual({
       channels: [],
       threads: [],
@@ -683,7 +698,7 @@ describe("the edges of the board", () => {
 
   it("ignores malformed post events and creates a missing channel", () => {
     const board = new Board();
-    board.ensureDefaults(false);
+    board.ensureDefaults();
     const event = (seq: number, data: Record<string, unknown>) =>
       ({
         seq,
@@ -715,7 +730,7 @@ describe("the edges of the board", () => {
 
   it("reads every shape of a legacy runtime summary", () => {
     const board = new Board();
-    board.ensureDefaults(false);
+    board.ensureDefaults();
     const legacy = (seq: number, data: Record<string, unknown>) =>
       ({
         seq,
@@ -781,7 +796,7 @@ describe("the edges of the board", () => {
 describe("rebuilding a board directly", () => {
   it("ignores malformed events and duplicate posts", () => {
     const board = new Board();
-    board.ensureDefaults(false);
+    board.ensureDefaults();
     const event = (seq: number, type: string, data: Record<string, unknown>) =>
       ({ seq, ts: new Date().toISOString(), type, data }) as EventRecord;
     board.apply(event(1, "board.channel_created", { name: "Bad Name" }));

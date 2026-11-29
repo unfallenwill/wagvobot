@@ -36,7 +36,11 @@ import {
 import {
   applyUsageEvent,
   emptyUsage,
+  restoreActiveTime,
+  restoreUsage,
   setLimits,
+  type KernelLimits,
+  type UsageSnapshot,
   type UsageState,
 } from "./limits.js";
 import {
@@ -67,16 +71,17 @@ export interface KernelState {
 /**
  * Builds the empty state of a session.
  *
+ * @param limits - The limits the session starts with.
  * @returns The state before any event.
  */
-export function emptyKernelState(): KernelState {
+export function emptyKernelState(limits?: KernelLimits): KernelState {
   return {
     tree: emptyTree(),
     board: emptyBoard(),
-    usage: emptyUsage(),
+    usage: emptyUsage(limits),
     mailboxes: emptyMailboxes(),
     decisions: emptyDecisions(),
-    session: emptySessionState(),
+    session: emptySessionState(limits),
   };
 }
 
@@ -109,6 +114,55 @@ export function reduce(events: readonly KernelEvent[]): KernelState {
   for (const event of events) apply(state, event);
   applyLegacySessions(state, events);
   return state;
+}
+
+/**
+ * The projection a snapshot holds, as a log of before S-5 left it.
+ */
+export interface SnapshotSeed {
+  /** The state the session was shown in. */
+  readonly state?: string;
+  /** The usage the snapshot carried. */
+  readonly usage?: UsageSnapshot;
+  /** The active time the snapshot carried, in milliseconds. */
+  readonly activeTimeMs?: number;
+}
+
+/**
+ * Seeds the state an older log did not record from the snapshot (FR-L-3).
+ *
+ * The snapshot is a cached projection of the state the log makes. A log
+ * written before the accounting became part of the fold may carry no session
+ * state, no usage and no turn boundary; for such a log the cached projection
+ * is the only record, and it is taken as it stands.
+ *
+ * @param state - The folded state to seed.
+ * @param events - The events of the session, in order.
+ * @param snapshot - What the snapshot on disk holds.
+ */
+export function seedSnapshot(
+  state: KernelState,
+  events: readonly KernelEvent[],
+  snapshot: SnapshotSeed,
+): void {
+  if (
+    !events.some((event) => event.type === "session.state") &&
+    typeof snapshot.state === "string"
+  ) {
+    state.session.state = snapshot.state;
+  }
+  if (
+    !events.some((event) => event.type === "agent.usage") &&
+    snapshot.usage !== undefined
+  ) {
+    restoreUsage(state.usage, snapshot.usage);
+  }
+  if (
+    !events.some((event) => event.type === "agent.turn_started") &&
+    typeof snapshot.activeTimeMs === "number"
+  ) {
+    restoreActiveTime(state.usage, snapshot.activeTimeMs);
+  }
 }
 
 /**

@@ -16,15 +16,16 @@
 import type { Limits, SpawnErrorCode } from "./types.js";
 import { systemClock } from "./port-defaults/index.js";
 import type { Clock } from "./ports/clock.js";
-import type { KernelEvent } from "./kernel/event.js";
 import {
   addChild,
   addRoot,
   aliveCountOf,
-  applyTreeEvent,
   descendantsOf,
+  emptyTree,
   listOf,
   nextChildPath,
+  recordWorktree,
+  removeWorktree,
   setStatus,
   setWorktree,
   type TreeNode,
@@ -41,6 +42,8 @@ export {
   AGENT_STATUSES,
   ALIVE_STATUSES,
   isValidTaskName,
+  recordWorktree,
+  removeWorktree,
   type AgentStatus,
   type TreeNode,
 };
@@ -55,17 +58,19 @@ export type AgentNode = TreeNode;
  */
 export class AgentTree {
   /** The agents of the tree, by their canonical path. */
-  readonly #state: TreeState = { nodes: new Map(), worktrees: [] };
+  readonly #state: TreeState;
   /** The clock the creation time of an agent comes from. */
   readonly #clock: Clock;
 
   /**
-   * Builds an empty tree.
+   * Builds a view of a tree.
    *
    * @param clock - The clock the creation time of an agent comes from.
+   * @param state - The kernel state to read and fold; a fresh one by default.
    */
-  constructor(clock: Clock = systemClock) {
+  constructor(clock: Clock = systemClock, state: TreeState = emptyTree()) {
     this.#clock = clock;
+    this.#state = state;
   }
 
   /**
@@ -119,16 +124,6 @@ export class AgentTree {
    */
   nextPath(parentPath: string, name: string): string {
     return nextChildPath(this.#state, parentPath, name);
-  }
-
-  /**
-   * Folds one event of the log into the tree (FR-K-2, S-5).
-   *
-   * @param event - The event to read.
-   */
-  apply(event: KernelEvent): void {
-    const fallback = this.#state.nodes.get(ROOT_PATH)?.kind ?? "custom";
-    applyTreeEvent(this.#state, event, fallback);
   }
 
   /**

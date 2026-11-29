@@ -375,6 +375,12 @@ describe("the board reducer", () => {
     expect(isValidChannelName("Bad")).toBe(false);
     addChannel(state, "Bad", "t");
     expect(state.channels.size).toBe(0);
+    addChannel(state, "general", "t");
+    addChannel(state, "general", "t2");
+    expect(state.channels.get("general")).toEqual({
+      name: "general",
+      createdAt: "t",
+    });
     applyBoardEvent(state, event(1, "board.channel_created", { name: "Bad" }));
     applyBoardEvent(
       state,
@@ -566,9 +572,11 @@ describe("the accounting reducer", () => {
     state.waiting.clear();
     state.runningSince = null;
     expect(activeTimeAt(state, 1000)).toBe(100);
-    state.running.clear();
+    state.running.add("/root");
+    state.runningSince = 900;
     endAllTurns(state, 1000);
     expect(state.running.size).toBe(0);
+    expect(state.activeTimeMs).toBe(200);
   });
 
   it("records cumulative usage defensively", () => {
@@ -718,6 +726,19 @@ describe("the mailbox reducer", () => {
     expect(applyMailboxEvent(box as never, event(10, "agent.status"))).toBe(
       false,
     );
+    expect(
+      applyMailboxEvent(
+        box as never,
+        event(11, "mail.posted", { kind: "task", id: 5, recipient: "/root" }),
+      ),
+    ).toBe(true);
+    expect(
+      applyMailboxEvent(
+        box as never,
+        event(12, "mail.delivered", { mail: [{ id: 5 }] }),
+      ),
+    ).toBe(true);
+    expect(box?.unread.map((item) => item.id)).toEqual([3]);
   });
 
   it("folds a legacy unread record", () => {

@@ -23,11 +23,9 @@ import {
   type UsageTotals,
 } from "./types.js";
 import { systemClock } from "./port-defaults/index.js";
-import type { KernelEvent } from "./kernel/event.js";
 import {
   activeTimeAt,
   addUsage,
-  applyUsageEvent,
   beginTurnAt,
   beginWaitAt,
   contextOf,
@@ -62,8 +60,9 @@ export class LimitTracker {
   constructor(
     limits: Limits = { ...DEFAULT_LIMITS },
     now: () => number = systemClock.now,
+    state?: UsageState,
   ) {
-    this.#state = emptyUsage(limits);
+    this.#state = state ?? emptyUsage(limits);
     this.#now = now;
   }
 
@@ -326,14 +325,5 @@ export class LimitTracker {
   restoreActiveTime(milliseconds: number): void {
     this.#state.activeTimeMs = Math.max(0, milliseconds);
     this.#state.runningSince = null;
-  }
-
-  /**
-   * Folds one event of the accounting into the tracker (FR-K-2, S-5).
-   *
-   * @param event - The event to read.
-   */
-  apply(event: KernelEvent): void {
-    applyUsageEvent(this.#state, event);
   }
 }

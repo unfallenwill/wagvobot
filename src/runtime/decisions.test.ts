@@ -192,3 +192,26 @@ describe("the edges of the pending options", () => {
     expect(settled).toEqual(["cancelled", "cancelled"]);
   });
 });
+
+describe("a folded item without a callback", () => {
+  it("settles with a no-op so the caller can still answer it", () => {
+    const item = {
+      id: 4,
+      sessionId: "s-1",
+      agentPath: "/root",
+      kind: "permission" as const,
+      title: "t",
+      description: "d",
+      context: null,
+      at: "now",
+    };
+    const queue = new DecisionQueue(undefined, {
+      items: new Map([[4, item]]),
+      counter: 4,
+    });
+    const listed = queue.list()[0];
+    expect(listed?.id).toBe(4);
+    expect(() => listed?.settle({})).not.toThrow();
+    expect(() => queue.get(4)?.settle({})).not.toThrow();
+  });
+});

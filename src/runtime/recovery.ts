@@ -28,8 +28,8 @@ import {
   writeAgentRecords,
   type AgentProcessRecord,
 } from "./agent-record.js";
-import { EventLog, readSnapshot, type EventRecord } from "./events.js";
-import { reduce } from "./kernel/reduce.js";
+import { EventLog, readSnapshot } from "./events.js";
+import { reduce, seedSnapshot } from "./kernel/reduce.js";
 import type { KernelState } from "./kernel/reduce.js";
 import type { Session } from "./session.js";
 import type { RuntimeState } from "./state.js";
@@ -176,11 +176,10 @@ export function recoverState(
     const log = new EventLog(sessionDir, state.clock);
     const events = log.readAll();
     const folded = reduce(events);
+    seedSnapshot(folded, events, snapshot);
     const metadata = metadataOf(id, folded, snapshot);
     const limits: Limits = { ...DEFAULT_LIMITS, ...metadata.limits };
-    const session = state.sessions.restore(id, metadata, log, limits);
-    replay(session, events);
-    seedFromSnapshot(session, events, snapshot);
+    const session = state.sessions.restore(id, metadata, log, limits, folded);
     const active = session.metadata.state !== "ended";
     let restoredMail = 0;
     if (active) {
@@ -204,70 +203,6 @@ export function recoverState(
     log.close();
   }
   return report;
-}
-
-/**
- * Replays the events of a log through the live fold.
- *
- * The events are applied in order. The events of an older log that the
- * current code no longer writes are applied after them: a `mailbox.unread`
- * record for a mailbox that has no per-piece mail, and a runtime summary that
- * was an ordinary event of the runtime channel.
- *
- * @param session - The session to fill.
- * @param events - The events of the session.
- */
-function replay(session: Session, events: readonly EventRecord[]): void {
-  const posted = new Set<string>();
-  for (const event of events) {
-    if (event.type !== "mail.posted") continue;
-    const recipient =
-      typeof event.data.recipient === "string"
-        ? event.data.recipient
-        : event.agent;
-    if (recipient !== undefined) posted.add(recipient);
-  }
-  for (const event of events) session.apply(event);
-  for (const event of events) {
-    session.board.applyLegacy(event);
-    if (event.type !== "mailbox.unread" || event.agent === undefined) continue;
-    if (posted.has(event.agent)) continue;
-    session.applyLegacyUnread(event);
-  }
-}
-
-/**
- * Seeds the state an older log did not record from the snapshot (FR-L-3).
- *
- * The snapshot is a cached projection of the state the log makes. A log
- * written before the accounting became part of the fold may carry no usage
- * or no turn boundary; for such a log the cached projection is the only
- * record, and it is taken as it stands.
- *
- * @param session - The session that was replayed.
- * @param events - The events of the session.
- * @param snapshot - What the snapshot on disk holds.
- */
-function seedFromSnapshot(
-  session: Session,
-  events: readonly EventRecord[],
-  snapshot: SessionMetadata,
-): void {
-  if (!events.some((event) => event.type === "session.state")) {
-    session.metadata = { ...session.metadata, state: snapshot.state };
-  }
-  if (
-    !events.some((event) => event.type === "agent.usage") &&
-    snapshot.usage !== undefined
-  ) {
-    session.tracker.restoreUsage(snapshot.usage);
-  }
-  if (
-    !events.some((event) => event.type === "agent.turn_started") &&
-    snapshot.activeTimeMs !== undefined
-  ) {
-    session.tracker.restoreActiveTime(snapshot.activeTimeMs);
-  }
 }
 
 /**

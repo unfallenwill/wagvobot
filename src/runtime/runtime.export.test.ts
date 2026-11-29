@@ -102,18 +102,20 @@ describe("the Markdown export of a session", () => {
       },
       () => undefined,
     );
-    session.metadata = {
-      ...session.metadata,
-      unmanaged: true,
-      unmanagedReason: "The fake adapter cannot be governed.",
-      interrupted: true,
-      interruptedAt: "2026-11-28T00:00:00.000Z",
-      paused: {
+    session.apply(
+      session.log.append("agent.unmanaged", ROOT_PATH, {
+        reason: "The fake adapter cannot be governed.",
+      }),
+    );
+    session.apply(
+      session.log.append("daemon.stopped", undefined, { reason: "test" }),
+    );
+    session.apply(
+      session.log.append("session.paused", undefined, {
         reason: "tokens",
-        since: "2026-11-28T00:00:00.000Z",
         summary: "The token limit was reached.",
-      },
-    };
+      }),
+    );
 
     const answer = facade.sessionExport(session.id);
     expect(answer.isError).toBeUndefined();
@@ -129,7 +131,7 @@ describe("the Markdown export of a session", () => {
     expect(markdown).toContain("- Pending items: 2");
     expect(markdown).toContain("- Unmanaged: yes");
     expect(markdown).toContain("- Paused: tokens since");
-    expect(markdown).toContain("- Interrupted at: 2026-11-28T00:00:00.000Z");
+    expect(markdown).toContain("- Interrupted at: ");
 
     // The conversation with the root: the user message and the final reply.
     expect(markdown).toContain("## Conversation with the root");
