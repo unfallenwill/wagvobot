@@ -231,7 +231,7 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
       if (args.action === "close") {
         const handle = session.handles.get(target);
         if (handle) {
-          await handle.close().catch(() => undefined);
+          await session.closeHandle(target, handle);
           session.handles.delete(target);
         }
         const worktree = await closeWorktree(facade, session, target);
@@ -1047,6 +1047,24 @@ export function toCallToolResult(answer: OperationResult): CallToolResult {
 }
 
 /**
+ * The answer of a host tool that threw.
+ *
+ * The structured answer names a stable code and carries the message, so that
+ * a host reads the failure the same way it reads the tool's own refusals.
+ *
+ * @param error - What the tool threw.
+ * @returns The answer to give instead of the exception.
+ */
+function hostToolFailure(error: unknown): OperationResult {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    text: message,
+    structured: { error: "tool_failed", message },
+    isError: true,
+  };
+}
+
+/**
  * Registers the host-side tools on an MCP server.
  *
  * @param server - The server to register them on.
@@ -1065,8 +1083,15 @@ export function registerHostTools(
     server.registerTool(
       tool.name,
       { description: tool.description, inputSchema: tool.inputSchema },
-      async (args: Record<string, unknown>) =>
-        toCallToolResult(await tool.call(args, facade)),
+      async (args: Record<string, unknown>) => {
+        // A tool that throws must not escape the invocation boundary: the
+        // failure is answered as a structured error, like every refusal.
+        try {
+          return toCallToolResult(await tool.call(args, facade));
+        } catch (error) {
+          return toCallToolResult(hostToolFailure(error));
+        }
+      },
     );
   }
   return server;

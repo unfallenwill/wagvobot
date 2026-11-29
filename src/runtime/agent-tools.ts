@@ -772,7 +772,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       if (!node) return failure(`There is no agent at ${target}.`);
       const handle = context.session.handles.get(target);
       if (handle) {
-        await handle.close().catch(() => undefined);
+        await context.session.closeHandle(target, handle);
         context.session.handles.delete(target);
       }
       context.session.setAgentStatus(target, "shutdown");

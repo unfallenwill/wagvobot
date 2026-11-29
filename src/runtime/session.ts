@@ -517,6 +517,28 @@ export class Session {
   }
 
   /**
+   * Closes the handle of an agent and records a refusal as an event.
+   *
+   * The close is an effect on the outside world, so its failure is a result
+   * the log keeps rather than an exception the caller sees (FR-K-3): the
+   * `agent.exited` event carries the reason the close did not happen. The
+   * handle is forgotten by the caller whether the close worked or not.
+   *
+   * @param path - The canonical path of the agent.
+   * @param handle - The handle to close.
+   */
+  async closeHandle(path: string, handle: AgentHandle): Promise<void> {
+    try {
+      await handle.close();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log.append("agent.exited", path, {
+        reason: `The agent could not be closed: ${message}`,
+      });
+    }
+  }
+
+  /**
    * The mailbox of an agent, built when it is not there yet.
    *
    * @param path - The canonical path of the agent.
@@ -1720,9 +1742,9 @@ export class SessionManager {
   async stop(id: string): Promise<boolean> {
     const session = this.#sessions.get(id);
     if (!session) return false;
-    for (const handle of session.handles.values()) {
+    for (const [agentPath, handle] of session.handles) {
       await handle.interrupt().catch(() => undefined);
-      await handle.close().catch(() => undefined);
+      await session.closeHandle(agentPath, handle);
     }
     session.handles.clear();
     session.releasePending();
@@ -1774,7 +1796,7 @@ export class SessionManager {
     await Promise.all(
       handles.map(([, handle]) => handle.interrupt().catch(() => undefined)),
     );
-    const timedOut = await this.#closeWithin(handles, timeoutMs);
+    const timedOut = await this.#closeWithin(session, handles, timeoutMs);
     if (timedOut) {
       for (const [, handle] of handles) handle.kill?.();
     }
@@ -1795,18 +1817,22 @@ export class SessionManager {
   /**
    * Closes the handles of a session within one overall window.
    *
+   * @param session - The session whose handles are closed.
    * @param handles - The handles to close.
    * @param timeoutMs - How long they have to leave.
    * @returns Whether the window ran out with a handle still open.
    */
   async #closeWithin(
+    session: Session,
     handles: readonly [string, AgentHandle][],
     timeoutMs: number,
   ): Promise<boolean> {
     if (handles.length === 0) return false;
     let timer!: TimerHandle;
     const closed = Promise.all(
-      handles.map(([, handle]) => handle.close().catch(() => undefined)),
+      handles.map(([agentPath, handle]) =>
+        session.closeHandle(agentPath, handle),
+      ),
     ).then(() => false);
     const timeout = new Promise<boolean>((resolve) => {
       timer = this.#clock.schedule(() => resolve(true), timeoutMs);
@@ -2085,7 +2111,7 @@ export class SessionManager {
     const unloaded: string[] = [];
     for (const [path, handle] of session.handles) {
       if (!this.#isIdleLongEnough(session, path, window, now)) continue;
-      await handle.close().catch(() => undefined);
+      await session.closeHandle(path, handle);
       session.handles.delete(path);
       this.#forgetProcess(session, path);
       session.log.append("agent.unloaded", path, { reason: "idle" });

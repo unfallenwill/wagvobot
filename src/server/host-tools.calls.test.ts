@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeFacade } from "../runtime/runtime.js";
 import { createRuntimeState } from "../runtime/state.js";
 import { HOST_TOOLS } from "./host-tools.js";
@@ -78,6 +78,49 @@ describe("every host tool answers", () => {
     expect(Object.keys(registered ?? {}).sort()).toEqual(
       HOST_TOOLS.map((tool) => tool.name).sort(),
     );
+  });
+
+  it("answers a tool that throws with a structured error", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-host-"));
+    directories.push(directory);
+    const state = createRuntimeState({ configDir: directory });
+    const server = createHostServer(state);
+    const tool = HOST_TOOLS.find((entry) => entry.name === "host_status");
+    if (!tool) throw new Error("the host status tool is missing");
+    const call = vi
+      .spyOn(tool, "call")
+      .mockRejectedValue(new Error("the status broke"));
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test", version: "1.0.0" });
+    try {
+      await client.connect(clientTransport);
+      const answer = await client.callTool({
+        name: "host_status",
+        arguments: {},
+      });
+      expect(answer.isError).toBe(true);
+      expect(answer.structuredContent).toMatchObject({
+        error: "tool_failed",
+        message: "the status broke",
+      });
+      // A rejection that is not an Error is answered the same way.
+      call.mockRejectedValue("the status vanished");
+      const again = await client.callTool({
+        name: "host_status",
+        arguments: {},
+      });
+      expect(again.isError).toBe(true);
+      expect(again.structuredContent).toMatchObject({
+        error: "tool_failed",
+        message: "the status vanished",
+      });
+    } finally {
+      call.mockRestore();
+      await client.close();
+      await server.close();
+    }
   });
 
   it("returns structured content as well as text over the transport", async () => {

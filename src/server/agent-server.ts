@@ -182,11 +182,20 @@ export function createAgentMcpServer(
           tool: tool.name,
           arguments: args as Record<string, unknown>,
         });
-        const result = await tool.call(args as Record<string, unknown>, {
-          identity,
-          session,
-          matchPermission: adapter?.mapPermission ?? (() => "unrecognised"),
-        });
+        // A tool that throws must not take the request down with it: the
+        // failure is recorded as the result of the call, with the sequence
+        // number of `tool.called` as its cause (FR-K-3, A-39), and the caller
+        // gets an MCP error result instead of a protocol failure.
+        let result: AgentToolResult;
+        try {
+          result = await tool.call(args as Record<string, unknown>, {
+            identity,
+            session,
+            matchPermission: adapter?.mapPermission ?? (() => "unrecognised"),
+          });
+        } catch (error) {
+          result = failedToolResult(error);
+        }
         recordToolReturned(
           session,
           identity.agentPath,
@@ -209,6 +218,24 @@ export function createAgentMcpServer(
     );
   }
   return server;
+}
+
+/**
+ * The answer of a collaboration tool that threw.
+ *
+ * The text and the structured answer carry the message the error named, so
+ * that the caller and the `tool.returned` event both say why the call failed.
+ *
+ * @param error - What the tool threw.
+ * @returns The answer to return and to record.
+ */
+function failedToolResult(error: unknown): AgentToolResult {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    text: message,
+    structured: { code: "tool_failed", message },
+    isError: true,
+  };
 }
 
 /**
