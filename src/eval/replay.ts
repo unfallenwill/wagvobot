@@ -32,6 +32,7 @@ import type { Clock, TimerHandle } from "../runtime/ports/clock.js";
 import type { RandomSource } from "../runtime/ports/random.js";
 import type {
   CreateSessionInput,
+  Session,
   WorkspaceGitState,
 } from "../runtime/session.js";
 import { createRuntimeState } from "../runtime/state.js";
@@ -40,6 +41,7 @@ import type {
   AcpEventType,
   AgentKind,
   AskFirstOutcome,
+  AskFirstSetting,
   ElicitationDecision,
   ElicitationRequest,
   Limits,
@@ -191,6 +193,8 @@ interface AgentRecording {
   readonly path: string;
   /** The recorded `agent.started` event, when there is one. */
   readonly started?: EventRecord;
+  /** The recorded `agent.prompt.opening` event, when there is one. */
+  readonly opening?: EventRecord;
   /** The recorded `agent.ask_first` event, when there is one. */
   readonly askFirst?: EventRecord;
   /** The prompts of the agent, in order. */
@@ -408,6 +412,8 @@ interface MutableAgent {
   readonly path: string;
   /** The recorded start event. */
   started?: EventRecord;
+  /** The recorded opening prompt event. */
+  opening?: EventRecord;
   /** The recorded ask-first event. */
   askFirst?: EventRecord;
   /** The turns of the agent. */
@@ -454,6 +460,7 @@ function agentEntry(
  */
 function collectAgentPart(agent: MutableAgent, event: EventRecord): void {
   if (event.type === "agent.started") agent.started = event;
+  if (event.type === "agent.prompt.opening") agent.opening = event;
   if (event.type === "agent.ask_first") agent.askFirst = event;
 }
 
@@ -529,6 +536,7 @@ function freezeAgents(
   return order.map((agent) => ({
     path: agent.path,
     started: agent.started,
+    opening: agent.opening,
     askFirst: agent.askFirst,
     turns: agent.turns,
   }));
@@ -706,31 +714,60 @@ function elicitationRequestOf(event: EventRecord): ElicitationRequest {
 }
 
 /**
+ * The turn a controlled channel is driving.
+ *
+ * The conductor of a replay feeds the recorded steps of the turn and then
+ * finishes it; the channel only waits and returns the recorded outcome.
+ */
+interface ActiveTurn {
+  /** The recorded turn being driven. */
+  readonly turn: RecordedTurn;
+  /** Settles once the channel is ready for the first step. */
+  readonly ready: Promise<void>;
+  /** Settles when the conductor finishes the turn. */
+  readonly done: Promise<void>;
+  /** Finishes the turn. */
+  readonly finish: () => void;
+}
+
+/**
  * The channel of one recorded agent.
  *
  * It also answers the handshake calls of the runtime's connection seam, so
  * that the replay runs the ordinary runtime path instead of a second
  * implementation of it.
+ *
+ * In its default mode the channel feeds a recorded turn by itself. The
+ * controlled mode is what {@link replayRecording} uses: the conductor feeds
+ * each recorded step in the recorded global order, so that the turns of
+ * several agents can interleave the way they did in the recording, and then
+ * finishes the turn.
  */
 export class RecordedAgentChannel implements AgentChannel {
   /** The recording of the agent this channel drives. */
   readonly #agent: AgentRecording;
   /** The clock every fed event moves to its recorded time. */
   readonly #clock: ReplayClock;
+  /** Whether the conductor feeds the steps instead of the channel. */
+  readonly #controlled: boolean;
   /** The options the runtime's connection seam handed over. */
   #options: AcpConnectionOptions | undefined;
   /** The position of the next prompt. */
   #turn = 0;
+  /** The turn the conductor is driving, in controlled mode. */
+  #active: ActiveTurn | undefined;
 
   /**
    * Builds the channel of one agent.
    *
    * @param agent - The recording of the agent.
    * @param clock - The clock the fed events advance.
+   * @param controlled - Whether the conductor feeds the steps.
    */
-  constructor(agent: AgentRecording, clock: ReplayClock) {
+  constructor(agent: AgentRecording, clock: ReplayClock, controlled = false) {
     this.#agent = agent;
     this.#clock = clock;
+    this.#controlled = controlled;
   }
 
   /**
@@ -742,6 +779,24 @@ export class RecordedAgentChannel implements AgentChannel {
   attach(options: AcpConnectionOptions): RecordedAgentChannel {
     this.#options = options;
     return this;
+  }
+
+  /**
+   * The canonical path of the recorded agent.
+   *
+   * @returns The path the recording holds.
+   */
+  get agentPath(): string {
+    return this.#agent.path;
+  }
+
+  /**
+   * Whether a turn is waiting for the conductor.
+   *
+   * @returns Whether a turn is active.
+   */
+  get hasActiveTurn(): boolean {
+    return this.#active !== undefined;
   }
 
   /**
@@ -814,7 +869,9 @@ export class RecordedAgentChannel implements AgentChannel {
         typeof data.protocolVersion === "number" ? data.protocolVersion : 1,
       agentCapabilities: {},
       mcpCapabilities: { http: false, sse: false },
-      sessionCapabilities: { systemPrompt: true },
+      // The recording has an opening prompt exactly when the agent accepted
+      // one, so that is what the replay reports the agent can take.
+      sessionCapabilities: { systemPrompt: this.#agent.opening !== undefined },
       ...(agentInfo === undefined ? {} : { agentInfo }),
       authMethods: [],
       authRequired: data.authRequired === true,
@@ -854,6 +911,9 @@ export class RecordedAgentChannel implements AgentChannel {
    * The runtime's connection seam calls this with the session id and the
    * text; a direct channel user may pass the text alone.
    *
+   * In controlled mode the channel waits for {@link feedStep} and
+   * {@link finishTurn}; the conductor drives the steps in the recorded order.
+   *
    * @param sessionIdOrText - The session id, or the input when no id is given.
    * @param text - The input the runtime sent.
    * @returns The recorded outcome.
@@ -873,11 +933,79 @@ export class RecordedAgentChannel implements AgentChannel {
       );
     }
     this.#turn += 1;
+    if (this.#controlled) return this.#holdTurn(turn);
     for (const step of turn.steps) {
       this.#clock.advanceTo(Date.parse(step.ts));
       await this.#feed(step);
     }
     return { stopReason: turn.stopReason };
+  }
+
+  /**
+   * Waits for the conductor to drive and finish a turn.
+   *
+   * @param turn - The turn the conductor is about to drive.
+   * @returns The outcome the recording holds for it.
+   */
+  async #holdTurn(turn: RecordedTurn): Promise<PromptOutcome> {
+    let ready!: () => void;
+    let finish!: () => void;
+    const readyPromise = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const donePromise = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    this.#active = { turn, ready: readyPromise, done: donePromise, finish };
+    ready();
+    await donePromise;
+    this.#active = undefined;
+    return { stopReason: turn.stopReason };
+  }
+
+  /**
+   * Feeds one recorded step of the active turn.
+   *
+   * @param step - The step to feed.
+   * @throws Error when no turn is active.
+   */
+  async feedStep(step: EventRecord): Promise<void> {
+    const active = this.#active;
+    if (!active) {
+      throw new Error(
+        `The replay conductor fed a step to ${this.#agent.path} with no turn active.`,
+      );
+    }
+    await active.ready;
+    this.#clock.advanceTo(Date.parse(step.ts));
+    await this.#feed(step);
+  }
+
+  /**
+   * Feeds a recorded event that stands for an effect of the runtime.
+   *
+   * The event is written as it was recorded; it is not a step of a turn.
+   *
+   * @param event - The event to write through the runtime's connection seam.
+   * @throws Error when the runtime is not attached.
+   */
+  async feedRecorded(event: EventRecord): Promise<void> {
+    await this.#feed(event);
+  }
+
+  /**
+   * Finishes the active turn with its recorded outcome.
+   *
+   * @throws Error when no turn is active.
+   */
+  finishTurn(): void {
+    const active = this.#active;
+    if (!active) {
+      throw new Error(
+        `The replay conductor finished a turn of ${this.#agent.path} that was not active.`,
+      );
+    }
+    active.finish();
   }
 
   /**
@@ -1012,6 +1140,10 @@ export class RecordedAgentDriver implements AgentDriver {
   readonly #recording: ReplayRecording;
   /** The clock every fed event moves. */
   readonly #clock: ReplayClock;
+  /** Whether the conductor feeds the steps of each turn. */
+  readonly #controlled: boolean;
+  /** The channels opened so far, in the order the runtime opened them. */
+  readonly #channels: RecordedAgentChannel[] = [];
   /** The position of the next agent to open. */
   #next = 0;
 
@@ -1020,10 +1152,25 @@ export class RecordedAgentDriver implements AgentDriver {
    *
    * @param recording - The recording to replay.
    * @param clock - The clock the fed events advance.
+   * @param controlled - Whether the conductor feeds the steps.
    */
-  constructor(recording: ReplayRecording, clock: ReplayClock) {
+  constructor(
+    recording: ReplayRecording,
+    clock: ReplayClock,
+    controlled = false,
+  ) {
     this.#recording = recording;
     this.#clock = clock;
+    this.#controlled = controlled;
+  }
+
+  /**
+   * The channels the runtime has opened, in order.
+   *
+   * @returns The channels opened so far.
+   */
+  get channels(): readonly RecordedAgentChannel[] {
+    return [...this.#channels];
   }
 
   /**
@@ -1041,7 +1188,13 @@ export class RecordedAgentDriver implements AgentDriver {
       );
     }
     this.#next += 1;
-    return new RecordedAgentChannel(agent, this.#clock);
+    const channel = new RecordedAgentChannel(
+      agent,
+      this.#clock,
+      this.#controlled,
+    );
+    this.#channels.push(channel);
+    return channel;
   }
 }
 
@@ -1058,17 +1211,36 @@ export interface ReplayHandle {
 }
 
 /**
+ * How a replay handle drives the recorded agents.
+ */
+export interface ReplayHandleOptions {
+  /**
+   * Whether the conductor feeds the steps of each turn.
+   *
+   * When it is false, a channel feeds its recorded turn by itself, which is
+   * what the channel tests use.
+   */
+  readonly controlled?: boolean;
+}
+
+/**
  * Builds the driver and the factory of one replay.
  *
  * @param recording - The recording to replay.
  * @param clock - The clock the fed events advance.
+ * @param options - How the channels are driven.
  * @returns The driver, the factory and the clock.
  */
 export function createReplayHandle(
   recording: ReplayRecording,
   clock: ReplayClock,
+  options: ReplayHandleOptions = {},
 ): ReplayHandle {
-  const driver = new RecordedAgentDriver(recording, clock);
+  const driver = new RecordedAgentDriver(
+    recording,
+    clock,
+    options.controlled === true,
+  );
   const factory: AgentConnectionFactory = async (options) => {
     const channel = await driver.open({ kind: "codex", cwd: options.cwd });
     channel.attach(options);
@@ -1148,6 +1320,263 @@ function sessionInput(
 }
 
 /**
+ * The ask-before-executing setting the recording holds.
+ *
+ * The runtime records the setting of the adapter it started; the replay
+ * registers the same one, so that the `agent.ask_first` event it derives
+ * carries what the recorded run carried.
+ *
+ * @param recording - The recording to read.
+ * @returns The recorded setting, or undefined when it holds none.
+ */
+function recordedAskFirst(
+  recording: ReplayRecording,
+): AskFirstSetting | undefined {
+  for (const agent of recording.agents) {
+    const asked = agent.askFirst?.data.asked;
+    if (isRecord(asked) && typeof asked.source === "string") {
+      return asked as unknown as AskFirstSetting;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Starts a child from the arguments of a recorded `spawn_agent` call.
+ *
+ * The runtime's own spawn path is used, so the child, its events and its
+ * first turn are what the runtime would have produced; only the inputs come
+ * from the recording.
+ *
+ * @param session - The session the child belongs to.
+ * @param parent - The canonical path of the recorded caller.
+ * @param args - The arguments of the recorded call.
+ * @returns The canonical path of the new child.
+ * @throws Error when the runtime refuses the spawn.
+ */
+async function spawnFromRecording(
+  session: Session,
+  parent: string,
+  args: unknown,
+): Promise<string> {
+  const input = isRecord(args) ? args : {};
+  const taskName = typeof input.task_name === "string" ? input.task_name : "";
+  const message = typeof input.message === "string" ? input.message : "";
+  const worktree = input.worktree === true;
+  const result = await session.spawn(parent, taskName, message, worktree);
+  if ("code" in result) {
+    throw new Error(
+      `The recorded spawn of ${taskName} under ${parent} was refused: ${result.reason}`,
+    );
+  }
+  return result.path;
+}
+
+/**
+ * Counts the turns of an agent that have ended.
+ *
+ * @param session - The session to read.
+ * @param path - The canonical path of the agent.
+ * @returns The number of `agent.turn_ended` events for it.
+ */
+function endedTurnCount(session: Session, path: string): number {
+  return session.log
+    .readAll()
+    .filter(
+      (event) => event.type === "agent.turn_ended" && event.agent === path,
+    ).length;
+}
+
+/**
+ * Waits until the runtime has recorded everything a finished turn writes.
+ *
+ * The runtime writes the end of a turn and the notification of the parent
+ * after the agent's prompt returns, so the conductor lets the event loop run
+ * until the log holds the end and has stopped growing.
+ *
+ * @param session - The session to watch.
+ * @param path - The canonical path of the agent whose turn ended.
+ * @throws Error when the turn does not end within the bounded wait.
+ */
+async function settleTurn(session: Session, path: string): Promise<void> {
+  const endedBefore = endedTurnCount(session, path);
+  let length = session.log.readAll().length;
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const events = session.log.readAll();
+    const ended = endedTurnCount(session, path) > endedBefore;
+    if (ended && events.length === length) return;
+    length = events.length;
+  }
+  throw new Error(`The replayed turn of ${path} did not finish.`);
+}
+
+/**
+ * Drives the recorded agents in the order the recording holds.
+ *
+ * The conductor walks the recording once. A recorded step of an agent is fed
+ * to that agent's channel, a recorded `spawn_agent` call starts its child
+ * through the runtime's spawn path, a recorded prompt is sent to the agent,
+ * and a recorded return finishes the turn. Every other event is one the
+ * runtime derives from those operations.
+ *
+ * The turn of an agent is held until the recording reaches its steps, so the
+ * turns of several agents interleave exactly as they were recorded.
+ *
+ * @param session - The session the replay created.
+ * @param recording - The recording to drive.
+ * @param handle - The driver and the clock of the replay.
+ */
+async function driveRecordedAgents(
+  session: Session,
+  recording: ReplayRecording,
+  handle: ReplayHandle,
+): Promise<void> {
+  const channels = new Map<string, RecordedAgentChannel>();
+  const rootChannel = handle.driver.channels[0];
+  if (!rootChannel) {
+    throw new Error("The replay did not start the root agent.");
+  }
+  channels.set(ROOT_PATH, rootChannel);
+  const sends: Promise<void>[] = [];
+  for (const event of recording.events) {
+    await driveRecordedEvent(session, event, channels, handle, sends);
+  }
+  await Promise.all(sends);
+}
+
+/**
+ * Drives the operation one recorded event stands for.
+ *
+ * @param session - The session the replay created.
+ * @param event - The event whose operation is driven.
+ * @param channels - The channels, by the canonical path of the agent.
+ * @param handle - The driver and the clock of the replay.
+ * @param sends - The promises of the prompts the conductor started.
+ */
+async function driveRecordedEvent(
+  session: Session,
+  event: EventRecord,
+  channels: Map<string, RecordedAgentChannel>,
+  handle: ReplayHandle,
+  sends: Promise<void>[],
+): Promise<void> {
+  const path = event.agent;
+  if (path === undefined) return;
+  if (event.type === "tool.called") {
+    await driveToolCalled(session, event, path, channels, handle);
+    return;
+  }
+  if (event.type === "tool.returned") {
+    await channels.get(path)?.feedRecorded(event);
+    return;
+  }
+  if (isFedEvent(event)) {
+    await driveRecordedStep(event, path, channels);
+    return;
+  }
+  if (event.type === "agent.prompt.sent") {
+    drivePromptSent(session, event, path, channels, sends);
+    return;
+  }
+  if (event.type === "agent.prompt.returned") {
+    await drivePromptReturned(session, path, channels);
+  }
+}
+
+/**
+ * Writes a recorded collaboration call and starts the child it spawns.
+ *
+ * @param session - The session the replay created.
+ * @param event - The recorded `tool.called` event.
+ * @param path - The canonical path of the caller.
+ * @param channels - The channels, by the canonical path of the agent.
+ * @param handle - The driver and the clock of the replay.
+ */
+async function driveToolCalled(
+  session: Session,
+  event: EventRecord,
+  path: string,
+  channels: Map<string, RecordedAgentChannel>,
+  handle: ReplayHandle,
+): Promise<void> {
+  await channels.get(path)?.feedRecorded(event);
+  if (event.data.tool !== "spawn_agent") return;
+  const child = await spawnFromRecording(session, path, event.data.arguments);
+  const childChannel = handle.driver.channels.at(-1);
+  if (childChannel) channels.set(child, childChannel);
+}
+
+/**
+ * Feeds one recorded step of an active turn.
+ *
+ * An update outside a turn is one the runtime derives, such as the
+ * authoritative message it writes once a turn ends; only a step that belongs
+ * to an active turn is fed.
+ *
+ * @param event - The step to feed to the active turn.
+ * @param path - The canonical path of the agent.
+ * @param channels - The channels, by the canonical path of the agent.
+ */
+async function driveRecordedStep(
+  event: EventRecord,
+  path: string,
+  channels: Map<string, RecordedAgentChannel>,
+): Promise<void> {
+  const channel = channels.get(path);
+  if (channel?.hasActiveTurn) await channel.feedStep(event);
+}
+
+/**
+ * Sends a recorded prompt to an agent that has no turn active.
+ *
+ * A root turn is started here. A child was started by its spawn, so its turn
+ * is already active and is not sent again.
+ *
+ * @param session - The session the replay created.
+ * @param event - The recorded `agent.prompt.sent` event.
+ * @param path - The canonical path of the agent.
+ * @param channels - The channels, by the canonical path of the agent.
+ * @param sends - The promises of the prompts the conductor started.
+ */
+function drivePromptSent(
+  session: Session,
+  event: EventRecord,
+  path: string,
+  channels: Map<string, RecordedAgentChannel>,
+  sends: Promise<void>[],
+): void {
+  const channel = channels.get(path);
+  if (!channel || channel.hasActiveTurn) return;
+  const send = session.handles
+    .get(path)
+    ?.send(
+      typeof event.data.text === "string" ? event.data.text : "",
+      typeof event.data.reason === "string" ? event.data.reason : "direct",
+    );
+  if (!send) return;
+  sends.push(send);
+}
+
+/**
+ * Finishes the active turn of an agent and waits for what its end writes.
+ *
+ * @param session - The session the replay created.
+ * @param path - The canonical path of the agent.
+ * @param channels - The channels, by the canonical path of the agent.
+ */
+async function drivePromptReturned(
+  session: Session,
+  path: string,
+  channels: Map<string, RecordedAgentChannel>,
+): Promise<void> {
+  const channel = channels.get(path);
+  if (!channel?.hasActiveTurn) return;
+  channel.finishTurn();
+  await settleTurn(session, path);
+}
+
+/**
  * Replays a recording and compares the trace it produces.
  *
  * @param events - The recorded events to feed.
@@ -1164,7 +1593,7 @@ export async function replayRecording(
     options.workspace ?? path.join(os.tmpdir(), "wagvobot-replay", "workspace");
   const configDir = mkdtempSync(path.join(os.tmpdir(), "wagvobot-replay-"));
   const clock = new ReplayClock(Date.parse(recording.session.ts));
-  const handle = createReplayHandle(recording, clock);
+  const handle = createReplayHandle(recording, clock, { controlled: true });
   const startedMs = Date.now();
   try {
     const state = createRuntimeState({
@@ -1176,11 +1605,15 @@ export async function replayRecording(
       cleanEnvironment: true,
       driverFactory: handle.factory,
     });
-    const session = await state.sessions.create(
-      sessionInput(recording, workspace),
-    );
-    const root = session.handles.get(ROOT_PATH);
-    if (!root) {
+    const input = sessionInput(recording, workspace);
+    const asked = recordedAskFirst(recording);
+    if (asked) {
+      const base = state.registry.get(input.agentKind);
+      if (base)
+        state.registry.addCustom(input.agentKind, { ...base, askFirst: asked });
+    }
+    const session = await state.sessions.create(input);
+    if (!session.handles.get(ROOT_PATH)) {
       throw new Error("The replay did not start the root agent.");
     }
     const rootRecording = recording.agents.find(
@@ -1189,9 +1622,7 @@ export async function replayRecording(
     if (!rootRecording) {
       throw new Error("The recording has no turn for the root agent.");
     }
-    for (const turn of rootRecording.turns) {
-      await root.send(turn.prompt, turn.reason);
-    }
+    await driveRecordedAgents(session, recording, handle);
     const produced = session.log.readAll();
     const durationMs = Date.now() - startedMs;
     return {

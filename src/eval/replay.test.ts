@@ -531,6 +531,134 @@ describe("the replay channel", () => {
   });
 });
 
+describe("the controlled replay channel", () => {
+  it("holds a turn until the conductor feeds its steps and finishes it", async () => {
+    const recording = parseReplayRecording(
+      minimalRecording([ev(6, "agent.other", { sessionUpdate: "x" }, "/root")]),
+    );
+    const handle = createReplayHandle(recording, new ReplayClock(0), {
+      controlled: true,
+    });
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    expect(handle.driver.channels).toHaveLength(1);
+    expect(channel.agentPath).toBe("/root");
+    expect(channel.hasActiveTurn).toBe(false);
+    const saw: string[] = [];
+    channel.attach({
+      command: [],
+      cwd: "/tmp",
+      onEvent: (event) => saw.push(event.type),
+    });
+    const outcome = channel.prompt("do the task");
+    expect(channel.hasActiveTurn).toBe(true);
+    const step = recording.agents[0]?.turns[0]?.steps[0];
+    expect(step).toBeDefined();
+    await channel.feedStep(step as EventRecord);
+    channel.finishTurn();
+    await expect(outcome).resolves.toEqual({ stopReason: "end_turn" });
+    expect(saw).toEqual(["agent.other"]);
+    expect(channel.hasActiveTurn).toBe(false);
+  });
+
+  it("refuses a step or a finish with no turn active", async () => {
+    const recording = parseReplayRecording(minimalRecording());
+    const handle = createReplayHandle(recording, new ReplayClock(0), {
+      controlled: true,
+    });
+    const channel = await handle.driver.open({ kind: "codex", cwd: "/tmp" });
+    await expect(channel.feedStep(ev(1, "agent.other", {}))).rejects.toThrow(
+      "no turn active",
+    );
+    expect(() => channel.finishTurn()).toThrow("not active");
+  });
+
+  it("reports the system prompt capability from the recorded opening", async () => {
+    const withOpening = handleFor([
+      ev(1, "session.created", { agentKind: "codex" }),
+      ev(2, "agent.started", {}, "/root"),
+      ev(3, "agent.prompt.opening", { text: "hello" }, "/root"),
+      ev(4, "agent.prompt.sent", { text: "x" }, "/root"),
+      ev(5, "agent.prompt.returned", { status: "completed" }, "/root"),
+    ]).handle;
+    const opened = await withOpening.driver.open({
+      kind: "codex",
+      cwd: "/tmp",
+    });
+    expect((await opened.initialize()).sessionCapabilities.systemPrompt).toBe(
+      true,
+    );
+    const plain = handleFor(minimalRecording()).handle;
+    const bare = await plain.driver.open({ kind: "codex", cwd: "/tmp" });
+    expect((await bare.initialize()).sessionCapabilities.systemPrompt).toBe(
+      false,
+    );
+  });
+});
+
+describe("the recording-order conductor", () => {
+  it("refuses a recorded spawn the runtime rejects", async () => {
+    const events = [
+      ev(1, "session.created", {
+        agentKind: "codex",
+        gitRepository: false,
+        limits: LIMITS,
+      }),
+      ev(2, "agent.spawned", { kind: "codex", name: "root" }, "/root"),
+      ev(3, "agent.started", {}, "/root"),
+      ev(4, "agent.ask_first", { applied: true, verified: true }, "/root"),
+      ev(5, "tool.called", { tool: "spawn_agent", arguments: {} }, "/root"),
+      ev(
+        6,
+        "tool.returned",
+        { tool: "spawn_agent", result: {}, isError: true },
+        "/root",
+      ),
+      ev(7, "agent.prompt.sent", { text: "x" }, "/root"),
+      ev(8, "agent.prompt.returned", { status: "completed" }, "/root"),
+    ];
+    await expect(replayRecording(events)).rejects.toThrow("was refused");
+  });
+
+  it("logs a recorded collaboration call that spawns nothing", async () => {
+    const events = minimalRecording([
+      ev(6, "tool.called", { tool: "list_agents", arguments: {} }, "/root"),
+      ev(
+        7,
+        "tool.returned",
+        {
+          tool: "list_agents",
+          result: { text: "ok" },
+          isError: false,
+          cause: 6,
+        },
+        "/root",
+      ),
+    ]);
+    const result = await replayRecording(events);
+    expect(result.produced.length).toBeGreaterThan(0);
+  });
+
+  it("skips a recorded return of an agent it never started", async () => {
+    const events = [
+      ev(1, "session.created", {
+        agentKind: "codex",
+        gitRepository: false,
+        limits: LIMITS,
+      }),
+      ev(2, "agent.spawned", { kind: "codex", name: "root" }, "/root"),
+      ev(3, "agent.started", {}, "/root"),
+      ev(4, "agent.ask_first", { applied: true, verified: true }, "/root"),
+      ev(5, "agent.spawned", { kind: "codex", name: "ghost" }, "/root/ghost"),
+      ev(6, "agent.prompt.sent", { text: "ghost task" }, "/root/ghost"),
+      ev(7, "agent.prompt.returned", { status: "completed" }, "/root/ghost"),
+      ev(8, "agent.prompt.sent", { text: "root task" }, "/root"),
+      ev(9, "agent.prompt.returned", { status: "completed" }, "/root"),
+    ];
+    const result = await replayRecording(events);
+    expect(result.produced.length).toBeGreaterThan(0);
+  });
+});
+
 describe("the replay of a synthetic session", () => {
   it("replays a sparse session without git state, title or limits", async () => {
     const events = minimalRecording([], {
