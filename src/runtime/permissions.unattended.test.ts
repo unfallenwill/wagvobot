@@ -262,6 +262,37 @@ describe("the unattended permission policy", () => {
     }
   });
 
+  it("checks every operand, an option value and a redirection of any spelling", () => {
+    const refused: readonly (readonly [string, string])[] = [
+      ["ln a b /etc", "outside the working scope"],
+      ["ln -s a b /etc", "outside the working scope"],
+      ["ln /etc/passwd hardlink", "outside the working scope"],
+      ["cp a b /etc", "outside the working scope"],
+      ["cp /etc/passwd .", "outside the working scope"],
+      ["install -m 644 /etc/passwd x", "outside the working scope"],
+      ['cp --target-directory="/etc" evil', "outside the working scope"],
+      ["cp -t '..' evil", "outside the working scope"],
+      ["git -C /etc status", "outside the working scope"],
+      ["git --git-dir=/etc status", "outside the working scope"],
+      ["git log --output=/etc/x", "outside the working scope"],
+      ["sort -o /etc/x file", "outside the working scope"],
+      ["grep -f /etc/passwd x", "outside the working scope"],
+      ["cat x <> /etc/passwd", "outside the working scope"],
+      ["cat x<>/etc/passwd", "outside the working scope"],
+      ["cat x &> /etc/y", "unreadable"],
+      ["cat x >&/etc/y", "unreadable"],
+      ["cat x &>> out.txt", "unreadable"],
+    ];
+    for (const [command, rule] of refused) {
+      const decision = judge(command);
+      expect(decision.approved, command).toBe(false);
+      expect(decision.rule, command).toBe(rule);
+    }
+    for (const command of ["cp a b c", "mv a b c", "ln a b", "cat <<< text"]) {
+      expect(judge(command).approved, command).toBe(true);
+    }
+  });
+
   it("keeps the readable spellings of the approved requests", () => {
     for (const command of [
       "cat notes.txt",
