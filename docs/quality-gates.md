@@ -237,9 +237,8 @@ assignment to one of them, a `delete`, or a call of a mutator (`set`,
 `delete`, `push`, `apply`, `post`, `recordUsage`, the other names the state
 classes declare, and any method starting with `record`, `mark`, `set`, `add`
 or `remove`) as a write. Three things are allowed: initializing a root field
-in a constructor, the `Session.apply` and `Session.applyLegacyUnread` seam
-that delegates to the kernel fold, and `src/runtime/kernel/**` itself. No
-production file is exempt.
+in a constructor, the `Session.apply` seam that delegates to the kernel fold,
+and `src/runtime/kernel/**` itself. No production file is exempt.
 
 ## Documentation comments
 

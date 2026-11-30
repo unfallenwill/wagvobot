@@ -137,7 +137,7 @@ Codex 的适配器把「先询问」模式放在启动环境里，因为探测�
 
 ## 6. 会话与 agent 树
 
-- **会话**：`session_create` 记录工作目录、git 状态和标题，启动 root，进入 `idle`。`session_list`/`session_get` 读磁盘快照，守护进程不在也能列。`session_send` 给 idle 的 agent 开始一个 turn，给 busy 的 agent 在消息边界投递。`session_resume` 恢复 paused 或 interrupted 的会话。`session_stop` 取消 turn、关闭 agent、保留 worktree。`session_export` 导出 Markdown。
+- **会话**：`session_create` 记录工作目录、git 状态和标题，启动 root，进入 `idle`。`session_list`/`session_get` 读磁盘快照，守护进程不在也能列。`session_send` 给 idle 的 agent 开始一个 turn，给 busy 的 agent 在消息边界投递。`session_resume` 恢复 paused 或 interrupted 的会话。`session_stop` 取消 turn、关闭 agent、保留 worktree。`session_export` 导出 Markdown。上一版本记录的会话（日志里有 S-12 改掉的七个事件名之一，或 `mailbox.unread`）不迁移也不删除，列表里不再出现；按编号访问它时返回「该会话由较早的版本记录，无法打开」。
 - **agent 树**：规范路径是 `/root` 和 `/root/<task>`。协作工具是 `spawn_agent`、`send_message`、`followup_task`、`wait_agent`、`list_agents`、`close_agent`、`interrupt_agent`。子 agent 继承 root 的种类。深度上限默认 1，所以只有 root 能派生。一个 turn 正常结束会给父 agent 发通知；worktree agent 的 turn 结束附带交接（分支、路径、改动文件）。
 - **状态**：`pending_init`、`running`、`completed`、`interrupted`、`errored`、`crashed`、`shutdown`。意外退出额外记 `crashed`。
 
@@ -263,6 +263,10 @@ wagvobot eval replay <夹具文件>
 
 `eval replay` 读一份录制的轨迹（和运行目录里的 `trajectory.jsonl` 同一格式），用重放驱动脱开 agent 重跑，比较归一化之后的事件序列：打印两条轨迹是否逐条相同；不同时给出第一个不同的序号，并以非零码退出。它同时打印设计 4.6 的三条边界：不能预测真实 agent 对改动的反应；两次真实运行之间只能用统计比较；重放用的是记录下来的结果，副作用没有重新执行，不能当成「重跑之后结果一样」。仓库里的 `src/eval/fixtures/failing-test/trajectory.jsonl` 是一份夹具样例，录自一次真实的 Codex 运行。
 
+重放从录制的第一条 `session.created` 事件取当时的工作目录，用它把录制里的路径归一化成 `<workspace>`；即使那个目录在这台机器上已经不存在，比较也不会在第一条事件上报出差异。每次重放都新建只属于自己的临时配置目录和工作目录，结束（包括出错）就删除，并发的重放各用各的。录制里带 worktree 的派生不重新创建：重放从 `agent.worktree_changed` 和 `agent.worktree_handoff` 取那棵 worktree 交给运行时，所以重放自己不运行 git。
+
+**重放目前只重新执行 `spawn_agent`。** `send_message`、`followup_task` 和消息板工具产生的 `mail.posted`、`message.sent`、`board.post_created` 还不会在重放里出现，所以一份多 agent 的录制会报出假的差异。这是已知缺口【待验证 V-19】：仓库里唯一的夹具是单 agent 的，D-39 要的第二份夹具还没有录到。
+
 把一份运行目录里的 `trajectory.jsonl` 存成夹具之前，先清掉机器的痕迹：工作目录换成 `<workspace>`，用户名换成 `user`，家目录换成 `~`，不留令牌。只看路径不够：命令的输出里也会带着用户名，比如一次目录列表的属主一栏。`src/eval/sanitize.ts` 的 `scrubTrajectory` 做这件替换，`machineReplacements()` 给出本机的用户名和家目录；`sanitize.test.ts` 钉住仓库里的夹具不含本机的用户名和家目录。用它做成夹具：
 
 ```bash
@@ -276,8 +280,8 @@ npm run eval:fixture -- <运行目录>/trajectory.jsonl <夹具文件>
 - `version`：报告格式的版本，当前是 `1`。
 - `runId`：运行编号，也是运行目录的名字。
 - `manifest`：`manifest.json` 的内容（任务、profile 哈希、运行时与 agent 版本、限额、无人值守声明、起止时间、`outcome`、workspace、事件数、验证摘要、期望）。裸轨迹重读时可能为 `null`。
-- `verify`：验证命令的结果：`passed`、`timedOut`、`exitCode`，能拿到时还有 `command`、`args`、`durationMs`；运行被中断、命令没跑时是 `skipped: true` 加 `reason`。
-- `assertions`：`passed`、`failed` 和 `results`。每条是 `{ name, passed, explanation }`；`name` 是稳定的机器可读名，失败时 `explanation` 是一句能照着改的话。固定十条：`result.verify-passed`、`result.verify-not-timed-out`、`result.root-turn-ended`、`result.root-turn-completed`、`decomposition.no-rejected-spawns`、`tools.no-errors`、`permission.no-hard-guard-hits`、`agent.builtin-subagents-not-started`、`agent.runtime-collaboration-used`、`cost.within-token-limit`。
+- `verify`：验证命令的结果：`passed`、`timedOut`、`exitCode`，能拿到时还有 `command`、`args`、`durationMs`；运行被中断、命令没跑时是 `skipped: true` 加 `reason`。`restored` 是验证前被还原的受保护路径，空数组表示 agent 没有动过验证依赖的文件，命令没跑时也有这个字段。
+- `assertions`：`passed`、`failed` 和 `results`。每条是 `{ name, passed, explanation }`；`name` 是稳定的机器可读名，失败时 `explanation` 是一句能照着改的话。固定十一条：`result.verify-passed`、`result.verify-not-timed-out`、`result.verification-files-unchanged`、`result.root-turn-ended`、`result.root-turn-completed`、`decomposition.no-rejected-spawns`、`tools.no-errors`、`permission.no-hard-guard-hits`、`agent.builtin-subagents-not-started`、`agent.runtime-collaboration-used`、`cost.within-token-limit`。两条 `root-turn-*` 说的是 root 的最后一个 turn：被唤醒后的第二轮也算在这次运行里。
 - `metrics`：下面八组。
 
 **`metrics` 每一组的含义。**
@@ -347,6 +351,18 @@ S-12c 的基线评估结果如下（每个任务 3 次，全部为默认 profile
 
 表中的「通过」指 `manifest.outcome` 为 `completed` 且 `verify.passed` 为 true，15 次运行全部满足。断言（`assertions.json`）另算：12 次为 9/10，`parallel-spawn` 的 3 次为 8/10。每次都有 `agent.runtime-collaboration-used` 失败，因为真实的 Codex 一次也没有调用运行时的协作工具（V-13）；`parallel-spawn` 的 3 次还失败 `agent.builtin-subagents-not-started`，因为 Codex 用了自带的子代理，即使评估驱动设置了 `CODEX_CONFIG` 的 `multi_agent=false`（D-40、FR-E-2 记录的 Codex 0.172.0 行为）。这是测量结果，不是任务失败；默认 profile 下运行时的协作工具尚未被走过。五次命令的墙钟合计约 10 分 21 秒（1m42.4s、1m52.3s、3m3.8s、2m4.4s、1m38.3s），原始证据留在 `$BASELINE_OUT`，不进仓库。
 
+**第二份基线（发布前的最终代码，提交 `098f4d4`）。** 两轮审查的修正改了评估的语义：验证前还原受保护的路径，运行持续到会话安静，报告多一条断言。同样的命令在最终代码上重跑了一遍，格式同上：
+
+| 任务                  | 通过/总数 | 主要指标                                                                                                                                                                                                     |
+| --------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `failing-test`        | 3/3       | 时长 22.2/20.1/12.5 s；verify 3/3；还原的受保护路径 0；tokens 26.1k/24.2k/23.1k；运行时协作工具调用 0；内置子代理启动 0；断言 10/11（`agent.runtime-collaboration-used` 失败）                               |
+| `small-change`        | 3/3       | 时长 10.6/13.3/12.2 s；verify 3/3；还原 0；tokens 22.2k/22.8k/23.0k；运行时协作工具调用 0；内置子代理启动 0；断言 10/11（`agent.runtime-collaboration-used` 失败）                                           |
+| `parallel-spawn`      | 3/3       | 时长 25.2/22.0/24.0 s；verify 3/3；还原 0；tokens 23.5k/23.6k/23.7k；运行时协作工具调用 0；内置子代理启动 2/2/2；断言 9/11（`agent.builtin-subagents-not-started`、`agent.runtime-collaboration-used` 失败） |
+| `interface-change`    | 3/3       | 时长 12.0/15.9/11.4 s；verify 3/3；还原 0；tokens 23.5k/24.2k/23.1k；运行时协作工具调用 0；内置子代理启动 0；断言 10/11（`agent.runtime-collaboration-used` 失败）                                           |
+| `two-unrelated-edits` | 3/3       | 时长 11.2/13.0/14.3 s；verify 3/3；还原 0；tokens 22.8k/22.9k/22.9k；运行时协作工具调用 0；内置子代理启动 0；断言 10/11（`agent.runtime-collaboration-used` 失败）                                           |
+
+15 次运行全部完成并通过验证，没有一次改动验证依赖的文件（`verify.restored` 都是空数组），`result.verification-files-unchanged` 15 次都通过。两份基线的 profile 哈希（`042eab03`）和 Codex 版本相同，结论也一致：真实 Codex 一次也没有调用运行时的协作工具。时长比第一份短一半左右，差在 agent 的回合本身：两份里运行时长都几乎等于 root 回合的用时，运行器只多零点几秒；第一份是下午在还并行跑着测试和门禁的机器上测的。所以跨时段比较时长没有意义，比较两次实验要在同一时段里背靠背跑。五次命令的墙钟合计约 5 分 20 秒（1m12s、53s、1m28s、54s、53s），原始证据同样留在仓库之外。
+
 ## 16. 已知限制
 
 - 只有 Codex 被探测和演练；其余四种只有适配器，没有启动过。
@@ -354,7 +370,12 @@ S-12c 的基线评估结果如下（每个任务 3 次，全部为默认 profile
 - 协作工具走 stdio 桥；Codex 的 HTTP MCP 工具调用在探测里被取消，运行时不用 HTTP。
 - 界面只在 Claude Code 里验收，V-9 是人工步骤。
 - 权限引擎靠 agent 发出的 tool-call 更新来判断命令；读不出命令的请求会转给用户，而不是猜。
-- 重构的提交都在 `refactor-kernel` 分支上；没有推送，也没有改写 `main`、`v1`、`quality-gates` 的历史。
+- 重构的提交都在 `refactor-kernel` 分支上，经一个 PR 合并；不改写 `main`、`v1`、`quality-gates` 的历史。
+- 被批准的构建、测试和 git 命令会运行工作目录自己的代码：`npm test` 的脚本、`make`，以及 git 的钩子、过滤器和别名。这是它们本来的用途。无人值守策略判断的是 agent 自报的那条命令，管不到命令运行之后的事（设计第 6 节），规格里也写明它不是操作系统级沙箱。
+- 重放目前只重新执行 `spawn_agent`，多 agent 的录制会报出假的差异（V-19，见第 11 节「重放」）。
+- 会话列表里的待办数读的是磁盘快照：权限请求排队时不立即更新，要到回合结束才更新。v1 就是这样。
+- 界面的「中断」按钮只改显示的状态，不会取消 agent 正在执行的 turn；协作工具 `interrupt_agent` 会取消。v1 就是这样，这次没有改。
+- `scripts/ac3-run.mjs` 的一条收尾路径引用了未定义的 `EVIDENCE_DIR`，走到那里时汇总文件写不出来。v1 就是这样，这次没有改。
 
 ## 17. 给来改运行时的 agent
 
@@ -379,8 +400,10 @@ S-12c 的基线评估结果如下（每个任务 3 次，全部为默认 profile
 **重跑。**
 
 - 单任务：`wagvobot eval run --task <名字> --repeat 3 --profile <文件> [--out <目录>]`。`--repeat` 默认 3，`--parallel` 目前只接受 1。
-- 任务在 `src/eval/tasks/<名字>/`：`task.json` 是验证命令、限额、时间盒、无人值守声明和期望，`task.md` 给 root，`fixture/` 是自带的干净仓库。夹具不联网安装，验证命令只用机器上已有的工具；新增任务后先在临时副本里演示“原样失败、正确修复后通过”，再跑真实评估。
-- 每次运行的服务只在回环端口提供 `/agent`，宿主端点 `/mcp` 和界面资源不在那个端口上。验证命令和评估用的 git 调用只拿到白名单环境，git 调用另外关掉 fsmonitor 与 pager，仓库本地配置了 clean filter 时拒绝读取状态。
+- 任务在 `src/eval/tasks/<名字>/`：`task.json` 是验证命令、验证依赖的路径（`verify.protect`）、限额、时间盒、无人值守声明和期望，`task.md` 给 root，`fixture/` 是自带的干净仓库。夹具不联网安装，验证命令只用机器上已有的工具；新增任务后先在临时副本里演示“原样失败、正确修复后通过”，再跑真实评估。
+- `verify.protect` 必填、可以为空，每一项是夹具里存在的一个文件或目录：验证程序和测试。验证前，运行器把这些路径与夹具逐字节比较，agent 改过或删掉的先用夹具的副本还原，还原了哪些记进 `verify.json` 的 `restored`；还原过任何路径，报告的 `result.verification-files-unchanged` 断言就失败。所以删掉失败的测试、改写 `verify.mjs` 都不能让评估通过，而且会留在报告里。
+- root 的 turn 结束后，运行器等到运行时报告会话安静（没有 turn 在跑，也没有待唤醒的邮件）才读事件日志和验证。等待和 turn 共用任务的时间盒，用尽就中断并记为超时。
+- 每次运行的服务只在回环端口提供 `/agent`，宿主端点 `/mcp` 和界面资源不在那个端口上；服务绑不上端口时，这次运行按启动失败处理，临时目录照常删除。验证命令和评估用的 git 调用只拿到白名单环境。git 调用另外关掉 fsmonitor、pager 和可选锁，并把 `core.hooksPath` 指向空设备；`.git` 不是真目录、配置文件（含 `.git/config.worktree`）里有 filter 或 include、或者工作树里任何一个 `.gitattributes` 选择了 filter 时，不运行 git。turn 之后 `git status` 读不出来不丢证据，记成 `<unreadable: …>` 后照常写日志和验证。
 - 测试和本地实验用 `--driver scripted` 或 `--driver fake-agent`，它们不启动真实 Codex；真实 Codex 只在明确授权的评估运行里用。
 - 改完代码先跑 `npm run gate`，再让提交经过仓库钩子。不要为了让自己过关而加忽略项、`.skip` 或覆盖率忽略注释。
 

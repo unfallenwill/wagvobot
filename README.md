@@ -271,8 +271,9 @@ hook, so a commit that breaks a gate is rejected. See
 - The permission engine judges a command from the tool-call update the agent
   emits; a request with no readable command is routed to the user rather than
   guessed at.
-- The refactor's commits are on the `refactor-kernel` branch; nothing has been
-  pushed and `main` is unchanged.
+- The refactor's commits are on the `refactor-kernel` branch and reach `main`
+  through one pull request; the history of `main`, `v1` and `quality-gates` is
+  not rewritten.
 
 ## More documentation
 
