@@ -13,13 +13,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startHttpServer } from "./main.js";
 import { driverNamed } from "./eval/drivers.js";
 import { buildReport } from "./eval/report.js";
-import { REPLAY_LIMITS } from "./eval/replay.js";
+import { readReplayFixture, REPLAY_LIMITS } from "./eval/replay.js";
 import { runEval, type EvalRunOptions } from "./eval/runner.js";
 import type { EventRecord } from "./runtime/events.js";
 import { projectRoot, resolveConfig } from "./config.js";
 import {
   runEvalCommand,
   runEvalCompareCommand,
+  runEvalJudgeCommand,
   runEvalReportCommand,
   runEvalTimelineCommand,
   runReplayCommand,
@@ -610,5 +611,215 @@ describe("the eval timeline command", () => {
         "missing",
       ]),
     ).toThrow(/trajectory of run "missing" cannot be read/);
+  });
+});
+
+describe("the eval judge command", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-judge-cli-"));
+  });
+
+  afterEach(() => {
+    rmSync(directory, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Writes a real recorded trajectory into a run directory.
+   *
+   * @param runId - The run the directory belongs to.
+   * @returns The run directory and the events it holds.
+   */
+  function recordedRun(runId: string): {
+    runDirectory: string;
+    events: readonly EventRecord[];
+  } {
+    const runDirectory = path.join(directory, runId);
+    mkdirSync(runDirectory, { recursive: true });
+    const fixture = fileURLToPath(
+      new URL("./eval/fixtures/failing-test/trajectory.jsonl", import.meta.url),
+    );
+    copyFileSync(fixture, path.join(runDirectory, "trajectory.jsonl"));
+    return { runDirectory, events: readReplayFixture(fixture) };
+  }
+
+  /**
+   * Writes a judge file for the recorded run.
+   *
+   * @param runDirectory - Where the run's evidence lives.
+   * @param runId - The run the judge is for.
+   * @param seqs - The events the single finding cites.
+   * @param score - The score to write.
+   */
+  function writeJudge(
+    runDirectory: string,
+    runId: string,
+    seqs: readonly number[],
+    score = 4,
+  ): void {
+    writeFileSync(
+      path.join(runDirectory, "judge.json"),
+      JSON.stringify({
+        version: 1,
+        runId,
+        rubric: "trajectory-judging",
+        score,
+        findings: [{ finding: "The run ended.", seqs }],
+      }),
+    );
+  }
+
+  /**
+   * Writes a report for the recorded run.
+   *
+   * @param runDirectory - Where the run's evidence lives.
+   * @param runId - The run the report belongs to.
+   * @param events - The events the report is built from.
+   */
+  function writeRunReport(
+    runDirectory: string,
+    runId: string,
+    events: readonly EventRecord[],
+  ): void {
+    writeFileSync(
+      path.join(runDirectory, "report.json"),
+      JSON.stringify(
+        buildReport(runId, {
+          events,
+          manifest: null,
+          verify: { passed: true, timedOut: false, exitCode: 0 },
+        }),
+      ),
+    );
+  }
+
+  it("prepares the three files a judge reads", () => {
+    const runId = "2026-11-29T14-22-57-433Z-r01-abc";
+    const { runDirectory, events } = recordedRun(runId);
+    const rubric = path.join(directory, "rubric.md");
+    writeFileSync(rubric, "# Rubric\n");
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runEvalCommand(CONFIG, { out: directory, rubric }, [
+      "eval",
+      "judge",
+      runId,
+    ]);
+    const rendered = readFileSync(
+      path.join(runDirectory, "trajectory.rendered.md"),
+      "utf-8",
+    );
+    expect(rendered).toContain(`### #${String(events[0]?.seq)} `);
+    expect(readFileSync(path.join(runDirectory, "rubric.md"), "utf-8")).toBe(
+      "# Rubric\n",
+    );
+    expect(
+      readFileSync(path.join(runDirectory, "judge.instructions.md"), "utf-8"),
+    ).toContain("wagvobot eval judge");
+    expect(log.mock.calls.flat().join("\n")).toContain(
+      `eval judge ${runId}: wrote`,
+    );
+  });
+
+  it("validates judge.json and merges it into the report", () => {
+    const runId = "run-1";
+    const { runDirectory, events } = recordedRun(runId);
+    writeRunReport(runDirectory, runId, events);
+    writeJudge(runDirectory, runId, [
+      events[0]?.seq ?? 1,
+      events.at(-1)?.seq ?? 1,
+    ]);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runEvalJudgeCommand(CONFIG, { out: directory, check: true }, [
+      "eval",
+      "judge",
+      runId,
+    ]);
+    const report = JSON.parse(
+      readFileSync(path.join(runDirectory, "report.json"), "utf-8"),
+    ) as { judge?: { score: number; findings: unknown[] } };
+    expect(report.judge?.score).toBe(4);
+    expect(report.judge?.findings).toHaveLength(1);
+    expect(log.mock.calls.flat().join("\n")).toContain(
+      `eval judge ${runId}: accepted score 4 with 1 finding(s)`,
+    );
+  });
+
+  it("rejects a citation the trajectory does not have and leaves the report", () => {
+    const runId = "run-1";
+    const { runDirectory, events } = recordedRun(runId);
+    writeRunReport(runDirectory, runId, events);
+    const before = readFileSync(
+      path.join(runDirectory, "report.json"),
+      "utf-8",
+    );
+    writeJudge(runDirectory, runId, [9999]);
+    expect(() =>
+      runEvalJudgeCommand(CONFIG, { out: directory, check: true }, [
+        "eval",
+        "judge",
+        runId,
+      ]),
+    ).toThrow(/cites event sequence 9999/);
+    expect(readFileSync(path.join(runDirectory, "report.json"), "utf-8")).toBe(
+      before,
+    );
+  });
+
+  it("names a missing judge file and a missing report", () => {
+    const runId = "run-1";
+    const { runDirectory } = recordedRun(runId);
+    expect(() =>
+      runEvalJudgeCommand(CONFIG, { out: directory, check: true }, [
+        "eval",
+        "judge",
+        runId,
+      ]),
+    ).toThrow(/judge file .* cannot be read/);
+    writeJudge(runDirectory, runId, [1]);
+    expect(() =>
+      runEvalJudgeCommand(CONFIG, { out: directory, check: true }, [
+        "eval",
+        "judge",
+        runId,
+      ]),
+    ).toThrow(/report of run "run-1" cannot be used/);
+  });
+
+  it("needs one of the two modes and refuses both", () => {
+    const runId = "run-1";
+    recordedRun(runId);
+    expect(() =>
+      runEvalJudgeCommand(CONFIG, { out: directory }, ["eval", "judge", runId]),
+    ).toThrow(/needs --rubric <file> or --check/);
+    expect(() =>
+      runEvalJudgeCommand(
+        CONFIG,
+        { out: directory, rubric: "/virtual/rubric.md", check: true },
+        ["eval", "judge", runId],
+      ),
+    ).toThrow(/takes --rubric or --check, not both/);
+  });
+
+  it("names a rubric it cannot read", () => {
+    const runId = "run-1";
+    recordedRun(runId);
+    expect(() =>
+      runEvalJudgeCommand(
+        CONFIG,
+        { out: directory, rubric: path.join(directory, "missing.md") },
+        ["eval", "judge", runId],
+      ),
+    ).toThrow(/rubric .* cannot be read/);
+  });
+
+  it("needs a run id and refuses one that leaves the output root", () => {
+    expect(() => runEvalJudgeCommand(CONFIG, {}, ["eval", "judge"])).toThrow(
+      /needs a run id/,
+    );
+    expect(() =>
+      runEvalJudgeCommand(CONFIG, {}, ["eval", "judge", "../x"]),
+    ).toThrow(/Invalid run id/);
   });
 });

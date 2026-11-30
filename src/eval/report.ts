@@ -37,6 +37,37 @@ export const ASSERTIONS_FILE = "assertions.json";
 export const METRICS_FILE = "metrics.json";
 
 /**
+ * One observation of a judge, with the events that show it (design FR-E-6).
+ */
+export interface JudgeFinding {
+  /** What the judge observed, in one sentence. */
+  readonly finding: string;
+  /** The sequence numbers of the events that show the observation. */
+  readonly seqs: readonly number[];
+}
+
+/**
+ * The result of judging one run (design FR-E-6, S-11).
+ *
+ * The score is an integer on the rubric's scale. Every finding cites event
+ * sequence numbers of the run's trajectory, so a reader can check the
+ * observation against the recorded events. The score is uncalibrated until
+ * V-15, so nothing may treat it as a fact about the runtime yet.
+ */
+export interface JudgeResult {
+  /** The version of the judge result format. */
+  readonly version: number;
+  /** The identifier of the run the judge read. */
+  readonly runId: string;
+  /** The name of the rubric the judge applied. */
+  readonly rubric: string;
+  /** The score on the rubric's scale. */
+  readonly score: number;
+  /** The observations that support the score. */
+  readonly findings: readonly JudgeFinding[];
+}
+
+/**
  * The report of one run.
  */
 export interface EvalReport {
@@ -52,6 +83,12 @@ export interface EvalReport {
   readonly assertions: AssertionSummary;
   /** The metrics of the run. */
   readonly metrics: EvalMetrics;
+  /**
+   * The judge result merged by `eval judge --check`, when the run has been
+   * judged. The field is optional, so a report written before S-11 and one
+   * written without a judge stay readable at version 1.
+   */
+  readonly judge?: JudgeResult;
 }
 
 /**

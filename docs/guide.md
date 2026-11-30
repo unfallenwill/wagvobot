@@ -273,6 +273,35 @@ wagvobot eval timeline <运行编号> [--out <输出根>]
 - `tools`：`calls`（`tool.called` 按工具名）、`errors`（`tool.returned` 且 `isError: true`，按工具和错误码分层；没有错误码的记为 `uncoded`）、`errorCount`。
 - `agentToolCalls`（D-41）：`builtinSubagentStarts`（agent 自己的子 agent 启动数，按标题 `Start subagent …`）和 `runtimeCollaborationCalls`（`tool.called` 的运行时协作工具调用数）并排放在最前面，后面是 `builtinSubagentCompletions`（`Complete subagent …`）和 `byNameOrTitle`（agent 侧工具调用按 `name` 或 `title` 的计数）。只统计 `agent.tool_call` 里 `sessionUpdate: "tool_call"` 的起始事件，后续的 `tool_call_update` 不重复计数。
 
+**裁判。**
+
+```bash
+wagvobot eval judge <运行编号> --rubric <文件> [--out <输出根>]
+wagvobot eval judge <运行编号> --check [--out <输出根>]
+```
+
+`--rubric` 指向评分标准文件；仓库里的 `src/eval/rubrics/trajectory-judging.md` 是当前使用的版本。准备材料时，命令在运行目录写三份文件：
+
+- `trajectory.rendered.md`：从 `trajectory.jsonl` 渲染出的轨迹，每个事件带自己的 `#序号`，判分时引用这些序号；单个事件的数据超过 2000 字符时截断并标 `…[truncated]`。读它就不必再打开原始 JSONL。
+- `rubric.md`：`--rubric` 文件的逐字节副本。
+- `judge.instructions.md`：`judge.json` 的写法、这次运行的合法序号范围和例子。
+
+在 Claude Code 的会话里读完渲染轨迹和评分标准，写 `judge.json`：
+
+```json
+{
+  "version": 1,
+  "runId": "<运行编号>",
+  "rubric": "trajectory-judging",
+  "score": 3,
+  "findings": [{ "finding": "一句观察。", "seqs": [12, 13] }]
+}
+```
+
+`score` 是 1 到 5 的整数；`findings` 至少一条，每条有句子和至少一个事件序号。`--check` 校验结构、要求 `runId` 与目录一致，并拒绝轨迹里不存在的序号（错误会点名该序号）；通过后把结果并进 `report.json` 的 `judge` 字段，其余字段不动，重复执行写出相同内容。`report.json` 的版本仍是 `1`，`judge` 是可选字段，所以没判过的旧报告照常可读。缺 `judge.json`、缺 `report.json` 或缺 `trajectory.jsonl` 时各自给出点名该文件的错误；同时给 `--rubric` 和 `--check` 会被拒绝。
+
+**V-15 之前分数未校准。** 分数只记录，不用于任何结论，也不要写进文档当作对运行时行为的发现。
+
 ## 16. 已知限制
 
 - 只有 Codex 被探测和演练；其余四种只有适配器，没有启动过。

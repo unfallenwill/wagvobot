@@ -31,6 +31,12 @@ import {
 } from "./eval/replay.js";
 import { EVAL_HOST, runEval } from "./eval/runner.js";
 import { compareReports, formatComparison } from "./eval/compare.js";
+import {
+  JUDGE_FILE,
+  loadJudge,
+  writeJudgeResult,
+  writeJudgingMaterial,
+} from "./eval/judge.js";
 import { readReport, REPORT_FILE, type EvalReport } from "./eval/report.js";
 import { writeTimeline } from "./eval/timeline.js";
 import type { RuntimeState } from "./runtime/state.js";
@@ -72,6 +78,8 @@ Usage:
   wagvobot eval report <runId>  Print the report an evaluation run left behind.
   wagvobot eval compare <runA> <runB>  Show what changed between two runs.
   wagvobot eval timeline <runId>       Write timeline.html into the run directory.
+  wagvobot eval judge <runId> --rubric <file>  Prepare the trajectory, rubric and judge instructions.
+  wagvobot eval judge <runId> --check          Validate judge.json and merge it into report.json.
 
 Evaluation options (eval run):
   --task <name>        The task to run, from src/eval/tasks      (required)
@@ -93,6 +101,12 @@ Evaluation options (eval compare):
 
 Evaluation options (eval timeline):
   <runId>              The run whose trajectory is rendered, under the output root
+  --out <dir>          The output root the run is under           (default <config>/eval)
+
+Evaluation options (eval judge):
+  <runId>              The run to judge, a directory under the output root
+  --rubric <file>      Copy the rubric and write the judging material (preparation)
+  --check              Validate judge.json and merge it into report.json
   --out <dir>          The output root the run is under           (default <config>/eval)
 
 Options:
@@ -790,6 +804,59 @@ export function runEvalTimelineCommand(
 }
 
 /**
+ * Runs the `eval judge` command (design FR-E-6, S-11).
+ *
+ * With `--rubric` it writes the three files a judge reads: the rendered
+ * trajectory, the rubric and the instructions for `judge.json`. With
+ * `--check` it validates the run's `judge.json`, rejects a citation of an
+ * event the trajectory does not have, and merges the accepted result into
+ * `report.json`.
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @param args - The positional arguments of the command line.
+ * @throws Error when the run id is invalid, the trajectory cannot be read,
+ *   the flags are missing or contradictory, or the judge cannot be accepted.
+ */
+export function runEvalJudgeCommand(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+  args: readonly string[],
+): void {
+  const runId = assertRunId(args[2], "The eval judge command needs a run id.");
+  const directory = evalRunDirectory(config, flags, runId);
+  const rubric =
+    typeof flags.rubric === "string" ? path.resolve(flags.rubric) : null;
+  if (rubric !== null && flags.check === true) {
+    throw new Error(
+      "The eval judge command takes --rubric or --check, not both.",
+    );
+  }
+  const events = readRunTrajectory(directory, runId);
+  if (rubric !== null) {
+    const files = writeJudgingMaterial(directory, runId, events, rubric);
+    console.log(
+      `[wagvobot] eval judge ${runId}: wrote ${files.rendered}, ${files.rubric} and ${files.instructions}`,
+    );
+    return;
+  }
+  if (flags.check !== true) {
+    throw new Error("The eval judge command needs --rubric <file> or --check.");
+  }
+  const judge = loadJudge(path.join(directory, JUDGE_FILE), runId, events);
+  const reportPath = reportFile(config, flags, runId);
+  try {
+    writeJudgeResult(reportPath, judge);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`The report of run "${runId}" cannot be used: ${reason}`);
+  }
+  console.log(
+    `[wagvobot] eval judge ${runId}: accepted score ${String(judge.score)} with ${String(judge.findings.length)} finding(s); merged into ${reportPath}`,
+  );
+}
+
+/**
  * Reads and validates the options of the `eval run` command.
  *
  * @param config - The configuration the command works with.
@@ -878,6 +945,10 @@ export async function runEvalCommand(
   }
   if (args[1] === "timeline") {
     runEvalTimelineCommand(config, flags, args);
+    return;
+  }
+  if (args[1] === "judge") {
+    runEvalJudgeCommand(config, flags, args);
     return;
   }
   const options = evalCommandOptions(config, flags, args);
