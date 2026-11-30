@@ -261,7 +261,9 @@ wagvobot eval timeline <运行编号> [--out <输出根>]
 wagvobot eval replay <夹具文件>
 ```
 
-`eval replay` 读一份录制的轨迹（和运行目录里的 `trajectory.jsonl` 同一格式），用重放驱动脱开 agent 重跑，比较归一化之后的事件序列：打印两条轨迹是否逐条相同；不同时给出第一个不同的序号，并以非零码退出。它同时打印设计 4.6 的三条边界：不能预测真实 agent 对改动的反应；两次真实运行之间只能用统计比较；重放用的是记录下来的结果，副作用没有重新执行，不能当成「重跑之后结果一样」。仓库里的 `src/eval/fixtures/failing-test/trajectory.jsonl` 是一份夹具样例。
+`eval replay` 读一份录制的轨迹（和运行目录里的 `trajectory.jsonl` 同一格式），用重放驱动脱开 agent 重跑，比较归一化之后的事件序列：打印两条轨迹是否逐条相同；不同时给出第一个不同的序号，并以非零码退出。它同时打印设计 4.6 的三条边界：不能预测真实 agent 对改动的反应；两次真实运行之间只能用统计比较；重放用的是记录下来的结果，副作用没有重新执行，不能当成「重跑之后结果一样」。仓库里的 `src/eval/fixtures/failing-test/trajectory.jsonl` 是一份夹具样例，录自一次真实的 Codex 运行。
+
+把一份运行目录里的 `trajectory.jsonl` 存成夹具之前，先清掉机器的痕迹：工作目录换成 `<workspace>`，用户名换成 `user`，家目录换成 `~`，不留令牌。只看路径不够：命令的输出里也会带着用户名，比如一次目录列表的属主一栏。`src/eval/sanitize.ts` 的 `scrubTrajectory` 做这件替换，`machineReplacements()` 给出本机的用户名和家目录；`sanitize.test.ts` 钉住仓库里的夹具不含本机的用户名和家目录。
 
 **`report.json` 的版本与字段。** `version` 是数字常量，当前为 `1`；`eval report` 读到别的版本会拒绝。字段如下：
 
