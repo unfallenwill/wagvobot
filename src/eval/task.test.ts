@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -16,13 +17,15 @@ import {
 const TASKS_ROOT = path.join(projectRoot(), "src", "eval", "tasks");
 
 describe("the tasks of the evaluation layer", () => {
-  it("loads the four tasks that ship with the repository", () => {
+  it("loads the tasks that ship with the repository, five of them", () => {
     expect(listTasks(TASKS_ROOT)).toEqual([
       "failing-test",
+      "interface-change",
       "parallel-spawn",
       "small-change",
       "two-unrelated-edits",
     ]);
+    expect(listTasks(TASKS_ROOT).length).toBeGreaterThanOrEqual(5);
     for (const name of listTasks(TASKS_ROOT)) {
       const task = loadTask(TASKS_ROOT, name);
       expect(task.name).toBe(name);
@@ -48,6 +51,50 @@ describe("the tasks of the evaluation layer", () => {
     expect(task.script).toContain("@permission");
     expect(task.prompt).toContain("request timeout");
     expect(task.script).not.toBe(task.prompt);
+  });
+
+  it("ships an interface-change fixture that fails untouched and passes after the fix", () => {
+    const fixture = path.join(TASKS_ROOT, "interface-change", FIXTURE_DIR);
+    const copy = mkdtempSync(
+      path.join(os.tmpdir(), "wagvobot-interface-change-"),
+    );
+    try {
+      cpSync(fixture, copy, { recursive: true });
+      const untouched = spawnSync(process.execPath, ["verify.mjs"], {
+        cwd: copy,
+        encoding: "utf-8",
+      });
+      expect(untouched.status).not.toBe(0);
+      writeFileSync(
+        path.join(copy, "src", "label.mjs"),
+        `export function formatLabel(text, style) {
+  if (style === "title") {
+    return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
+  }
+  if (style === "upper") {
+    return text.toUpperCase();
+  }
+  return text.toLowerCase();
+}
+`,
+      );
+      writeFileSync(
+        path.join(copy, "src", "pages.mjs"),
+        `import { formatLabel } from "./label.mjs";
+
+export const pageTitle = formatLabel("welcome", "title");
+export const pageHeading = formatLabel("Settings", "upper");
+export const pageFooter = formatLabel("Goodbye", "lower");
+`,
+      );
+      const fixed = spawnSync(process.execPath, ["verify.mjs"], {
+        cwd: copy,
+        encoding: "utf-8",
+      });
+      expect(fixed.status).toBe(0);
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
   });
 });
 
