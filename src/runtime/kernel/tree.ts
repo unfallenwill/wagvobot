@@ -3,8 +3,8 @@
  *
  * The live tree and the recovery fold read the same events through the same
  * functions here. A node is created by `agent.spawned`, its state changes with
- * `agent.status`, its worktree with `agent.worktree`, and the completion of
- * the root is derived from the `session.state` event the creation writes.
+ * `agent.status_changed`, its worktree with `agent.worktree_changed`, and the completion of
+ * the root is derived from the `session.state_changed` event the creation writes.
  *
  * The functions mutate the state they are given: the live class owns one
  * state object and the reducer owns another, and neither copies the other's
@@ -326,13 +326,13 @@ export function applyTreeEvent(
     case "agent.spawned":
       applySpawn(state, event, fallbackKind);
       return;
-    case "agent.status":
+    case "agent.status_changed":
       applyStatus(state, event);
       return;
-    case "agent.worktree":
+    case "agent.worktree_changed":
       applyWorktree(state, event);
       return;
-    case "session.state":
+    case "session.state_changed":
       applySessionState(state, event);
       return;
     case "session.created":
@@ -465,7 +465,7 @@ export function removeWorktree(state: TreeState, worktreePath: string): void {
 /**
  * Derives the state of the root from the state of the session.
  *
- * The creation of a session starts the root and then writes `session.state`
+ * The creation of a session starts the root and then writes `session.state_changed`
  * `idle` when the agent answered; no separate status event is written for the
  * root at creation, and this rule is what makes the log enough. A session
  * that failed to start writes `error` in the same way.

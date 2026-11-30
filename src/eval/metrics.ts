@@ -10,7 +10,7 @@
  * The one metric the design added after the fact is the agent-side tool call
  * count (D-41). The agent's own tool calls are recorded as `agent.tool_call`
  * events with a name or only a title, while the collaboration tools of the
- * runtime are recorded as `tool.called`. Both counts appear together, with
+ * runtime are recorded as `runtime.tool_called`. Both counts appear together, with
  * the by-name or by-title breakdown next to them, so a reader can see at once
  * whether a run used its own sub-agents or the runtime's.
  *
@@ -293,7 +293,7 @@ function isChildSpawn(event: EventRecord): boolean {
  */
 function isRefusedSpawn(event: EventRecord): boolean {
   return (
-    event.type === "tool.returned" &&
+    event.type === "runtime.tool_returned" &&
     event.data.tool === "spawn_agent" &&
     event.data.isError === true
   );
@@ -389,7 +389,7 @@ function communicationMetrics(
  * @returns Whether the wait timed out.
  */
 function isWaitTimeout(event: EventRecord): boolean {
-  if (event.type !== "tool.returned") return false;
+  if (event.type !== "runtime.tool_returned") return false;
   if (event.data.tool !== "wait_agent") return false;
   const result = event.data.result;
   return (
@@ -455,7 +455,7 @@ function coordinationMetrics(
     }
   }
   return {
-    waitAgentCalls: eventsOfType(events, "tool.called").filter(
+    waitAgentCalls: eventsOfType(events, "runtime.tool_called").filter(
       (event) => event.data.tool === "wait_agent",
     ).length,
     waitAgentTimeouts: events.filter(isWaitTimeout).length,
@@ -559,12 +559,12 @@ function permissionMetrics(events: readonly EventRecord[]): PermissionMetrics {
  */
 function toolMetrics(events: readonly EventRecord[]): ToolMetrics {
   const calls: Record<string, number> = {};
-  for (const event of eventsOfType(events, "tool.called")) {
+  for (const event of eventsOfType(events, "runtime.tool_called")) {
     bump(calls, text(event.data.tool) ?? "unknown");
   }
   const errors: Record<string, Record<string, number>> = {};
   let errorCount = 0;
-  for (const event of eventsOfType(events, "tool.returned")) {
+  for (const event of eventsOfType(events, "runtime.tool_returned")) {
     if (event.data.isError !== true) continue;
     const tool = text(event.data.tool) ?? "unknown";
     const code = text(event.data.errorCode) ?? "uncoded";
@@ -607,7 +607,8 @@ function agentToolCallMetrics(
   }
   return {
     builtinSubagentStarts,
-    runtimeCollaborationCalls: eventsOfType(events, "tool.called").length,
+    runtimeCollaborationCalls: eventsOfType(events, "runtime.tool_called")
+      .length,
     builtinSubagentCompletions,
     byNameOrTitle,
   };

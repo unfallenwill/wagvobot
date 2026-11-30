@@ -66,7 +66,7 @@ describe("the edges of the tools", () => {
   it("refuses a spawn when the session has no room", async () => {
     const { session: created, context } = await session();
     created.apply(
-      created.log.append("session.limits", undefined, {
+      created.log.append("session.limits_changed", undefined, {
         limits: { ...created.tracker.limits, concurrency: 1, livingAgents: 2 },
       }),
     );
@@ -143,7 +143,7 @@ describe("the edges of the tools", () => {
     const { session: created, context } = await session();
     // The wait is made short, so that the test does not depend on the clock.
     created.apply(
-      created.log.append("session.limits", undefined, {
+      created.log.append("session.limits_changed", undefined, {
         limits: {
           ...created.tracker.limits,
           waitAgentMinMs: 1,

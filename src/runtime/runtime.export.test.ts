@@ -71,7 +71,7 @@ describe("the Markdown export of a session", () => {
     await waitForMessages(session, child.path, 2);
 
     session.apply(
-      session.log.append("agent.worktree", child.path, {
+      session.log.append("agent.worktree_changed", child.path, {
         action: "create",
         branch: "wagvobot/s/worker",
         path: "/tmp/wagvobot-s/worker",

@@ -104,7 +104,7 @@ function minimalRecording(
     ),
     ev(
       4,
-      "agent.ask_first",
+      "agent.ask_first_applied",
       {
         asked: { source: "launch_env", modeId: "workspace-write" },
         applied: true,
@@ -376,7 +376,7 @@ describe("the replay channel", () => {
       ev(2, "agent.started", { agentInfo: {} }, "/root"),
       ev(
         3,
-        "agent.ask_first",
+        "agent.ask_first_applied",
         { applied: false, verified: false, reason: "no" },
         "/root",
       ),
@@ -419,7 +419,12 @@ describe("the replay channel", () => {
     const incidents: string[] = [];
     const events = minimalRecording([
       ev(6, "agent.other", {}, "/root"),
-      ev(7, "tool.returned", { tool: "spawn_agent", isError: false }, "/root"),
+      ev(
+        7,
+        "runtime.tool_returned",
+        { tool: "spawn_agent", isError: false },
+        "/root",
+      ),
       ev(
         8,
         "permission.requested",
@@ -466,7 +471,7 @@ describe("the replay channel", () => {
     expect((await channel.prompt("a-session", "do the task")).stopReason).toBe(
       "end_turn",
     );
-    expect(saw).toEqual(["agent.other:", "tool.returned:"]);
+    expect(saw).toEqual(["agent.other:", "runtime.tool_returned:"]);
     expect(incidents).toEqual(["s-1:c-1:run", "s-1:which?"]);
   });
 
@@ -614,11 +619,21 @@ describe("the recording-order conductor", () => {
       }),
       ev(2, "agent.spawned", { kind: "codex", name: "root" }, "/root"),
       ev(3, "agent.started", {}, "/root"),
-      ev(4, "agent.ask_first", { applied: true, verified: true }, "/root"),
-      ev(5, "tool.called", { tool: "spawn_agent", arguments: {} }, "/root"),
+      ev(
+        4,
+        "agent.ask_first_applied",
+        { applied: true, verified: true },
+        "/root",
+      ),
+      ev(
+        5,
+        "runtime.tool_called",
+        { tool: "spawn_agent", arguments: {} },
+        "/root",
+      ),
       ev(
         6,
-        "tool.returned",
+        "runtime.tool_returned",
         { tool: "spawn_agent", result: {}, isError: true },
         "/root",
       ),
@@ -630,10 +645,15 @@ describe("the recording-order conductor", () => {
 
   it("logs a recorded collaboration call that spawns nothing", async () => {
     const events = minimalRecording([
-      ev(6, "tool.called", { tool: "list_agents", arguments: {} }, "/root"),
+      ev(
+        6,
+        "runtime.tool_called",
+        { tool: "list_agents", arguments: {} },
+        "/root",
+      ),
       ev(
         7,
-        "tool.returned",
+        "runtime.tool_returned",
         {
           tool: "list_agents",
           result: { text: "ok" },
@@ -656,7 +676,12 @@ describe("the recording-order conductor", () => {
       }),
       ev(2, "agent.spawned", { kind: "codex", name: "root" }, "/root"),
       ev(3, "agent.started", {}, "/root"),
-      ev(4, "agent.ask_first", { applied: true, verified: true }, "/root"),
+      ev(
+        4,
+        "agent.ask_first_applied",
+        { applied: true, verified: true },
+        "/root",
+      ),
       ev(5, "agent.spawned", { kind: "codex", name: "ghost" }, "/root/ghost"),
       ev(6, "agent.prompt.sent", { text: "ghost task" }, "/root/ghost"),
       ev(7, "agent.prompt.returned", { status: "completed" }, "/root/ghost"),

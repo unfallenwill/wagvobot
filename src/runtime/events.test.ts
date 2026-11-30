@@ -76,11 +76,11 @@ describe("the event log", () => {
     const log = new EventLog(scratch());
     log.append("session.created", undefined, {});
     log.append("agent.spawned", "/root", {});
-    log.append("agent.status", "/root", { status: "running" });
+    log.append("agent.status_changed", "/root", { status: "running" });
     expect(log.readAll().map((event) => event.type)).toEqual([
       "session.created",
       "agent.spawned",
-      "agent.status",
+      "agent.status_changed",
     ]);
   });
 
@@ -88,7 +88,7 @@ describe("the event log", () => {
     const log = new EventLog(scratch());
     log.append("session.created", undefined, {});
     log.append("agent.spawned", "/root", {});
-    log.append("agent.status", "/root", {});
+    log.append("agent.status_changed", "/root", {});
     expect(log.list(1, 10).map((event) => event.seq)).toEqual([2, 3]);
     expect(log.list(2, 1).map((event) => event.seq)).toEqual([3]);
   });

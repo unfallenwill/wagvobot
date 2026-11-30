@@ -7,6 +7,20 @@ Every event of a session log is one of the names below. Each name has a
 zod schema; the type of the event data is inferred from it, and
 `EventLog.append` accepts only these names.
 
+## Renamed in S-12
+
+The names below were settled once, in S-12 (A-40): a name says what
+happened and is not confusable with another event. The event set and the
+payloads did not change.
+
+- `session.state` → `session.state_changed`: It records a change of the session state; the old name was the state itself.
+- `session.limits` → `session.limits_changed`: It records a change of the session limits; the old name was the object itself.
+- `agent.status` → `agent.status_changed`: It records every change of an agent's state; the old name was the state itself.
+- `agent.worktree` → `agent.worktree_changed`: One event covers created, kept and removed; the `action` field says which, so the name says the worktree changed.
+- `agent.ask_first` → `agent.ask_first_applied`: It records that the ask-before-executing mode was applied; the old name was the mode itself.
+- `tool.called` → `runtime.tool_called`: It is the runtime's collaboration tool call; the old name was confusable with the agent's own tool call (`agent.tool_call`), the distinction the evaluation depends on.
+- `tool.returned` → `runtime.tool_returned`: It is the return that pairs with `runtime.tool_called`; the old name hid the same distinction from `agent.tool_call`.
+
 ## `session.created`
 
 A session was created.
@@ -23,7 +37,7 @@ Fields:
 - `unmanagedReason (optional)`
 - `profileHash (optional)`
 
-## `session.state`
+## `session.state_changed`
 
 The state of the session changed.
 
@@ -34,7 +48,7 @@ Fields:
 - `reason (optional)`
 - `code (optional)`
 
-## `session.limits`
+## `session.limits_changed`
 
 The limits of the session changed.
 
@@ -72,7 +86,7 @@ Fields:
 - `name (optional)`
 - `worktree (optional)`
 
-## `agent.status`
+## `agent.status_changed`
 
 The state of an agent changed.
 
@@ -156,7 +170,7 @@ Fields:
 
 - `acpSessionId`
 
-## `agent.worktree`
+## `agent.worktree_changed`
 
 A worktree of an agent was created, kept or removed.
 
@@ -170,7 +184,7 @@ Fields:
 - `removed (optional)`
 - `reason (optional)`
 
-## `agent.ask_first`
+## `agent.ask_first_applied`
 
 The ask-before-executing mode of an agent was applied.
 
@@ -391,6 +405,27 @@ Fields:
 - `target`
 - `reason`
 
+## `runtime.tool_called`
+
+A collaboration tool the runtime owns was called by an agent (S-12; distinct from the agent's own tool call, `agent.tool_call`).
+
+Fields:
+
+- `tool`
+- `arguments`
+
+## `runtime.tool_returned`
+
+A collaboration tool the runtime owns returned to its caller (S-12).
+
+Fields:
+
+- `tool`
+- `result (optional)`
+- `errorCode (optional)`
+- `isError`
+- `cause (optional)`
+
 ## `message.user`
 
 The user sent a message to an agent.
@@ -475,25 +510,4 @@ Fields:
 - `content (optional)`
 - `reason (optional)`
 - `decidedBy`
-- `cause (optional)`
-
-## `tool.called`
-
-An agent called one of the collaboration tools.
-
-Fields:
-
-- `tool`
-- `arguments`
-
-## `tool.returned`
-
-A collaboration tool returned to its caller.
-
-Fields:
-
-- `tool`
-- `result (optional)`
-- `errorCode (optional)`
-- `isError`
 - `cause (optional)`

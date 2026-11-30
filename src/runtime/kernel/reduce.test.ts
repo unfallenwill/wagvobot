@@ -193,7 +193,12 @@ describe("the tree reducer", () => {
     });
     applyTreeEvent(
       state,
-      event(1, "agent.worktree", { branch: "b", path: "/x" }, ROOT_PATH),
+      event(
+        1,
+        "agent.worktree_changed",
+        { branch: "b", path: "/x" },
+        ROOT_PATH,
+      ),
     );
     expect(state.worktrees).toEqual([{ branch: "b", path: "/x" }]);
     setWorktree(state, ROOT_PATH, "b2", "/x");
@@ -247,32 +252,50 @@ describe("the tree reducer", () => {
     expect(state.nodes.get("/root/Bad Name")).toBeUndefined();
     applyTreeEvent(
       state,
-      event(8, "agent.status", { status: 7 }, "/root/child"),
+      event(8, "agent.status_changed", { status: 7 }, "/root/child"),
     );
     applyTreeEvent(
       state,
-      event(9, "agent.status", { status: "completed" }, "/root/child"),
+      event(9, "agent.status_changed", { status: "completed" }, "/root/child"),
     );
     expect(state.nodes.get("/root/child")?.status).toBe("completed");
-    applyTreeEvent(state, event(10, "agent.status", { status: "running" }));
     applyTreeEvent(
       state,
-      event(11, "agent.worktree", { branch: 5, path: "/x" }, "/root/child"),
+      event(10, "agent.status_changed", { status: "running" }),
     );
     applyTreeEvent(
       state,
-      event(12, "agent.worktree", { branch: "b", path: "/x" }, "/root/child"),
+      event(
+        11,
+        "agent.worktree_changed",
+        { branch: 5, path: "/x" },
+        "/root/child",
+      ),
+    );
+    applyTreeEvent(
+      state,
+      event(
+        12,
+        "agent.worktree_changed",
+        { branch: "b", path: "/x" },
+        "/root/child",
+      ),
     );
     expect(state.worktrees).toHaveLength(1);
     applyTreeEvent(
       state,
-      event(13, "agent.worktree", { branch: "b", path: "/x" }, "/root/child"),
+      event(
+        13,
+        "agent.worktree_changed",
+        { branch: "b", path: "/x" },
+        "/root/child",
+      ),
     );
     applyTreeEvent(
       state,
       event(
         14,
-        "agent.worktree",
+        "agent.worktree_changed",
         { action: "discard", path: "/x", removed: true },
         "/root/child",
       ),
@@ -281,29 +304,41 @@ describe("the tree reducer", () => {
     expect(state.worktrees).toEqual([]);
     applyTreeEvent(
       state,
-      event(15, "agent.worktree", { action: "remove" }, "/root/child"),
+      event(15, "agent.worktree_changed", { action: "remove" }, "/root/child"),
     );
-    applyTreeEvent(state, event(16, "agent.worktree", {}, "/root/child"));
+    applyTreeEvent(
+      state,
+      event(16, "agent.worktree_changed", {}, "/root/child"),
+    );
     applyTreeEvent(state, event(17, "agent.spawned", { kind: "codex" }));
-    applyTreeEvent(state, event(18, "agent.status", { status: "running" }));
-    applyTreeEvent(state, event(19, "session.state", { state: "error" }));
+    applyTreeEvent(
+      state,
+      event(18, "agent.status_changed", { status: "running" }),
+    );
+    applyTreeEvent(
+      state,
+      event(19, "session.state_changed", { state: "error" }),
+    );
     expect(state.nodes.get(ROOT_PATH)?.status).toBe("errored");
     const other = emptyTree();
-    applyTreeEvent(other, event(1, "session.state", { state: "idle" }));
+    applyTreeEvent(other, event(1, "session.state_changed", { state: "idle" }));
     applyTreeEvent(other, event(2, "session.created", {}));
-    applyTreeEvent(other, event(3, "session.state", { state: "idle" }));
+    applyTreeEvent(other, event(3, "session.state_changed", { state: "idle" }));
     expect(other.nodes.get(ROOT_PATH)?.status).toBe("completed");
     applyTreeEvent(
       other,
-      event(4, "agent.status", { status: "pending_init" }, ROOT_PATH),
+      event(4, "agent.status_changed", { status: "pending_init" }, ROOT_PATH),
     );
-    applyTreeEvent(other, event(5, "session.state", { state: "error" }));
+    applyTreeEvent(
+      other,
+      event(5, "session.state_changed", { state: "error" }),
+    );
     expect(other.nodes.get(ROOT_PATH)?.status).toBe("errored");
     applyTreeEvent(
       other,
-      event(6, "agent.status", { status: "running" }, ROOT_PATH),
+      event(6, "agent.status_changed", { status: "running" }, ROOT_PATH),
     );
-    applyTreeEvent(other, event(7, "session.state", { state: "idle" }));
+    applyTreeEvent(other, event(7, "session.state_changed", { state: "idle" }));
     expect(other.nodes.get(ROOT_PATH)?.status).toBe("running");
   });
 
@@ -316,7 +351,12 @@ describe("the tree reducer", () => {
     );
     applyTreeEvent(
       state,
-      event(3, "agent.worktree", { branch: "b", path: "/x" }, "/root/child"),
+      event(
+        3,
+        "agent.worktree_changed",
+        { branch: "b", path: "/x" },
+        "/root/child",
+      ),
     );
     expect(state.nodes.get("/root/child")?.worktree).toEqual({
       branch: "b",
@@ -328,7 +368,7 @@ describe("the tree reducer", () => {
       state,
       event(
         4,
-        "agent.worktree",
+        "agent.worktree_changed",
         { action: "discard", branch: "b", path: "/x", removed: false },
         "/root/child",
       ),
@@ -343,7 +383,7 @@ describe("the tree reducer", () => {
       state,
       event(
         5,
-        "agent.worktree",
+        "agent.worktree_changed",
         { action: "discard", branch: "b", path: "/x" },
         "/root/child",
       ),
@@ -358,7 +398,7 @@ describe("the tree reducer", () => {
       state,
       event(
         6,
-        "agent.worktree",
+        "agent.worktree_changed",
         { action: "discard", branch: "b", path: "/x", removed: true },
         "/root/child",
       ),
@@ -483,7 +523,7 @@ describe("the board reducer", () => {
     expect(hasBody(state, "body 4")).toBe(true);
     expect(hasSource(state, 99)).toBe(false);
     expect(hasBody(state, "nothing")).toBe(false);
-    applyBoardEvent(state, event(14, "agent.status", {}, "/root"));
+    applyBoardEvent(state, event(14, "agent.status_changed", {}, "/root"));
     applyBoardEvent(state, event(15, "board.post_created", {}));
   });
 
@@ -497,17 +537,20 @@ describe("the board reducer", () => {
       state,
       event(1, "board.post_created", { channel: "runtime" }),
     );
-    applyLegacySummary(state, event(2, "agent.status", {}));
-    applyLegacySummary(state, event(3, "agent.status", { channel: "runtime" }));
+    applyLegacySummary(state, event(2, "agent.status_changed", {}));
     applyLegacySummary(
       state,
-      event(4, "agent.status", { channel: "runtime", summary: "done" }),
+      event(3, "agent.status_changed", { channel: "runtime" }),
+    );
+    applyLegacySummary(
+      state,
+      event(4, "agent.status_changed", { channel: "runtime", summary: "done" }),
     );
     expect(state.posts.get(1)?.body).toBe("done");
     expect(state.counter).toBe(1);
     applyLegacySummary(
       state,
-      event(5, "agent.status", { channel: "runtime", summary: "done" }),
+      event(5, "agent.status_changed", { channel: "runtime", summary: "done" }),
     );
     expect(state.posts.size).toBe(1);
     const again = emptyBoard();
@@ -515,7 +558,7 @@ describe("the board reducer", () => {
       again,
       event(
         1,
-        "agent.status",
+        "agent.status_changed",
         { channel: "runtime", summary: "x" },
         "/root",
         "t",
@@ -524,7 +567,7 @@ describe("the board reducer", () => {
     expect(again.channels.get("runtime")?.createdAt).toBe("t");
     applyLegacySummary(
       again,
-      event(2, "agent.status", {
+      event(2, "agent.status_changed", {
         channel: "runtime",
         summary: "y",
         sourceSeq: 1,
@@ -636,12 +679,15 @@ describe("the accounting reducer", () => {
     applyUsageEvent(state, event(12, "agent.turn_ended", {}, undefined));
     applyUsageEvent(
       state,
-      event(13, "session.limits", { limits: { depth: 3 } }),
+      event(13, "session.limits_changed", { limits: { depth: 3 } }),
     );
-    applyUsageEvent(state, event(14, "session.limits", { limits: null }));
+    applyUsageEvent(
+      state,
+      event(14, "session.limits_changed", { limits: null }),
+    );
     applyUsageEvent(state, event(15, "daemon.started", {}));
     applyUsageEvent(state, event(16, "daemon.stopped", {}));
-    applyUsageEvent(state, event(17, "agent.status", {}));
+    applyUsageEvent(state, event(17, "agent.status_changed", {}));
     expect(state.limits.depth).toBe(3);
     expect(state.usage.has("/root")).toBe(true);
     expect(state.running.size).toBe(0);
@@ -660,7 +706,7 @@ describe("the mailbox reducer", () => {
     expect(mailboxOf(state, "/root").unread).toHaveLength(1);
     deliverMail(state, "/root", [1]);
     expect(mailboxOf(state, "/root").unread).toHaveLength(0);
-    expect(applyMailEvent(state, event(1, "agent.status"))).toBe(false);
+    expect(applyMailEvent(state, event(1, "agent.status_changed"))).toBe(false);
     expect(applyMailEvent(state, event(2, "mail.posted", {}))).toBe(true);
     expect(applyMailEvent(state, event(3, "mail.delivered", {}))).toBe(true);
   });
@@ -723,9 +769,9 @@ describe("the mailbox reducer", () => {
       { unread: [], counter: 0 },
       event(9, "mail.delivered", {}),
     );
-    expect(applyMailboxEvent(box as never, event(10, "agent.status"))).toBe(
-      false,
-    );
+    expect(
+      applyMailboxEvent(box as never, event(10, "agent.status_changed")),
+    ).toBe(false);
     expect(
       applyMailboxEvent(
         box as never,
@@ -743,7 +789,7 @@ describe("the mailbox reducer", () => {
 
   it("folds a legacy unread record", () => {
     const state = emptyMailboxes();
-    applyLegacyUnread(state, event(1, "agent.status", {}, "/root"));
+    applyLegacyUnread(state, event(1, "agent.status_changed", {}, "/root"));
     applyLegacyUnread(state, event(2, "mailbox.unread", { kind: 7 }, "/root"));
     applyLegacyUnread(
       state,
@@ -788,7 +834,9 @@ describe("the pending reducer", () => {
     expect(nextDecisionId(state)).toBe(2);
     expect(removeDecision(state, 9)).toBeNull();
     expect(removeDecision(state, 1)?.id).toBe(1);
-    expect(applyDecisionEvent(state, event(1, "agent.status"))).toBe(false);
+    expect(applyDecisionEvent(state, event(1, "agent.status_changed"))).toBe(
+      false,
+    );
     expect(
       applyDecisionEvent(
         state,
@@ -870,7 +918,7 @@ describe("the pending reducer", () => {
 describe("the metadata reducer", () => {
   it("folds creation, state, limits, pause, marks and the daemon", () => {
     const state = emptySessionState();
-    applySessionEvent(state, event(1, "agent.status"));
+    applySessionEvent(state, event(1, "agent.status_changed"));
     applySessionEvent(
       state,
       event(2, "session.created", {
@@ -911,20 +959,23 @@ describe("the metadata reducer", () => {
       bare,
       event(6, "session.created", { unmanaged: true, unmanagedReason: 7 }),
     );
-    applySessionEvent(bare, event(7, "session.state", { state: "idle" }));
+    applySessionEvent(
+      bare,
+      event(7, "session.state_changed", { state: "idle" }),
+    );
     expect(bare.state).toBe("idle");
     applySessionEvent(
       bare,
-      event(8, "session.state", { state: "error", error: "bad" }),
+      event(8, "session.state_changed", { state: "error", error: "bad" }),
     );
     expect(bare.error).toBe("bad");
-    applySessionEvent(bare, event(9, "session.state", {}));
+    applySessionEvent(bare, event(9, "session.state_changed", {}));
     applySessionEvent(
       bare,
-      event(10, "session.limits", { limits: { depth: 4 } }),
+      event(10, "session.limits_changed", { limits: { depth: 4 } }),
     );
     expect(bare.limits.depth).toBe(4);
-    applySessionEvent(bare, event(11, "session.limits", { limits: 7 }));
+    applySessionEvent(bare, event(11, "session.limits_changed", { limits: 7 }));
     applySessionEvent(
       bare,
       event(12, "session.paused", { reason: "tokens", summary: "s" }),
@@ -959,8 +1010,8 @@ describe("the reducer of a whole log", () => {
     );
     for (const type of [
       "agent.spawned",
-      "agent.status",
-      "agent.worktree",
+      "agent.status_changed",
+      "agent.worktree_changed",
       "board.channel_created",
       "board.post_created",
       "board.subscribed",
@@ -975,8 +1026,8 @@ describe("the reducer of a whole log", () => {
       "mail.posted",
       "mail.delivered",
       "session.created",
-      "session.state",
-      "session.limits",
+      "session.state_changed",
+      "session.limits_changed",
       "session.paused",
       "session.resumed",
       "agent.unmanaged",
@@ -993,7 +1044,10 @@ describe("the reducer of a whole log", () => {
       event(2, "agent.spawned", { kind: "codex" }, "/root"),
       event(3, "mail.posted", { recipient: "/root", kind: "message" }, "/root"),
       event(4, "mailbox.unread", { kind: "message", id: 9 }, "/root"),
-      event(5, "agent.status", { channel: "runtime", summary: "summary" }),
+      event(5, "agent.status_changed", {
+        channel: "runtime",
+        summary: "summary",
+      }),
       event(6, "mailbox.unread", { kind: "message", id: 4 }, "/other"),
     ]);
     expect(folded.mailboxes.get("/root")?.unread).toHaveLength(1);

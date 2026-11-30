@@ -146,7 +146,7 @@ export function seedSnapshot(
   snapshot: SnapshotSeed,
 ): void {
   if (
-    !events.some((event) => event.type === "session.state") &&
+    !events.some((event) => event.type === "session.state_changed") &&
     typeof snapshot.state === "string"
   ) {
     state.session.state = snapshot.state;

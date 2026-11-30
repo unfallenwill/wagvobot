@@ -108,7 +108,7 @@ describe("the host tools refuse what is not there", () => {
       workspace: os.tmpdir(),
     });
     session.apply(
-      session.log.append("agent.worktree", "/root", {
+      session.log.append("agent.worktree_changed", "/root", {
         action: "create",
         branch: "wagvobot/s/auth",
         path: "/tmp/wt",
@@ -137,7 +137,7 @@ describe("the host tools refuse what is not there", () => {
       workspace: os.tmpdir(),
     });
     session.apply(
-      session.log.append("agent.worktree", "/root", {
+      session.log.append("agent.worktree_changed", "/root", {
         action: "create",
         branch: "wagvobot/s/auth",
         path: "/tmp/wt",
@@ -225,7 +225,7 @@ describe("the host tools refuse what is not there", () => {
       workspace: os.tmpdir(),
     });
     session.apply(
-      session.log.append("agent.worktree", "/root", {
+      session.log.append("agent.worktree_changed", "/root", {
         action: "create",
         branch: "wagvobot/s/auth",
         path: "/tmp/wt",
@@ -248,7 +248,7 @@ describe("the host tools refuse what is not there", () => {
     });
     const discarded = session.log
       .readAll()
-      .filter((event) => event.type === "agent.worktree")
+      .filter((event) => event.type === "agent.worktree_changed")
       .at(-1);
     expect(discarded?.data).toMatchObject({
       action: "discard",

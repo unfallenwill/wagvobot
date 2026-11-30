@@ -99,8 +99,8 @@ describe("scenario 1: creating a session", () => {
       "agent.spawned",
       "board.post_created",
       "agent.started",
-      "agent.ask_first",
-      "session.state",
+      "agent.ask_first_applied",
+      "session.state_changed",
     ]);
     const started = scenario.events()[5];
     expect(started?.agent).toBe("/root");
@@ -140,8 +140,8 @@ describe("scenario 1: creating a session", () => {
       "agent.spawned",
       "board.post_created",
       "agent.started",
-      "session.state",
-      "session.state",
+      "session.state_changed",
+      "session.state_changed",
     ]);
     const asked = scenario.events()[5];
     expect(asked?.data).toMatchObject({ authRequired: true });
@@ -163,7 +163,7 @@ describe("scenario 2: a user message and the reply", () => {
     expect(since(scenario, at).map((event) => event.type)).toEqual([
       "message.user",
       "mail.posted",
-      "agent.status",
+      "agent.status_changed",
       "agent.turn_started",
       "agent.prompt.sent",
       "agent.thought",
@@ -174,7 +174,7 @@ describe("scenario 2: a user message and the reply", () => {
       "agent.other",
       "agent.message.delta",
       "agent.prompt.returned",
-      "agent.status",
+      "agent.status_changed",
       "agent.message",
       "agent.turn_ended",
     ]);

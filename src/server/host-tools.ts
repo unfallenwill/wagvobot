@@ -290,7 +290,7 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
         };
       }
       if (args.action === "keep") {
-        const kept = session.log.append("agent.worktree", target, {
+        const kept = session.log.append("agent.worktree_changed", target, {
           action: "keep",
           branch: node.worktree.branch,
           path: node.worktree.path,
@@ -935,7 +935,7 @@ async function closeWorktree(
     };
   }
   const cleanup = await facade.state.worktrees.cleanup(info);
-  const event = session.log.append("agent.worktree", target, {
+  const event = session.log.append("agent.worktree_changed", target, {
     action: cleanup.removed ? "remove" : "keep",
     branch: info.branch,
     path: info.path,
@@ -973,7 +973,7 @@ async function discardWorktree(
 ): Promise<WorktreeOutcome> {
   const info = session.findWorktree(attached.path);
   if (!info) {
-    const event = session.log.append("agent.worktree", target, {
+    const event = session.log.append("agent.worktree_changed", target, {
       action: "discard",
       branch: attached.branch,
       path: attached.path,
@@ -987,7 +987,7 @@ async function discardWorktree(
     };
   }
   const result = await facade.state.worktrees.discard(info);
-  const event = session.log.append("agent.worktree", target, {
+  const event = session.log.append("agent.worktree_changed", target, {
     action: "discard",
     branch: info.branch,
     path: info.path,

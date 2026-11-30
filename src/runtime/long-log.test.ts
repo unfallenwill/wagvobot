@@ -74,7 +74,7 @@ function appendLongEvent(log: EventLog, index: number): void {
       });
       return;
     default:
-      log.append("agent.status", "/root", { status: "completed" });
+      log.append("agent.status_changed", "/root", { status: "completed" });
   }
 }
 

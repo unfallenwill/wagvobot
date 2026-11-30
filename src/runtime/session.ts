@@ -557,7 +557,7 @@ export class Session {
     status: AgentStatus,
     reason?: string,
   ): EventRecord {
-    const event = this.log.append("agent.status", path, {
+    const event = this.log.append("agent.status_changed", path, {
       status,
       ...(reason === undefined ? {} : { reason }),
     });
@@ -1088,7 +1088,7 @@ export class Session {
    * @param error - Why the session failed, when it failed.
    */
   setState(state: SessionState, error?: string): void {
-    const event = this.log.append("session.state", undefined, {
+    const event = this.log.append("session.state_changed", undefined, {
       state,
       ...(error ? { error } : {}),
     });
@@ -1803,7 +1803,7 @@ export class SessionManager {
       );
       session.handles.set(root.path, handle);
       // The root was started but no turn is running: the agent is idle. The
-      // `session.state` event is what moves the root out of pending_init.
+      // `session.state_changed` event is what moves the root out of pending_init.
       session.touch(root.path);
       session.setState("idle");
     } catch (error) {
@@ -1815,11 +1815,15 @@ export class SessionManager {
             ? error.message
             : String(error);
       session.setState("error", reason);
-      const stateEvent = session.log.append("session.state", undefined, {
-        state: "error",
-        reason,
-        code: code ?? null,
-      });
+      const stateEvent = session.log.append(
+        "session.state_changed",
+        undefined,
+        {
+          state: "error",
+          reason,
+          code: code ?? null,
+        },
+      );
       session.apply(stateEvent);
     }
   }
@@ -1988,7 +1992,9 @@ export class SessionManager {
     const session = this.#sessions.get(id);
     if (!session) return null;
     const limits = { ...session.tracker.limits, ...changes };
-    const event = session.log.append("session.limits", undefined, { limits });
+    const event = session.log.append("session.limits_changed", undefined, {
+      limits,
+    });
     session.apply(event);
     // Raising a limit is the way out of the paused state (FR-R-5): when the
     // session is no longer over budget, it goes back to idle with its agents.

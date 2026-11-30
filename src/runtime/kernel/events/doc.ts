@@ -11,6 +11,58 @@
 import { EVENT_SCHEMAS } from "./registry.js";
 
 /**
+ * The events renamed once in S-12 (A-40), with why the old name fell short.
+ *
+ * The test is Main's: a name says what happened and is not confusable with
+ * another event. The reference renders this table, so the mapping cannot
+ * drift from the registry either.
+ */
+export const EVENT_RENAMES: readonly {
+  /** The name the event had before S-12. */
+  readonly old: string;
+  /** The name the event has now. */
+  readonly now: string;
+  /** Why the old name failed the test. */
+  readonly why: string;
+}[] = [
+  {
+    old: "session.state",
+    now: "session.state_changed",
+    why: "It records a change of the session state; the old name was the state itself.",
+  },
+  {
+    old: "session.limits",
+    now: "session.limits_changed",
+    why: "It records a change of the session limits; the old name was the object itself.",
+  },
+  {
+    old: "agent.status",
+    now: "agent.status_changed",
+    why: "It records every change of an agent's state; the old name was the state itself.",
+  },
+  {
+    old: "agent.worktree",
+    now: "agent.worktree_changed",
+    why: "One event covers created, kept and removed; the `action` field says which, so the name says the worktree changed.",
+  },
+  {
+    old: "agent.ask_first",
+    now: "agent.ask_first_applied",
+    why: "It records that the ask-before-executing mode was applied; the old name was the mode itself.",
+  },
+  {
+    old: "tool.called",
+    now: "runtime.tool_called",
+    why: "It is the runtime's collaboration tool call; the old name was confusable with the agent's own tool call (`agent.tool_call`), the distinction the evaluation depends on.",
+  },
+  {
+    old: "tool.returned",
+    now: "runtime.tool_returned",
+    why: "It is the return that pairs with `runtime.tool_called`; the old name hid the same distinction from `agent.tool_call`.",
+  },
+];
+
+/**
  * The part of a schema the reference reads.
  */
 interface DescribedSchema {
@@ -49,7 +101,17 @@ export function renderEventsDoc(): string {
     "zod schema; the type of the event data is inferred from it, and",
     "`EventLog.append` accepts only these names.",
     "",
+    "## Renamed in S-12",
+    "",
+    "The names below were settled once, in S-12 (A-40): a name says what",
+    "happened and is not confusable with another event. The event set and the",
+    "payloads did not change.",
+    "",
   ];
+  for (const rename of EVENT_RENAMES) {
+    lines.push(`- \`${rename.old}\` → \`${rename.now}\`: ${rename.why}`);
+  }
+  lines.push("");
   for (const [name, schema] of Object.entries(EVENT_SCHEMAS)) {
     lines.push(`## \`${name}\``, "");
     const described = schema as DescribedSchema;

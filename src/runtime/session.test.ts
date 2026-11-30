@@ -279,7 +279,7 @@ describe("the states of a session", () => {
     expect(session.metadata.state).toBe("ended");
     const states = session.log
       .readAll()
-      .filter((event) => event.type === "session.state")
+      .filter((event) => event.type === "session.state_changed")
       .map((event) => event.data.state);
     expect(states).toEqual(["idle", "running", "paused", "ended"]);
   });
@@ -310,7 +310,7 @@ describe("the legacy fold of a session", () => {
     session.applyLegacyUnread({
       seq: 2,
       ts: "2026-11-29T00:00:01.000Z",
-      type: "agent.status",
+      type: "agent.status_changed",
       data: { status: "idle" },
     });
     expect(session.mailbox("/root").unreadCount).toBe(1);
@@ -327,7 +327,7 @@ describe("the worktree events of a session", () => {
     session.apply({
       seq: 1,
       ts: "2026-11-29T00:00:00.000Z",
-      type: "agent.worktree",
+      type: "agent.worktree_changed",
       agent: "/root",
       data: { branch: "b", path: "/x" },
     });
@@ -339,7 +339,7 @@ describe("the worktree events of a session", () => {
     session.apply({
       seq: 2,
       ts: "2026-11-29T00:00:01.000Z",
-      type: "agent.worktree",
+      type: "agent.worktree_changed",
       agent: "/root",
       data: { action: "discard", branch: "b", path: "/x", removed: false },
     });

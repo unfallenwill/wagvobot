@@ -155,16 +155,16 @@ describe("scenario 3: spawning a child", () => {
     await waitForTurns(scenario, "/root", 1);
     expect(scenario.session.tree.get("/root/child")?.status).toBe("completed");
     expect(since(scenario, at).map((event) => event.type)).toEqual([
-      "tool.called",
+      "runtime.tool_called",
       "agent.spawned",
       "board.post_created",
       "agent.started",
-      "agent.ask_first",
-      "agent.status",
+      "agent.ask_first_applied",
+      "agent.status_changed",
       "agent.turn_started",
       "agent.prompt.sent",
-      "agent.status",
-      "tool.returned",
+      "agent.status_changed",
+      "runtime.tool_returned",
       "agent.thought",
       "agent.message.delta",
       "agent.tool_call",
@@ -173,13 +173,13 @@ describe("scenario 3: spawning a child", () => {
       "agent.other",
       "agent.message.delta",
       "agent.prompt.returned",
-      "agent.status",
+      "agent.status_changed",
       "agent.message",
       "agent.turn_ended",
       "mail.posted",
       "mail.woken",
       "mail.delivered",
-      "agent.status",
+      "agent.status_changed",
       "agent.turn_started",
       "agent.prompt.sent",
       "agent.thought",
@@ -190,7 +190,7 @@ describe("scenario 3: spawning a child", () => {
       "agent.other",
       "agent.message.delta",
       "agent.prompt.returned",
-      "agent.status",
+      "agent.status_changed",
       "agent.message",
       "agent.turn_ended",
     ]);
@@ -224,8 +224,8 @@ describe("scenario 3: spawning a child", () => {
     expect(answer.text).toContain("depth limit of 0");
     const events = since(scenario, at);
     expect(events.map((event) => event.type)).toEqual([
-      "tool.called",
-      "tool.returned",
+      "runtime.tool_called",
+      "runtime.tool_returned",
     ]);
     expect(events.some((event) => event.type === "agent.spawned")).toBe(false);
   });
@@ -288,7 +288,7 @@ describe("scenario 3: spawning a child", () => {
     expect(answer.text).toContain("worktree could not be created");
     expect(scenario.session.tree.get("/root/isolated")?.status).toBe("errored");
     expect(since(scenario, at).map((event) => event.type)).toContain(
-      "agent.status",
+      "agent.status_changed",
     );
   });
 
@@ -303,12 +303,12 @@ describe("scenario 3: spawning a child", () => {
     expect(answer.text).toContain("not signed in");
     expect(scenario.session.tree.get("/root/refused")?.status).toBe("errored");
     expect(since(scenario, at).map((event) => event.type)).toEqual([
-      "tool.called",
+      "runtime.tool_called",
       "agent.spawned",
       "board.post_created",
       "agent.started",
-      "agent.status",
-      "tool.returned",
+      "agent.status_changed",
+      "runtime.tool_returned",
     ]);
   });
 });
@@ -638,10 +638,10 @@ describe("scenario 5: followup_task and send_message", () => {
     expect(note).toMatchObject({ atBoundary: false, wakes: false });
     const events = since(scenario, at);
     expect(events.map((event) => event.type)).toEqual([
-      "tool.called",
+      "runtime.tool_called",
       "mail.posted",
       "message.sent",
-      "tool.returned",
+      "runtime.tool_returned",
     ]);
     const sent = events.find((event) => event.type === "message.sent");
     expect(sent?.data).toMatchObject({
@@ -720,8 +720,8 @@ describe("scenario 6: wait_agent", () => {
     expect(answer.text).toContain("Nothing arrived");
     const events = since(scenario, at);
     expect(events.map((event) => event.type)).toEqual([
-      "tool.called",
-      "tool.returned",
+      "runtime.tool_called",
+      "runtime.tool_returned",
     ]);
     expect(events.some((event) => event.type === "mail.delivered")).toBe(false);
   });

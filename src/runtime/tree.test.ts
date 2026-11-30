@@ -159,7 +159,7 @@ describe("the status machine", () => {
     applyTreeEvent(state, {
       seq: 2,
       ts: TS,
-      type: "agent.status",
+      type: "agent.status_changed",
       agent: ROOT_PATH,
       data: { status: "running" },
     });

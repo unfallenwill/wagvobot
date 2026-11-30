@@ -104,7 +104,7 @@ function teamEvents(): EventRecord[] {
       text: "fix it",
       via: "send_message",
     }),
-    event(7, "tool.called", "/root", {
+    event(7, "runtime.tool_called", "/root", {
       tool: "wait_agent",
       arguments: { timeoutMs: 1000 },
     }),

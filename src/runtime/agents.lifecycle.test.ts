@@ -48,7 +48,7 @@ describe("a turn of an agent", () => {
     expect(session.tree.get(child.path)?.status).toBe("completed");
     const events = session.log.readAll().map((event) => event.type);
     expect(events).toContain("agent.turn_ended");
-    expect(events).toContain("agent.status");
+    expect(events).toContain("agent.status_changed");
     await manager.stop(session.id);
   });
 
@@ -81,7 +81,7 @@ describe("a turn of an agent", () => {
       expect(session.tree.get(child.path)?.status).toBe("completed");
     });
     session.apply(
-      session.log.append("session.limits", undefined, {
+      session.log.append("session.limits_changed", undefined, {
         limits: { ...session.tracker.limits, turnTimeoutMs: 100 },
       }),
     );

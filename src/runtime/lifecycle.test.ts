@@ -188,7 +188,8 @@ describe("the graceful stop of the daemon (FR-L-7)", () => {
     expect(
       events.some(
         (event) =>
-          event.type === "agent.status" && event.data.reason === "daemon_stop",
+          event.type === "agent.status_changed" &&
+          event.data.reason === "daemon_stop",
       ),
     ).toBe(true);
     expect(
@@ -1066,7 +1067,8 @@ describe("the edges of spawning", () => {
       .readAll()
       .find(
         (event) =>
-          event.type === "agent.status" && event.agent === "/root/child",
+          event.type === "agent.status_changed" &&
+          event.agent === "/root/child",
       );
     expect(status?.data).toMatchObject({ status: "errored" });
   });

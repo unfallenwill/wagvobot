@@ -154,12 +154,14 @@ describe("the endpoint of the agents", () => {
       const events = session.log.readAll();
       const called = events.find(
         (event) =>
-          event.type === "tool.called" && event.data.tool === "spawn_agent",
+          event.type === "runtime.tool_called" &&
+          event.data.tool === "spawn_agent",
       );
       const returned = events
         .filter(
           (event) =>
-            event.type === "tool.returned" && event.data.tool === "spawn_agent",
+            event.type === "runtime.tool_returned" &&
+            event.data.tool === "spawn_agent",
         )
         .at(-1);
       expect(called).toBeDefined();

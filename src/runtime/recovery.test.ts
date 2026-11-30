@@ -82,7 +82,10 @@ describe("the edges of the recovery", () => {
       branch: "main",
     });
     log.append("agent.unmanaged", "/root", { reason: "no rules" });
-    log.append("session.state", undefined, { state: "error", error: "boom" });
+    log.append("session.state_changed", undefined, {
+      state: "error",
+      error: "boom",
+    });
     log.append("agent.resumed", "/root", { mode: "fresh" });
     log.close();
     writeSnapshot(sessionDir, metadata("s-markers", "idle"));
@@ -102,16 +105,16 @@ describe("the edges of the recovery", () => {
     const sessionDir = path.join(state.sessions.directory, "s-rich");
     const log = new EventLog(sessionDir);
     log.append("session.created", undefined, {});
-    log.append("agent.status", "/root", { status: "not-a-status" });
-    log.append("agent.status", "/root", { status: "running" });
-    log.append("agent.worktree", "/root", { branch: 5, path: "/x" });
-    log.append("agent.worktree", "/root", { branch: "b", path: "/x" });
+    log.append("agent.status_changed", "/root", { status: "not-a-status" });
+    log.append("agent.status_changed", "/root", { status: "running" });
+    log.append("agent.worktree_changed", "/root", { branch: 5, path: "/x" });
+    log.append("agent.worktree_changed", "/root", { branch: "b", path: "/x" });
     log.append("agent.spawned", "noslash", { kind: "codex" });
     log.append("agent.spawned", "/root/child", {});
     log.append("agent.spawned", "/orphan/child2", { kind: "codex" });
     log.append("agent.spawned", "/root/child", { kind: "codex" });
     log.append("agent.spawned", "/root/Bad Name", { kind: "codex" });
-    log.append("agent.status", "/root/child", { status: "completed" });
+    log.append("agent.status_changed", "/root/child", { status: "completed" });
     log.append("mailbox.unread", "/root", { kind: 7 });
     log.append("mailbox.unread", "/root", { kind: "message" });
     log.append("mailbox.unread", "/root", {
@@ -267,7 +270,7 @@ describe("the pending items across a restart (S-5)", () => {
     const log = new EventLog(sessionDir);
     log.append("session.created", undefined, { agentKind: "codex" });
     log.append("agent.spawned", "/root", { kind: "codex", name: "root" });
-    log.append("agent.status", "/root", { status: "running" });
+    log.append("agent.status_changed", "/root", { status: "running" });
     log.append("permission.requested", "/root", {
       title: "run",
       kind: "execute",

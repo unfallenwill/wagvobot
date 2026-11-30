@@ -116,7 +116,8 @@ describe("the replay of a scripted multi-agent recording", () => {
       expect(
         events.filter(
           (event) =>
-            event.type === "tool.called" && event.data.tool === "spawn_agent",
+            event.type === "runtime.tool_called" &&
+            event.data.tool === "spawn_agent",
         ),
       ).toHaveLength(2);
       expect(

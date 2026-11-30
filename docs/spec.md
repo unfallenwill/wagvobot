@@ -65,21 +65,21 @@ a scripted agent, and one real run with Codex observed in Claude Code.
 做什么。下面这些条目会随重构调整，细节和落地步骤以该文档第 9 节为准，
 这里只列条目，不重复它的内容。
 
-| 规格条目                                 | 影响（摘要）                                                            | 哪一步                 |
-| ---------------------------------------- | ----------------------------------------------------------------------- | ---------------------- |
-| NFR-6                                    | 四层变成七层                                                            | S-0 记下，加一层改一次 |
-| FR-L-2                                   | 事件表加入 `mail.*`、`tool.*`、`message.sent`、`permission.requested`   | S-2                    |
-| NFR-8                                    | 轨迹完整的四条规则                                                      | S-2                    |
-| FR-L-3                                   | 快照变成缓存的投影，不再是活跃时间唯一的存放处                          | S-5                    |
-| FR-L-8、FR-L-9、FR-C-3                   | 恢复就是折叠日志；邮件逐封记录，强杀之后也在                            | S-5                    |
-| FR-P-3 到 FR-P-9                         | 多一种无人值守的模式；决定里写明是谁定的                                | S-4                    |
-| FR-X-2、NFR-2                            | 命令行多 `eval` 子命令；写明无人值守提供什么、不提供什么                | S-4                    |
-| FR-X-1、FR-G-6                           | 配置目录里多 `profiles/`；开场说明由 profile 决定                       | S-8                    |
-| FR-T-3、FR-T-10、FR-T-11、FR-G-4         | 协调规则收进接口，行为不变                                              | S-9                    |
-| AC-2                                     | 「用脚本化的假 agent」落实为场景台                                      | S-1                    |
-| AC-3                                     | 真实的演练由评估运行器承担                                              | S-4、S-12              |
-| FR-C-2、FR-T-7、FR-T-11、FR-T-13         | 邮件投递和唤醒（FR-K-10）：`wait_agent` 返回内容，空闲的父 agent 被唤醒 | S-9                    |
-| 新增 FR-K-1 到 FR-K-10、FR-E-1 到 FR-E-7 | 重构设计自己的需求                                                      | refactor.md            |
+| 规格条目                                 | 影响（摘要）                                                                                          | 哪一步                 |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------- |
+| NFR-6                                    | 四层变成七层                                                                                          | S-0 记下，加一层改一次 |
+| FR-L-2                                   | 事件表加入 `mail.*`、`runtime.tool_*`、`message.sent`、`permission.requested`；事件名在 S-12 一次定稿 | S-2、S-12              |
+| NFR-8                                    | 轨迹完整的四条规则                                                                                    | S-2                    |
+| FR-L-3                                   | 快照变成缓存的投影，不再是活跃时间唯一的存放处                                                        | S-5                    |
+| FR-L-8、FR-L-9、FR-C-3                   | 恢复就是折叠日志；邮件逐封记录，强杀之后也在                                                          | S-5                    |
+| FR-P-3 到 FR-P-9                         | 多一种无人值守的模式；决定里写明是谁定的                                                              | S-4                    |
+| FR-X-2、NFR-2                            | 命令行多 `eval` 子命令；写明无人值守提供什么、不提供什么                                              | S-4                    |
+| FR-X-1、FR-G-6                           | 配置目录里多 `profiles/`；开场说明由 profile 决定                                                     | S-8                    |
+| FR-T-3、FR-T-10、FR-T-11、FR-G-4         | 协调规则收进接口，行为不变                                                                            | S-9                    |
+| AC-2                                     | 「用脚本化的假 agent」落实为场景台                                                                    | S-1                    |
+| AC-3                                     | 真实的演练由评估运行器承担                                                                            | S-4、S-12              |
+| FR-C-2、FR-T-7、FR-T-11、FR-T-13         | 邮件投递和唤醒（FR-K-10）：`wait_agent` 返回内容，空闲的父 agent 被唤醒                               | S-9                    |
+| 新增 FR-K-1 到 FR-K-10、FR-E-1 到 FR-E-7 | 重构设计自己的需求                                                                                    | refactor.md            |
 
 ## 2. 背景与目标
 
@@ -583,16 +583,16 @@ agent，并在 `runtime` 频道发一条。
 agent 和内容。一个会话的事件只有一个写入者。流式的消息片段合并成批写入，完整的最终消息才是权威记录【设定
 A-6】。事件的类型按前缀分组：
 
-| 前缀           | 例子                                                                                                                                                                                                               | 记录什么                                                  |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| `session.*`    | `session.created`、`session.state`、`session.paused`                                                                                                                                                               | 会话的创建、状态变化、暂停                                |
-| `agent.*`      | `agent.spawned`、`agent.status`、`agent.turn_started`、`agent.turn_ended`、`agent.prompt.opening`、`agent.prompt.sent`、`agent.prompt.returned`、`agent.exited`、`agent.message`、`agent.tool_call`、`agent.usage` | agent 的生命周期和活动，以及进出 agent 的每一段输入和输出 |
-| `message.*`    | `message.user`、`message.sent`                                                                                                                                                                                     | 你发的消息、agent 之间发的消息                            |
-| `mail.*`       | `mail.posted`、`mail.delivered`、`mail.woken`                                                                                                                                                                      | 邮件入队、被取走、以及空闲 agent 因邮件开始 turn          |
-| `tool.*`       | `tool.called`、`tool.returned`                                                                                                                                                                                     | 协作工具的一次调用和返回                                  |
-| `permission.*` | `permission.requested`、`permission.decided`                                                                                                                                                                       | 每个权限请求和它的处理结果                                |
-| `board.*`      | `board.channel_created`、`board.post_created`、`board.subscribed`、`board.unsubscribed`                                                                                                                            | 消息板的内容和订阅的变化                                  |
-| `daemon.*`     | `daemon.started`、`daemon.stopped`                                                                                                                                                                                 | 守护进程的启停                                            |
+| 前缀           | 例子                                                                                                                                                                                                                       | 记录什么                                                  |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `session.*`    | `session.created`、`session.state_changed`、`session.paused`                                                                                                                                                               | 会话的创建、状态变化、暂停                                |
+| `agent.*`      | `agent.spawned`、`agent.status_changed`、`agent.turn_started`、`agent.turn_ended`、`agent.prompt.opening`、`agent.prompt.sent`、`agent.prompt.returned`、`agent.exited`、`agent.message`、`agent.tool_call`、`agent.usage` | agent 的生命周期和活动，以及进出 agent 的每一段输入和输出 |
+| `message.*`    | `message.user`、`message.sent`                                                                                                                                                                                             | 你发的消息、agent 之间发的消息                            |
+| `mail.*`       | `mail.posted`、`mail.delivered`、`mail.woken`                                                                                                                                                                              | 邮件入队、被取走、以及空闲 agent 因邮件开始 turn          |
+| `runtime.*`    | `runtime.tool_called`、`runtime.tool_returned`、`runtime.effect_failed`                                                                                                                                                    | 运行时协作工具的调用和返回，以及副作用失败                |
+| `permission.*` | `permission.requested`、`permission.decided`                                                                                                                                                                               | 每个权限请求和它的处理结果                                |
+| `board.*`      | `board.channel_created`、`board.post_created`、`board.subscribed`、`board.unsubscribed`                                                                                                                                    | 消息板的内容和订阅的变化                                  |
+| `daemon.*`     | `daemon.started`、`daemon.stopped`                                                                                                                                                                                         | 守护进程的启停                                            |
 
 `permission.decided` 和 `question.decided` 带一个 `decidedBy` 字段，取值是规则、协作工具、你、无人值守策略、运行时之一。反应性的事件带 `cause`，就是引起它的那个事件的序号【设定 A-39】。
 

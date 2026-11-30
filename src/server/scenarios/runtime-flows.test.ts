@@ -144,7 +144,7 @@ describe("scenario 8: a question and its answer", () => {
     expect(sequence.map((event) => event.type)).toEqual([
       "message.user",
       "mail.posted",
-      "agent.status",
+      "agent.status_changed",
       "agent.turn_started",
       "agent.prompt.sent",
       "agent.thought",
@@ -157,7 +157,7 @@ describe("scenario 8: a question and its answer", () => {
       "question.decided",
       "agent.message.delta",
       "agent.prompt.returned",
-      "agent.status",
+      "agent.status_changed",
       "agent.message",
       "agent.turn_ended",
     ]);
@@ -207,7 +207,7 @@ describe("scenario 9: interrupting and closing", () => {
       reason: "cancelled",
     });
     expect(since(scenario, at).map((event) => event.type)).toContain(
-      "agent.status",
+      "agent.status_changed",
     );
   });
 
@@ -331,7 +331,8 @@ describe("scenario 11: a budget pause and the resume after raising it", () => {
       .events()
       .find(
         (event) =>
-          event.type === "tool.returned" && event.data.tool === "spawn_agent",
+          event.type === "runtime.tool_returned" &&
+          event.data.tool === "spawn_agent",
       );
     expect(returned?.data).toMatchObject({
       isError: true,
@@ -511,7 +512,7 @@ describe("scenario 13: the worktrees", () => {
       removed: true,
     });
     const types = since(scenario, at).map((event) => event.type);
-    expect(types).toContain("agent.worktree");
+    expect(types).toContain("agent.worktree_changed");
     expect(types).toContain("agent.worktree_handoff");
     // The assertions the evaluation report uses pin the shared properties
     // behind the successful spawn (A-37).

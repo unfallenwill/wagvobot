@@ -124,11 +124,11 @@ function handComputedTrajectory(): EvalTrajectory {
       size: 8000,
       cost: { amount: 0.01 },
     }),
-    line(3, "tool.called", "/root", {
+    line(3, "runtime.tool_called", "/root", {
       tool: "spawn_agent",
       arguments: { task_name: "a" },
     }),
-    line(4, "tool.returned", "/root", {
+    line(4, "runtime.tool_returned", "/root", {
       tool: "spawn_agent",
       result: { path: "/root/a", status: "idle" },
       isError: false,
@@ -140,21 +140,21 @@ function handComputedTrajectory(): EvalTrajectory {
       worktree: true,
     }),
     line(6, "agent.spawned", "/root/b", { kind: "codex", name: "b" }),
-    line(7, "tool.called", "/root", {
+    line(7, "runtime.tool_called", "/root", {
       tool: "spawn_agent",
       arguments: { task_name: "c" },
     }),
-    line(8, "tool.returned", "/root", {
+    line(8, "runtime.tool_returned", "/root", {
       tool: "spawn_agent",
       errorCode: "capacity_exceeded",
       isError: true,
       cause: 9,
     }),
-    line(9, "tool.called", "/root", {
+    line(9, "runtime.tool_called", "/root", {
       tool: "spawn_agent",
       arguments: { task_name: "d" },
     }),
-    line(10, "tool.returned", "/root", {
+    line(10, "runtime.tool_returned", "/root", {
       tool: "spawn_agent",
       isError: true,
       cause: 11,
@@ -194,8 +194,11 @@ function handComputedTrajectory(): EvalTrajectory {
       kind: "turn_ended",
       cause: 16,
     }),
-    line(16, "tool.called", "/root", { tool: "wait_agent", arguments: {} }),
-    line(17, "tool.returned", "/root", {
+    line(16, "runtime.tool_called", "/root", {
+      tool: "wait_agent",
+      arguments: {},
+    }),
+    line(17, "runtime.tool_returned", "/root", {
       tool: "wait_agent",
       result: { senders: [] },
       isError: false,
@@ -232,21 +235,21 @@ function handComputedTrajectory(): EvalTrajectory {
       decidedBy: "unattended policy",
       cause: 25,
     }),
-    line(25, "tool.called", "/root", {
+    line(25, "runtime.tool_called", "/root", {
       tool: "send_message",
       arguments: {},
     }),
-    line(26, "tool.returned", "/root", {
+    line(26, "runtime.tool_returned", "/root", {
       tool: "send_message",
       result: { target: "/root/a" },
       isError: false,
       cause: 27,
     }),
-    line(27, "tool.called", "/root", {
+    line(27, "runtime.tool_called", "/root", {
       tool: "close_agent",
       arguments: {},
     }),
-    line(28, "tool.returned", "/root", {
+    line(28, "runtime.tool_returned", "/root", {
       tool: "close_agent",
       errorCode: "tool_failed",
       isError: true,
@@ -414,7 +417,10 @@ describe("the metrics of an evaluation run", () => {
     const metrics = computeMetrics({
       events: [
         { seq: 1, ...line(0, "session.created", undefined, {}) },
-        { seq: 2, ...line(7, "session.state", undefined, { state: "idle" }) },
+        {
+          seq: 2,
+          ...line(7, "session.state_changed", undefined, { state: "idle" }),
+        },
       ],
       manifest: null,
       verify: null,
@@ -475,16 +481,16 @@ describe("the metrics of an evaluation run", () => {
             author: "user",
             mentions: "not a list",
           }),
-          line(5, "tool.called", "/root", {}),
-          line(6, "tool.returned", "/root", {
+          line(5, "runtime.tool_called", "/root", {}),
+          line(6, "runtime.tool_returned", "/root", {
             isError: true,
           }),
-          line(7, "tool.returned", "/root", {
+          line(7, "runtime.tool_returned", "/root", {
             tool: "wait_agent",
             result: "not a record",
             isError: false,
           }),
-          line(8, "tool.returned", "/root", {
+          line(8, "runtime.tool_returned", "/root", {
             tool: "wait_agent",
             result: { senders: "not a list" },
           }),
@@ -547,7 +553,7 @@ describe("the metrics of an evaluation run", () => {
   it("counts a wait that returned mail as not timed out", () => {
     const metrics = computeMetrics(
       trajectory([
-        line(1, "tool.returned", "/root", {
+        line(1, "runtime.tool_returned", "/root", {
           tool: "wait_agent",
           result: { senders: ["/root/a"] },
         }),

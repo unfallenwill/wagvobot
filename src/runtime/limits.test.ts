@@ -129,7 +129,7 @@ describe("the limits of a session", () => {
 
   it("changes the limits", () => {
     const tracker = trackerOf([
-      event(1, "session.limits", undefined, 0, {
+      event(1, "session.limits_changed", undefined, 0, {
         limits: { concurrency: 2 },
       }),
     ]);
@@ -339,7 +339,7 @@ describe("the pause rule", () => {
           size: 100,
           cost: { amount: 0 },
         }),
-        event(2, "session.limits", undefined, 0, {
+        event(2, "session.limits_changed", undefined, 0, {
           limits: { maxTokens: 1000 },
         }),
       ],

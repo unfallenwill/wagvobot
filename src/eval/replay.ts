@@ -88,8 +88,8 @@ const UPDATE_EVENT_TYPES: ReadonlySet<string> = new Set([
  * result are fed back from the recording, in their recorded places.
  */
 const EFFECT_EVENT_TYPES: ReadonlySet<string> = new Set([
-  "tool.called",
-  "tool.returned",
+  "runtime.tool_called",
+  "runtime.tool_returned",
 ]);
 
 /** The events the agent triggers and the runtime answers. */
@@ -201,7 +201,7 @@ interface AgentRecording {
   readonly started?: EventRecord;
   /** The recorded `agent.prompt.opening` event, when there is one. */
   readonly opening?: EventRecord;
-  /** The recorded `agent.ask_first` event, when there is one. */
+  /** The recorded `agent.ask_first_applied` event, when there is one. */
   readonly askFirst?: EventRecord;
   /** The prompts of the agent, in order. */
   readonly turns: readonly RecordedTurn[];
@@ -467,7 +467,7 @@ function agentEntry(
 function collectAgentPart(agent: MutableAgent, event: EventRecord): void {
   if (event.type === "agent.started") agent.started = event;
   if (event.type === "agent.prompt.opening") agent.opening = event;
-  if (event.type === "agent.ask_first") agent.askFirst = event;
+  if (event.type === "agent.ask_first_applied") agent.askFirst = event;
 }
 
 /**
@@ -900,7 +900,7 @@ export class RecordedAgentChannel implements AgentChannel {
   /**
    * Answers the ask-first read-back from the recording.
    *
-   * @returns What the recorded `agent.ask_first` event holds.
+   * @returns What the recorded `agent.ask_first_applied` event holds.
    */
   applyAskFirst(): Promise<AskFirstOutcome> {
     const data = this.#agent.askFirst?.data ?? {};
@@ -1329,7 +1329,7 @@ function sessionInput(
  * The ask-before-executing setting the recording holds.
  *
  * The runtime records the setting of the adapter it started; the replay
- * registers the same one, so that the `agent.ask_first` event it derives
+ * registers the same one, so that the `agent.ask_first_applied` event it derives
  * carries what the recorded run carried.
  *
  * @param recording - The recording to read.
@@ -1469,11 +1469,11 @@ async function driveRecordedEvent(
 ): Promise<void> {
   const path = event.agent;
   if (path === undefined) return;
-  if (event.type === "tool.called") {
+  if (event.type === "runtime.tool_called") {
     await driveToolCalled(session, event, path, channels, handle);
     return;
   }
-  if (event.type === "tool.returned") {
+  if (event.type === "runtime.tool_returned") {
     await channels.get(path)?.feedRecorded(event);
     return;
   }
@@ -1494,7 +1494,7 @@ async function driveRecordedEvent(
  * Writes a recorded collaboration call and starts the child it spawns.
  *
  * @param session - The session the replay created.
- * @param event - The recorded `tool.called` event.
+ * @param event - The recorded `runtime.tool_called` event.
  * @param path - The canonical path of the caller.
  * @param channels - The channels, by the canonical path of the agent.
  * @param handle - The driver and the clock of the replay.

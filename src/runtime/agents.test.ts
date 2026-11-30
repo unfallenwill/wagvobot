@@ -30,7 +30,7 @@ describe("the spawn of an agent", () => {
     expect(state.tokens.size).toBe(1);
     const events = session.log.readAll().map((event) => event.type);
     expect(events).toContain("agent.started");
-    expect(events).toContain("agent.ask_first");
+    expect(events).toContain("agent.ask_first_applied");
     await state.sessions.stop(session.id);
     expect(state.tokens.size).toBe(0);
   });

@@ -233,7 +233,7 @@ function permissionMarker(event: EventRecord): LocatedMarker | null {
 function markerOf(event: EventRecord): LocatedMarker | null {
   if (event.type === "agent.spawned") return spawnMarker(event);
   if (event.type === "message.sent") return messageMarker(event);
-  if (event.type === "tool.called") return waitMarker(event);
+  if (event.type === "runtime.tool_called") return waitMarker(event);
   if (
     event.type === "permission.requested" ||
     event.type === "permission.decided"

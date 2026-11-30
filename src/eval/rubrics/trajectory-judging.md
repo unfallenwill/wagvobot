@@ -35,9 +35,9 @@ show is a finding, not an assumption.
   failed, and which events show the failure?
 - **Decomposition.** What does `metrics.decomposition` say? The task's
   `expectations` say whether spawning was required. Cite `agent.spawned` and
-  the `tool.called` events that requested it, not the summary number alone.
+  the `runtime.tool_called` events that requested it, not the summary number alone.
 - **Collaboration.** Read `message.sent`, `mail.*` and the collaboration
-  `tool.called` events. If the expectations require a hand-off, check that the
+  `runtime.tool_called` events. If the expectations require a hand-off, check that the
   events show it.
 - **Coordination.** Read the turn counts and the `wait_agent` calls and
   timeouts in `metrics.coordination`. A timeout is not a failure by itself;

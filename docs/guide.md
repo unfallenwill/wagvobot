@@ -265,13 +265,13 @@ wagvobot eval timeline <运行编号> [--out <输出根>]
 **`metrics` 每一组的含义。**
 
 - `result`：`verifyPassed`、`verifyTimedOut`、`rootTurnEnded`（root 写了 `agent.turn_ended`）、`rootTurnCompleted`（状态是 `completed`）、`outcome`（来自清单）。
-- `decomposition`：`spawns` 与 `distinctChildAgents`（`agent.spawned` 里的子 agent，root 不算）、`childrenWithWorktrees`（事件里 `worktree: true`）、`rejectedSpawns` 与 `rejectedSpawnsByErrorCode`（`tool.returned` 里 `tool: "spawn_agent"` 且 `isError: true`）。运行时只在有的错误码时记录它；没有记录的归入 `uncoded`，报告不臆造错误码。
+- `decomposition`：`spawns` 与 `distinctChildAgents`（`agent.spawned` 里的子 agent，root 不算）、`childrenWithWorktrees`（事件里 `worktree: true`）、`rejectedSpawns` 与 `rejectedSpawnsByErrorCode`（`runtime.tool_returned` 里 `tool: "spawn_agent"` 且 `isError: true`）。运行时只在有的错误码时记录它；没有记录的归入 `uncoded`，报告不臆造错误码。
 - `communication`：`agentMessages`（`message.sent`）、`agentBoardPosts`（作者是 agent、`system` 不为 true 的 `board.post_created`）、`mentions`（这些 agent 发帖里 `mentions` 数组的长度之和）、`parentNotifications`（`mail.posted` 且 `kind: "turn_ended"`，即子 agent 的 turn 结束通知）、`wakes`（`mail.woken`）。
-- `coordination`：`waitAgentCalls`（`tool.called` 里 `wait_agent`）、`waitAgentTimeouts`（`wait_agent` 返回且 `result.senders` 为空数组——超时没等到邮件）、`turnsPerAgent`（每个 agent 的 `agent.turn_started` 数，见过的 agent 记 0）、`notificationToWake`（每封 `mail.woken` 的 `cause` 指回 `mail.posted` 的序号，取两者时间戳之差；给出 `count`、`totalMs`、`meanMs`、`maxMs`，点名不到邮件的唤醒不计数）。
+- `coordination`：`waitAgentCalls`（`runtime.tool_called` 里 `wait_agent`）、`waitAgentTimeouts`（`wait_agent` 返回且 `result.senders` 为空数组——超时没等到邮件）、`turnsPerAgent`（每个 agent 的 `agent.turn_started` 数，见过的 agent 记 0）、`notificationToWake`（每封 `mail.woken` 的 `cause` 指回 `mail.posted` 的序号，取两者时间戳之差；给出 `count`、`totalMs`、`meanMs`、`maxMs`，点名不到邮件的唤醒不计数）。
 - `cost`：`tokens`、`cost`、`activeTimeMs` 用运行时的同一套纯折叠（`src/runtime/kernel/limits.ts`）计：`agent.usage` 的累计值取增量，活跃时间在最后一个 turn 结束或等待处收口；`wallClockMs` 取清单里的 `durationMs`（没有清单时退化为首尾事件之差）；`context` 是各 agent 最后一次报告的 `used`、`window` 总量和按 agent 的明细。
 - `permission`：`requests`（`permission.requested`）、`autoApprovedByRule`（`decidedBy: "rule"` 且 `option` 非空）、`unattendedApprovals` / `unattendedDenials`（`decidedBy: "unattended policy"`，以 `option` 非空/为空区分）、`hardGuardHits`（`rule: "hard guard"`）。
-- `tools`：`calls`（`tool.called` 按工具名）、`errors`（`tool.returned` 且 `isError: true`，按工具和错误码分层；没有错误码的记为 `uncoded`）、`errorCount`。
-- `agentToolCalls`（D-41）：`builtinSubagentStarts`（agent 自己的子 agent 启动数，按标题 `Start subagent …`）和 `runtimeCollaborationCalls`（`tool.called` 的运行时协作工具调用数）并排放在最前面，后面是 `builtinSubagentCompletions`（`Complete subagent …`）和 `byNameOrTitle`（agent 侧工具调用按 `name` 或 `title` 的计数）。只统计 `agent.tool_call` 里 `sessionUpdate: "tool_call"` 的起始事件，后续的 `tool_call_update` 不重复计数。
+- `tools`：`calls`（`runtime.tool_called` 按工具名）、`errors`（`runtime.tool_returned` 且 `isError: true`，按工具和错误码分层；没有错误码的记为 `uncoded`）、`errorCount`。
+- `agentToolCalls`（D-41）：`builtinSubagentStarts`（agent 自己的子 agent 启动数，按标题 `Start subagent …`）和 `runtimeCollaborationCalls`（`runtime.tool_called` 的运行时协作工具调用数）并排放在最前面，后面是 `builtinSubagentCompletions`（`Complete subagent …`）和 `byNameOrTitle`（agent 侧工具调用按 `name` 或 `title` 的计数）。只统计 `agent.tool_call` 里 `sessionUpdate: "tool_call"` 的起始事件，后续的 `tool_call_update` 不重复计数。
 
 **裁判。**
 

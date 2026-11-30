@@ -39,7 +39,9 @@ describe("the snapshot of a session", () => {
       workspace: os.tmpdir(),
     });
     session.apply(
-      session.log.append("agent.status", "/root", { status: "running" }),
+      session.log.append("agent.status_changed", "/root", {
+        status: "running",
+      }),
     );
     session.apply(
       session.log.append("agent.spawned", "/root/auth", {
@@ -49,10 +51,12 @@ describe("the snapshot of a session", () => {
     );
     const childPath = "/root/auth";
     session.apply(
-      session.log.append("agent.status", childPath, { status: "completed" }),
+      session.log.append("agent.status_changed", childPath, {
+        status: "completed",
+      }),
     );
     session.apply(
-      session.log.append("agent.worktree", childPath, {
+      session.log.append("agent.worktree_changed", childPath, {
         action: "create",
         branch: "wagvobot/s/auth",
         path: "/tmp/wagvobot/auth",

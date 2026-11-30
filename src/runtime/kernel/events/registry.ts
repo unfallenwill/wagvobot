@@ -5,8 +5,11 @@
  * its schema, and {@link EventLog.append} accepts only a key of this registry,
  * so that no append can name an event the registry does not know.
  *
- * The existing event names are kept as they are (A-40); the names of the
- * events this step adds are the ones of the design's event table.
+ * The names were settled once, in S-12 (A-40): each says what happened and
+ * none is confusable with another event, so a collaboration tool call of the
+ * runtime (`runtime.tool_*`) is distinct at a glance from an agent's own tool
+ * call (`agent.tool_call`). {@link EVENT_RENAMES} in `doc.ts` carries the
+ * old-to-new mapping into the generated reference.
  *
  * The schemas of the events that existed before this step are deliberately
  * loose: the runtime and some tests append partial or malformed payloads, and
@@ -79,7 +82,7 @@ export const EVENT_SCHEMAS = {
         ),
     })
     .describe("A session was created."),
-  "session.state": z
+  "session.state_changed": z
     .object({
       state: z.string(),
       error: z.string().optional(),
@@ -87,7 +90,7 @@ export const EVENT_SCHEMAS = {
       code: z.union([z.number(), z.null()]).optional(),
     })
     .describe("The state of the session changed."),
-  "session.limits": z
+  "session.limits_changed": z
     .object({ limits: z.unknown() })
     .describe("The limits of the session changed."),
   "session.paused": z
@@ -109,7 +112,7 @@ export const EVENT_SCHEMAS = {
       worktree: z.boolean().optional(),
     })
     .describe("An agent was admitted to the tree."),
-  "agent.status": z
+  "agent.status_changed": z
     .object({ status: z.string().optional(), reason: z.string().optional() })
     .describe("The state of an agent changed."),
   "agent.message": update.describe(
@@ -140,7 +143,7 @@ export const EVENT_SCHEMAS = {
   "agent.session_loaded": z
     .object({ acpSessionId: z.string() })
     .describe("An ACP session of an agent was loaded again."),
-  "agent.worktree": z
+  "agent.worktree_changed": z
     .object({
       action: z.string().optional(),
       branch: z.unknown().optional(),
@@ -151,7 +154,7 @@ export const EVENT_SCHEMAS = {
       reason: z.string().optional(),
     })
     .describe("A worktree of an agent was created, kept or removed."),
-  "agent.ask_first": z
+  "agent.ask_first_applied": z
     .object({
       asked: z.unknown().optional(),
       applied: z.boolean().optional(),
@@ -302,6 +305,25 @@ export const EVENT_SCHEMAS = {
     .describe(
       "A side effect failed: which effect, for whom, and why (D-38). The kind is a string, so a fifth effect needs no new event.",
     ),
+  "runtime.tool_called": z
+    .object({
+      tool: z.string(),
+      arguments: z.record(z.string(), z.unknown()),
+    })
+    .describe(
+      "A collaboration tool the runtime owns was called by an agent (S-12; distinct from the agent's own tool call, `agent.tool_call`).",
+    ),
+  "runtime.tool_returned": z
+    .object({
+      tool: z.string(),
+      result: z.unknown().optional(),
+      errorCode: z.unknown().optional(),
+      isError: z.boolean(),
+      cause,
+    })
+    .describe(
+      "A collaboration tool the runtime owns returned to its caller (S-12).",
+    ),
   "message.user": z
     .object({ target: z.string(), text: z.string(), from: z.string() })
     .describe("The user sent a message to an agent."),
@@ -366,21 +388,6 @@ export const EVENT_SCHEMAS = {
       cause,
     })
     .describe("A question of an agent was decided."),
-  "tool.called": z
-    .object({
-      tool: z.string(),
-      arguments: z.record(z.string(), z.unknown()),
-    })
-    .describe("An agent called one of the collaboration tools."),
-  "tool.returned": z
-    .object({
-      tool: z.string(),
-      result: z.unknown().optional(),
-      errorCode: z.unknown().optional(),
-      isError: z.boolean(),
-      cause,
-    })
-    .describe("A collaboration tool returned to its caller."),
 } as const;
 
 /**

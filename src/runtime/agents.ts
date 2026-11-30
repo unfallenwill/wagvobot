@@ -886,7 +886,7 @@ export class AgentRuntime {
       ...opening,
     });
     if (worktree && session) {
-      const worktreeEvent = log.append("agent.worktree", intent.path, {
+      const worktreeEvent = log.append("agent.worktree_changed", intent.path, {
         branch: worktree.branch,
         path: worktree.path,
         ...(worktree.startCommit === undefined
@@ -929,7 +929,7 @@ export class AgentRuntime {
       adapter.askFirst,
       5000,
     );
-    log.append("agent.ask_first", path, {
+    log.append("agent.ask_first_applied", path, {
       asked: adapter.askFirst,
       applied: ask.applied,
       verified: ask.verified,

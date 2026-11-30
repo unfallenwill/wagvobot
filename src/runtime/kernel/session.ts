@@ -3,7 +3,7 @@
  * FR-K-2, S-5).
  *
  * The metadata the interface shows is derived from the session events: the
- * creation names the workspace, the kind and the limits, `session.state`
+ * creation names the workspace, the kind and the limits, `session.state_changed`
  * changes the state, `session.paused` and `session.resumed` carry the pause,
  * `agent.unmanaged` carries the permission mark, and `daemon.stopped` and a
  * recovered `daemon.started` carry the interruption marker.
@@ -111,8 +111,8 @@ const SESSION_HANDLERS: Readonly<
   Record<string, (state: SessionStateData, event: KernelEvent) => void>
 > = {
   "session.created": applyCreated,
-  "session.state": applyState,
-  "session.limits": applyLimits,
+  "session.state_changed": applyState,
+  "session.limits_changed": applyLimits,
   "session.paused": applyPaused,
   "session.resumed": clearPaused,
   "agent.unmanaged": applyUnmanaged,

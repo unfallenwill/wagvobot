@@ -59,7 +59,7 @@ function teamEvents(): EventRecord[] {
       text: "fix it",
       via: "send_message",
     }),
-    event(4, "tool.called", "/root", {
+    event(4, "runtime.tool_called", "/root", {
       tool: "wait_agent",
       arguments: { timeoutMs: 1000 },
     }),
@@ -149,17 +149,17 @@ describe("the lanes of an evaluation timeline", () => {
   it("falls back to the event agent and reads the other wait shapes", () => {
     const timeline = buildTimeline("run-1", [
       event(1, "message.sent", "/root", { to: "/root/child-1" }),
-      event(2, "tool.called", "/root", {
+      event(2, "runtime.tool_called", "/root", {
         tool: "wait_agent",
         arguments: { timeout: 500 },
       }),
-      event(3, "tool.called", "/root", {
+      event(3, "runtime.tool_called", "/root", {
         tool: "wait_agent",
         arguments: "not a record",
       }),
       event(4, "permission.decided", "/root", { decidedBy: "rule" }),
       event(5, "message.sent", "/root/a", { text: "nowhere" }),
-      event(6, "tool.called", "/root/b", { tool: "list_agents" }),
+      event(6, "runtime.tool_called", "/root/b", { tool: "list_agents" }),
       event(7, "agent.spawned", undefined, {}),
       event(8, "permission.requested", undefined, { kind: "execute" }),
       event(9, "permission.decided", undefined, { decidedBy: "rule" }),

@@ -233,7 +233,7 @@ describe("the failure of a side effect", () => {
       expect(session.tree.get(child.path)?.status).toBe("completed");
     });
     session.apply(
-      session.log.append("session.limits", undefined, {
+      session.log.append("session.limits_changed", undefined, {
         limits: { ...session.tracker.limits, turnTimeoutMs: 100 },
       }),
     );

@@ -478,7 +478,7 @@ const USAGE_HANDLERS: Readonly<
   "question.requested": startWaitOf,
   "permission.decided": endWaitOf,
   "question.decided": endWaitOf,
-  "session.limits": applyLimitsEvent,
+  "session.limits_changed": applyLimitsEvent,
   "daemon.started": endAllAt,
   "daemon.stopped": endAllAt,
 };

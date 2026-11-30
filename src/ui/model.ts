@@ -475,11 +475,11 @@ export function systemNoteOf(event: EventView): string | undefined {
 const NOTE_MAKERS: Readonly<
   Record<string, (event: EventView) => string | undefined>
 > = {
-  "agent.status": (event) =>
+  "agent.status_changed": (event) =>
     `${event.agent ?? "The agent"} is ${String(event.data.status ?? "unknown")}.`,
   "agent.turn_ended": (event) =>
     `${event.agent ?? "The agent"} ended its turn (${String(event.data.status ?? "unknown")}).`,
-  "session.state": (event) =>
+  "session.state_changed": (event) =>
     `The session is ${String(event.data.state ?? "unknown")}.`,
   "session.paused": (event) =>
     String(event.data.summary ?? "The session was paused."),

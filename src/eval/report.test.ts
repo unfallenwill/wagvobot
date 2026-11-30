@@ -75,7 +75,7 @@ function trajectory(): EvalTrajectory {
       {
         seq: 3,
         ts: new Date(BASE + 2000).toISOString(),
-        type: "tool.called",
+        type: "runtime.tool_called",
         agent: "/root",
         data: { tool: "list_agents", arguments: {} },
       },

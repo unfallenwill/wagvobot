@@ -80,8 +80,11 @@ function passingLines(): Omit<EventRecord, "seq">[] {
   return [
     line(0, "agent.spawned", "/root", { kind: "scripted", name: "root" }),
     line(1, "agent.turn_started", "/root", { reason: "eval_task" }),
-    line(2, "tool.called", "/root", { tool: "list_agents", arguments: {} }),
-    line(3, "tool.returned", "/root", {
+    line(2, "runtime.tool_called", "/root", {
+      tool: "list_agents",
+      arguments: {},
+    }),
+    line(3, "runtime.tool_returned", "/root", {
       tool: "list_agents",
       result: { agents: [] },
       isError: false,
@@ -207,7 +210,7 @@ describe("the assertion library", () => {
   it("fails when the runtime refused a spawn", () => {
     const lines = [
       ...passingLines(),
-      line(6, "tool.returned", "/root", {
+      line(6, "runtime.tool_returned", "/root", {
         tool: "spawn_agent",
         errorCode: "depth_exceeded",
         isError: true,
@@ -224,7 +227,7 @@ describe("the assertion library", () => {
   it("fails when a collaboration tool failed", () => {
     const lines = [
       ...passingLines(),
-      line(6, "tool.returned", "/root", {
+      line(6, "runtime.tool_returned", "/root", {
         tool: "close_agent",
         errorCode: "tool_failed",
         isError: true,
@@ -273,7 +276,7 @@ describe("the assertion library", () => {
 
   it("fails when the agent called no collaboration tool", () => {
     const lines = passingLines().filter(
-      (event) => event.type !== "tool.called",
+      (event) => event.type !== "runtime.tool_called",
     );
     const result = one(
       evaluateAssertions(trajectory(lines)),

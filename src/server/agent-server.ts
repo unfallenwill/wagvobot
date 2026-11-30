@@ -211,13 +211,17 @@ export function createAgentMcpServer(
         const adapter = options.state.registry.get(
           identity.agentPath.split("/")[1] ?? "",
         );
-        const called = session.log.append("tool.called", identity.agentPath, {
-          tool: tool.name,
-          arguments: args as Record<string, unknown>,
-        });
+        const called = session.log.append(
+          "runtime.tool_called",
+          identity.agentPath,
+          {
+            tool: tool.name,
+            arguments: args as Record<string, unknown>,
+          },
+        );
         // A tool that throws must not take the request down with it: the
         // failure is recorded as the result of the call, with the sequence
-        // number of `tool.called` as its cause (FR-K-3, A-39), and the caller
+        // number of `runtime.tool_called` as its cause (FR-K-3, A-39), and the caller
         // gets an MCP error result instead of a protocol failure.
         let result: AgentToolResult;
         try {
@@ -258,7 +262,7 @@ export function createAgentMcpServer(
  * The answer of a collaboration tool that threw.
  *
  * The text and the structured answer carry the message the error named, so
- * that the caller and the `tool.returned` event both say why the call failed.
+ * that the caller and the `runtime.tool_returned` event both say why the call failed.
  *
  * @param error - What the tool threw.
  * @returns The answer to return and to record.
@@ -279,7 +283,7 @@ function failedToolResult(error: unknown): AgentToolResult {
  * @param agentPath - The canonical path of the caller.
  * @param tool - The name of the tool.
  * @param result - What the tool answered.
- * @param cause - The sequence number of the `tool.called` event (A-39).
+ * @param cause - The sequence number of the `runtime.tool_called` event (A-39).
  */
 function recordToolReturned(
   session: Session,
@@ -289,7 +293,7 @@ function recordToolReturned(
   cause: number,
 ): void {
   const errorCode = errorCodeOf(result.structured);
-  session.log.append("tool.returned", agentPath, {
+  session.log.append("runtime.tool_returned", agentPath, {
     tool,
     result: result.structured ?? { text: result.text },
     ...(errorCode === undefined ? {} : { errorCode }),

@@ -47,8 +47,14 @@ describe("useEvents", () => {
     const app = fakeBridge();
     app.callServerTool.mockResolvedValue(
       eventsResult([
-        { seq: 1, ts: "a", type: "session.state", data: {} },
-        { seq: 2, ts: "b", type: "agent.status", agent: "/root", data: {} },
+        { seq: 1, ts: "a", type: "session.state_changed", data: {} },
+        {
+          seq: 2,
+          ts: "b",
+          type: "agent.status_changed",
+          agent: "/root",
+          data: {},
+        },
         { seq: 6, agent: 5 },
       ]),
     );
@@ -81,7 +87,9 @@ describe("useEvents", () => {
       .mockResolvedValueOnce(FAILED)
       .mockResolvedValueOnce(FAILED)
       .mockResolvedValue(
-        eventsResult([{ seq: 5, ts: "c", type: "session.state", data: {} }]),
+        eventsResult([
+          { seq: 5, ts: "c", type: "session.state_changed", data: {} },
+        ]),
       );
     const { result } = renderHook(() =>
       useEvents({ app, sessionId: "s-1", pollIntervalMs: 1_000 }),
@@ -122,7 +130,9 @@ describe("useEvents", () => {
     });
     const app = fakeBridge();
     app.callServerTool.mockResolvedValue(
-      eventsResult([{ seq: 1, ts: "a", type: "session.state", data: {} }]),
+      eventsResult([
+        { seq: 1, ts: "a", type: "session.state_changed", data: {} },
+      ]),
     );
     const { result } = renderHook(() =>
       useEvents({ app, sessionId: "s-1", pollIntervalMs: 1_000 }),
