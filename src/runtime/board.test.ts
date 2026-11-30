@@ -504,51 +504,6 @@ describe("the board across a restart", () => {
       "a reply",
     ]);
   });
-
-  it("turns a legacy runtime-channel event into a post", async () => {
-    const directory = scratch();
-    const first = createRuntimeState({ configDir: directory });
-    const session = await first.sessions.create({
-      agentKind: "codex",
-      workspace: os.tmpdir(),
-    });
-    session.log.append("session.paused", undefined, {
-      channel: "runtime",
-      summary: "the legacy summary",
-    });
-
-    const second = createRuntimeState({ configDir: directory });
-    recoverState(second);
-    const restored = second.sessions.get(session.id);
-    const threads =
-      restored?.board.listThreads("runtime", undefined, 100).items ?? [];
-    expect(
-      threads.filter((thread) => thread.preview === "the legacy summary"),
-    ).toHaveLength(1);
-  });
-
-  it("does not duplicate a summary that is both a post and a legacy event", async () => {
-    const directory = scratch();
-    const first = createRuntimeState({ configDir: directory });
-    const session = await first.sessions.create({
-      agentKind: "codex",
-      workspace: os.tmpdir(),
-    });
-    const paused = session.log.append("session.paused", undefined, {
-      channel: "runtime",
-      summary: "the same summary",
-    });
-    session.postRuntimeSummary("the same summary", paused.seq);
-
-    const second = createRuntimeState({ configDir: directory });
-    recoverState(second);
-    const restored = second.sessions.get(session.id);
-    const threads =
-      restored?.board.listThreads("runtime", undefined, 100).items ?? [];
-    expect(
-      threads.filter((thread) => thread.preview === "the same summary"),
-    ).toHaveLength(1);
-  });
 });
 
 describe("the board tools of the agents", () => {
@@ -829,42 +784,6 @@ describe("the edges of the board", () => {
     expect(board.readPost(8).channel).toBe("auto");
   });
 
-  it("reads every shape of a legacy runtime summary", () => {
-    const { board, state } = boardWithState();
-    addChannel(state, "general");
-    addChannel(state, "runtime");
-    const legacy = (seq: number, data: Record<string, unknown>) =>
-      ({
-        seq,
-        ts: TS,
-        type: "session.paused",
-        data: { channel: "runtime", ...data },
-      }) as EventRecord;
-    addPost(state, {
-      author: "user",
-      channel: "runtime",
-      body: "already here",
-    });
-    rebuildBoardState(
-      state,
-      [
-        legacy(1, { text: "the text summary" }),
-        legacy(2, { message: "the message summary" }),
-        legacy(3, {}),
-        legacy(4, { summary: "already here" }),
-      ],
-      TS,
-    );
-    const previews = board
-      .listThreads("runtime", undefined, 100)
-      .items.map((thread) => thread.preview);
-    expect(previews).toContain("the text summary");
-    expect(previews).toContain("the message summary");
-    expect(
-      previews.filter((preview) => preview === "already here"),
-    ).toHaveLength(1);
-  });
-
   it("pages the tools with the cursor they return", async () => {
     const { context } = await sessionWithChild();
     for (let index = 0; index < 3; index += 1) {
@@ -974,10 +893,6 @@ describe("rebuilding a board directly", () => {
       author: "user",
       body: "restored",
     });
-    log.append("session.paused", undefined, {
-      channel: "runtime",
-      summary: "legacy",
-    });
     const state = emptyBoard();
     const board = new Board({ state });
     rebuildBoardState(state, log.readAll(), "2026-01-01T00:00:00.000Z");
@@ -985,9 +900,6 @@ describe("rebuilding a board directly", () => {
       "design",
     );
     expect(board.readPost(1).body).toBe("restored");
-    expect(board.listThreads("runtime", undefined, 100).items[0]?.preview).toBe(
-      "legacy",
-    );
     log.close();
   });
 });

@@ -16,9 +16,6 @@ import type { KernelEvent } from "./event.js";
 /** The channels every session starts with (FR-B-3, A-5). */
 export const DEFAULT_CHANNELS: readonly string[] = ["general", "runtime"];
 
-/** The author the runtime posts under when a summary names no agent. */
-export const RUNTIME_AUTHOR = "/root";
-
 /** The shape of a channel name. */
 const CHANNEL_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
@@ -52,7 +49,7 @@ export interface BoardPost {
   readonly mentions: readonly string[];
   /** Whether the runtime wrote the post for the runtime channel. */
   readonly system?: boolean;
-  /** The event the post was derived from, for the legacy summaries. */
+  /** The event the post was derived from, when it carries one. */
   readonly sourceSeq?: number;
 }
 
@@ -368,93 +365,10 @@ function applySubscription(
 }
 
 /**
- * Whether the board already holds the post derived from an event.
- *
- * @param state - The board to read.
- * @param sourceSeq - The number of the event.
- * @returns Whether a post names it.
- */
-export function hasSource(state: BoardState, sourceSeq: number): boolean {
-  for (const post of state.posts.values()) {
-    if (post.sourceSeq === sourceSeq) return true;
-  }
-  return false;
-}
-
-/**
- * Whether the board already holds a body.
- *
- * @param state - The board to read.
- * @param body - The body to look for.
- * @returns Whether a post has exactly that body.
- */
-export function hasBody(state: BoardState, body: string): boolean {
-  for (const post of state.posts.values()) {
-    if (post.body === body) return true;
-  }
-  return false;
-}
-
-/**
- * The summary an event of the runtime channel carries.
- *
- * @param event - The event to read.
- * @returns The text, or undefined when the event carries none.
- */
-export function runtimeSummaryOf(event: KernelEvent): string | undefined {
-  for (const key of ["summary", "text", "message"]) {
-    const value = event.data[key];
-    if (typeof value === "string" && value.trim().length > 0) return value;
-  }
-  return undefined;
-}
-
-/**
- * Adds a runtime summary an older log recorded as an ordinary event.
- *
- * Before the board recorded its own posts, a runtime summary was an event with
- * `channel: "runtime"`. The fold turns such an event into a system post,
- * unless the log already holds a post for the same event or the same text, so
- * that it never duplicates one.
- *
- * @param state - The board to change.
- * @param event - The event to read.
- * @param author - The canonical path the post is attributed to.
- */
-export function applyLegacySummary(
-  state: BoardState,
-  event: KernelEvent,
-  author: string = RUNTIME_AUTHOR,
-): void {
-  if (event.type.startsWith("board.")) return;
-  if (event.data.channel !== "runtime") return;
-  const text = runtimeSummaryOf(event);
-  if (text === undefined) return;
-  if (hasSource(state, event.seq) || hasBody(state, text)) return;
-  if (!state.channels.has("runtime")) {
-    state.channels.set("runtime", { name: "runtime", createdAt: event.ts });
-  }
-  state.counter += 1;
-  const id = state.counter;
-  storePost(state, {
-    id,
-    channel: "runtime",
-    thread: id,
-    author,
-    time: event.ts,
-    body: text,
-    mentions: [],
-    system: true,
-    sourceSeq: event.seq,
-  });
-}
-
-/**
  * Rebuilds a board from its event log (FR-B-7, FR-L-8).
  *
- * The default channels come first, then the board events, then the legacy
- * runtime summaries an older daemon recorded as ordinary events. This is the
- * one rebuild both the live fold and the recovery use.
+ * The default channels come first, then the board events. This is the one
+ * rebuild both the live fold and the recovery use.
  *
  * @param state - The board to change.
  * @param events - The events of the session, in order.
@@ -470,5 +384,4 @@ export function rebuildBoardState(
     state.channels.set(name, { name, createdAt });
   }
   for (const event of events) applyBoardEvent(state, event);
-  for (const event of events) applyLegacySummary(state, event);
 }

@@ -41,9 +41,29 @@ describe("the tasks of the evaluation layer", () => {
 
   it("reads the verification command and the limits of a task", () => {
     const task = loadTask(TASKS_ROOT, "two-unrelated-edits");
-    expect(task.verify).toEqual({ command: "node", args: ["verify.mjs"] });
+    expect(task.verify).toEqual({
+      command: "node",
+      args: ["verify.mjs"],
+      protect: ["verify.mjs"],
+    });
     expect(task.limits.concurrency).toBe(2);
     expect(task.timeBoxMs).toBe(120_000);
+  });
+
+  it("protects the test directory of the failing-test task", () => {
+    const task = loadTask(TASKS_ROOT, "failing-test");
+    expect(task.verify.protect).toEqual(["test/"]);
+  });
+
+  it("protects the verifier of every task that runs one", () => {
+    for (const name of [
+      "interface-change",
+      "small-change",
+      "two-unrelated-edits",
+      "parallel-spawn",
+    ]) {
+      expect(loadTask(TASKS_ROOT, name).verify.protect).toEqual(["verify.mjs"]);
+    }
   });
 
   it("keeps the task description and the scripted prompt apart", () => {
@@ -113,17 +133,21 @@ describe("loading an invalid task", () => {
    * Writes the files a valid task needs, then lets the caller change them.
    *
    * @param name - The name of the task directory.
+   * @param verify - The verification object to write; an empty protect list by
+   *   default.
    * @returns The directory of the task.
    */
-  function writeTask(name: string): string {
+  function writeTask(
+    name: string,
+    verify: Record<string, unknown> = {
+      command: "node",
+      args: [],
+      protect: [],
+    },
+  ): string {
     const directory = path.join(root, name);
     mkdirSync(directory, { recursive: true });
-    writeFileSync(
-      path.join(directory, TASK_FILE),
-      JSON.stringify({
-        verify: { command: "node", args: [] },
-      }),
-    );
+    writeFileSync(path.join(directory, TASK_FILE), JSON.stringify({ verify }));
     writeFileSync(path.join(directory, PROMPT_FILE), "Do something.\n");
     mkdirSync(path.join(directory, FIXTURE_DIR), { recursive: true });
     return directory;
@@ -189,6 +213,70 @@ describe("loading an invalid task", () => {
     writeFileSync(path.join(directory, SCRIPT_FILE), "@complete\n");
     const task = loadTask(root, "scripted");
     expect(task.script).toBe("@complete\n");
+  });
+
+  it("refuses a task without a protect list", () => {
+    writeTask("no-protect", { command: "node", args: [] });
+    expect(() => loadTask(root, "no-protect")).toThrow(/protect/);
+  });
+
+  it("refuses a protect list that is not an array of strings", () => {
+    writeTask("bad-protect", {
+      command: "node",
+      args: [],
+      protect: "verify.mjs",
+    });
+    expect(() => loadTask(root, "bad-protect")).toThrow(/protect/);
+    writeTask("numeric-protect", {
+      command: "node",
+      args: [],
+      protect: [7],
+    });
+    expect(() => loadTask(root, "numeric-protect")).toThrow(/protect/);
+  });
+
+  it("refuses a protected path that leaves the fixture", () => {
+    writeTask("escaping", {
+      command: "node",
+      args: [],
+      protect: ["../escape.mjs"],
+    });
+    expect(() => loadTask(root, "escaping")).toThrow(/protect/);
+    writeTask("absolute", {
+      command: "node",
+      args: [],
+      protect: ["/etc/passwd"],
+    });
+    expect(() => loadTask(root, "absolute")).toThrow(/protect/);
+    writeTask("home", {
+      command: "node",
+      args: [],
+      protect: ["~/verify.mjs"],
+    });
+    expect(() => loadTask(root, "home")).toThrow(/protect/);
+  });
+
+  it("refuses a protected path that is not in the fixture", () => {
+    writeTask("absent-protect", {
+      command: "node",
+      args: [],
+      protect: ["verify.mjs"],
+    });
+    expect(() => loadTask(root, "absent-protect")).toThrow(/protect/);
+  });
+
+  it("accepts a protected file and directory that the fixture holds", () => {
+    const directory = writeTask("protected", {
+      command: "node",
+      args: [],
+      protect: ["verify.mjs", "test/"],
+    });
+    writeFileSync(path.join(directory, FIXTURE_DIR, "verify.mjs"), "ok\n");
+    mkdirSync(path.join(directory, FIXTURE_DIR, "test"));
+    expect(loadTask(root, "protected").verify.protect).toEqual([
+      "verify.mjs",
+      "test/",
+    ]);
   });
 
   it("lists only directories that hold a task", () => {

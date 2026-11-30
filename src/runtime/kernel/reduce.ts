@@ -8,28 +8,20 @@
  * The reducer is pure: it reads the events it is given, changes the state it
  * is given, and touches nothing else. Time comes from the events (A-31).
  *
- * An older log recorded some state in a form the current code no longer
- * writes: the unread mail of a graceful stop (`mailbox.unread`) and the
- * runtime summaries that were ordinary events of the `runtime` channel. The
- * reducer reads both, so a log written before S-5 still folds.
+ * The reducer folds only the event names this version writes. A log written
+ * by an earlier version is not opened at all, so it is never folded (A-41).
  *
  * @file The reducer of a session.
  */
-import {
-  applyBoardEvent,
-  applyLegacySummary,
-  emptyBoard,
-  type BoardState,
-} from "./board.js";
+import { applyBoardEvent, emptyBoard, type BoardState } from "./board.js";
 import {
   applyDecisionEvent,
   emptyDecisions,
   type DecisionsState,
 } from "./decisions.js";
-import type { KernelEvent } from "./event.js";
+import { timeOf, type KernelEvent } from "./event.js";
 import {
   applyMailEvent,
-  applyLegacyUnread,
   emptyMailboxes,
   type MailboxesState,
 } from "./mailbox.js";
@@ -90,11 +82,17 @@ export function emptyKernelState(limits?: KernelLimits): KernelState {
  *
  * @param state - The state to change.
  * @param event - The event to read.
+ * @param previousAt - When the event before this one was written, in
+ *   milliseconds, when the caller knows it.
  */
-export function apply(state: KernelState, event: KernelEvent): void {
+export function apply(
+  state: KernelState,
+  event: KernelEvent,
+  previousAt?: number,
+): void {
   applyTreeEvent(state.tree, event, state.session.agentKind || "custom");
   applyBoardEvent(state.board, event);
-  applyUsageEvent(state.usage, event);
+  applyUsageEvent(state.usage, event, previousAt);
   applyMailEvent(state.mailboxes, event);
   applyDecisionEvent(state.decisions, event);
   applySessionEvent(state.session, event);
@@ -106,13 +104,20 @@ export function apply(state: KernelState, event: KernelEvent): void {
 /**
  * Folds a whole log into the state.
  *
+ * Each event is folded with the time of the one before it, which is what lets
+ * a recovered `daemon.started` close the previous run's turns at the last
+ * moment that run recorded.
+ *
  * @param events - The events of the session, in order.
  * @returns The state the log makes.
  */
 export function reduce(events: readonly KernelEvent[]): KernelState {
   const state = emptyKernelState();
-  for (const event of events) apply(state, event);
-  applyLegacySessions(state, events);
+  let previousAt: number | undefined;
+  for (const event of events) {
+    apply(state, event, previousAt);
+    previousAt = timeOf(event);
+  }
   return state;
 }
 
@@ -162,32 +167,5 @@ export function seedSnapshot(
     typeof snapshot.activeTimeMs === "number"
   ) {
     restoreActiveTime(state.usage, snapshot.activeTimeMs);
-  }
-}
-
-/**
- * Folds the parts of an older log the current code no longer writes.
- *
- * @param state - The state to change.
- * @param events - The events of the session, in order.
- */
-function applyLegacySessions(
-  state: KernelState,
-  events: readonly KernelEvent[],
-): void {
-  const postedRecipients = new Set<string>();
-  for (const event of events) {
-    if (event.type !== "mail.posted") continue;
-    const recipient =
-      typeof event.data.recipient === "string"
-        ? event.data.recipient
-        : event.agent;
-    if (recipient !== undefined) postedRecipients.add(recipient);
-  }
-  for (const event of events) {
-    if (event.agent !== undefined && !postedRecipients.has(event.agent)) {
-      applyLegacyUnread(state.mailboxes, event);
-    }
-    applyLegacySummary(state.board, event);
   }
 }

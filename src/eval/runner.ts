@@ -32,7 +32,7 @@ import {
   type AgentKind,
 } from "../runtime/types.js";
 import { verifyEvidence } from "./evidence.js";
-import { gitStatus, prepareFixture } from "./fixture.js";
+import { gitStatus, prepareFixture, restoreProtected } from "./fixture.js";
 import {
   buildManifest,
   writeManifest,
@@ -266,27 +266,147 @@ export function waitForTurn(
 }
 
 /**
- * Waits for a promise, but not longer than the given window.
+ * The message of a thrown value, for the evidence.
  *
- * @param promise - The promise to wait for.
- * @param windowMs - How long to wait at most.
- * @param clock - The clock the window is scheduled on.
- * @returns Nothing; the wait ends when the promise settles or the window
- *   closes.
+ * @param error - What was thrown.
+ * @returns Its message, or the value as text.
  */
-function bounded(
-  promise: Promise<void>,
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Reads the time, falling back when the clock itself failed.
+ *
+ * @param clock - The clock to read.
+ * @param fallback - The value to use when the clock throws.
+ * @returns The timestamp, or the fallback.
+ */
+function safeTimestamp(clock: Clock, fallback: string): string {
+  try {
+    return clock.timestamp();
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Measures the elapsed time, falling back to zero.
+ *
+ * @param clock - The clock to read.
+ * @param startedMs - When the run started.
+ * @returns The elapsed milliseconds, or zero when the clock throws.
+ */
+function safeElapsed(clock: Clock, startedMs: number): number {
+  try {
+    return Math.max(0, clock.now() - startedMs);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Whether no agent of the session is running or starting a turn.
+ *
+ * The runtime calls its settled listeners only after everything a turn set in
+ * motion has finished, so this question has an exact answer at that moment.
+ *
+ * @param session - The session to inspect.
+ * @returns Whether the session is quiet.
+ */
+function sessionIsQuiet(session: Session): boolean {
+  if (session.tracker.runningCount > 0) return false;
+  return !session.tree
+    .list()
+    .some(
+      (node) => node.status === "running" || node.status === "pending_init",
+    );
+}
+
+/**
+ * Waits until the session is quiet, a window closes or an interrupt arrives.
+ *
+ * The wait subscribes to the runtime's settled seam. The root's own turn has
+ * already ended when the runner gets here, so it checks once as well; after
+ * that only a settlement can make the session quiet. The window is on the
+ * clock port, so a virtual clock drives the bound.
+ *
+ * @param session - The session to wait for.
+ * @param windowMs - How long the wait may take.
+ * @param clock - The clock the window is scheduled on.
+ * @param signal - The signal an interrupt arrives on.
+ * @returns How the wait ended.
+ */
+function waitForQuiet(
+  session: Session,
   windowMs: number,
   clock: Clock,
-): Promise<void> {
+  signal: AbortSignal,
+): Promise<TurnOutcome> {
   return new Promise((resolve) => {
-    const timer = clock.schedule(resolve, windowMs);
-    const finish = (): void => {
-      clock.cancel(timer);
-      resolve();
+    let done = false;
+    let timer: TimerHandle | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const finish = (outcome: TurnOutcome): void => {
+      if (done) return;
+      done = true;
+      unsubscribe?.();
+      if (timer !== undefined) clock.cancel(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolve(outcome);
     };
-    void promise.then(finish, finish);
+    const onAbort = (): void => finish("aborted");
+    if (signal.aborted) {
+      resolve("aborted");
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    unsubscribe = session.onSettled(() => {
+      if (sessionIsQuiet(session)) finish("completed");
+    });
+    if (sessionIsQuiet(session)) {
+      finish("completed");
+      return;
+    }
+    timer = clock.schedule(() => finish("timedOut"), Math.max(0, windowMs));
   });
+}
+
+/**
+ * Interrupts every running agent and gives it a moment to stop.
+ *
+ * @param session - The session to stop.
+ * @param clock - The clock of the grace window.
+ */
+async function haltSession(session: Session, clock: Clock): Promise<void> {
+  await Promise.all(
+    [...session.handles.values()].map((running) =>
+      running.interrupt().catch(() => undefined),
+    ),
+  );
+  await waitForQuiet(
+    session,
+    INTERRUPT_GRACE_MS,
+    clock,
+    new AbortController().signal,
+  );
+}
+
+/**
+ * Reads the working tree status, saying so when it cannot be read.
+ *
+ * The workspace belongs to the agent after the turn, so a git failure there
+ * must not discard the evidence: the run goes on with the reason recorded.
+ *
+ * @param workspace - The workspace to read.
+ * @returns The porcelain status, or a marker that names the failure.
+ */
+function statusAfterTurn(workspace: string): string {
+  try {
+    return gitStatus(workspace);
+  } catch (error) {
+    return `<unreadable: ${messageOf(error)}>`;
+  }
 }
 
 /**
@@ -297,6 +417,24 @@ interface TurnResult {
   readonly outcome: EvalOutcome;
   /** Why it ended that way, when there is a reason. */
   readonly reason?: string;
+}
+
+/**
+ * The end event of the last turn the root ran.
+ *
+ * @param events - The events of the session.
+ * @returns The last root turn-end event, or undefined when there is none.
+ */
+function lastRootTurnEnded(
+  events: readonly EventRecord[],
+): EventRecord | undefined {
+  let ended: EventRecord | undefined;
+  for (const event of events) {
+    if (event.type === "agent.turn_ended" && event.agent === "/root") {
+      ended = event;
+    }
+  }
+  return ended;
 }
 
 /**
@@ -320,9 +458,7 @@ export function rootTurnOutcome(
   if (wait === "timedOut") {
     return { outcome: "timedOut", reason: "the turn outlived the time box" };
   }
-  const ended = events.find(
-    (event) => event.type === "agent.turn_ended" && event.agent === "/root",
-  );
+  const ended = lastRootTurnEnded(events);
   if (ended === undefined) {
     return { outcome: "failed", reason: "the root turn wrote no end event" };
   }
@@ -444,8 +580,12 @@ interface TurnEvidence {
   readonly events: readonly EventRecord[];
   /** What the verification command did, when it ran. */
   readonly verify: VerifyResult | null;
-  /** What `git status` said after the turn and the verification. */
+  /** Why the verification did not run, when it did not. */
+  readonly verifySkipReason?: string;
+  /** What `git status` said after the turn and before the verification. */
   readonly statusAfter: string;
+  /** The protected paths the agent changed and the runner restored. */
+  readonly restored: readonly string[];
   /** How the turn ended. */
   readonly result: TurnResult;
 }
@@ -474,36 +614,187 @@ async function executeTurn(
 ): Promise<TurnEvidence> {
   const startedAt = clock.timestamp();
   const startedMs = clock.now();
-  const prompt = options.driver.prompt === "script" ? task.script : task.prompt;
-  const turn: Promise<void> = handle.send(prompt, "eval_task");
-  const wait = await waitForTurn(turn, task.timeBoxMs, clock, signal);
-  if (wait !== "completed") {
-    await handle.interrupt().catch(() => undefined);
-    await bounded(turn, INTERRUPT_GRACE_MS, clock);
-  }
-  const endedAt = clock.timestamp();
+  const awaited = await runToQuiet(
+    task,
+    options,
+    session,
+    handle,
+    clock,
+    startedMs,
+    signal,
+  );
+  const endedAt = safeTimestamp(clock, startedAt);
   const events = session.log.readAll();
-  const verify =
-    wait === "aborted"
-      ? null
-      : await runVerification({
-          command: task.verify.command,
-          args: task.verify.args,
-          cwd: workspace,
-          env: whitelistedAgentEnvironment(process.env),
-          timeoutMs: task.timeBoxMs,
-          clock,
-        });
-  const statusAfter = gitStatus(workspace);
+  const statusAfter = statusAfterTurn(workspace);
+  const restored = restoreAfterTurn(task, workspace);
+  const verified =
+    awaited.wait === "aborted"
+      ? { verify: null }
+      : await verifyAfterTurn(task, workspace, clock);
+  const failure = awaited.failure ?? restored.failure ?? verified.failure;
+  const result = turnResult(events, awaited.wait, failure);
   return {
     startedAt,
     endedAt,
-    durationMs: clock.now() - startedMs,
+    durationMs: safeElapsed(clock, startedMs),
     events,
-    verify,
+    verify: verified.verify,
+    verifySkipReason:
+      verified.verify === null
+        ? skipReasonOf(awaited.wait, verified.failure)
+        : undefined,
     statusAfter,
-    result: rootTurnOutcome(events, wait),
+    restored: restored.restored,
+    result,
   };
+}
+
+/**
+ * Says why the verification did not run.
+ *
+ * @param wait - How the wait ended.
+ * @param failure - Why the command could not run, when it could not.
+ * @returns The reason the evidence records.
+ */
+function skipReasonOf(wait: TurnOutcome, failure: string | undefined): string {
+  if (wait === "aborted") return "the run was interrupted";
+  return failure ?? "the verification did not run";
+}
+
+/**
+ * What waiting for the turn and the quiet session produced.
+ */
+interface AwaitedTurn {
+  /** How the wait ended. */
+  readonly wait: TurnOutcome;
+  /** Why the wait failed unexpectedly, when it did. */
+  readonly failure?: string;
+}
+
+/**
+ * Runs the root turn and waits until the whole session is quiet.
+ *
+ * The turn and the quiet wait share the task's time box; when it runs out the
+ * running agents are interrupted, as the time-out path does.
+ *
+ * @param task - The task that names the prompt and the time box.
+ * @param options - What the runner was given.
+ * @param session - The session the turn belongs to.
+ * @param handle - The handle of the root.
+ * @param clock - The clock the time box is scheduled on.
+ * @param startedMs - When the turn started, in milliseconds.
+ * @param signal - The signal an interrupt arrives on.
+ * @returns How the wait ended and whether it failed unexpectedly.
+ */
+async function runToQuiet(
+  task: EvalTask,
+  options: EvalRunOptions,
+  session: Session,
+  handle: AgentHandle,
+  clock: Clock,
+  startedMs: number,
+  signal: AbortSignal,
+): Promise<AwaitedTurn> {
+  try {
+    const prompt =
+      options.driver.prompt === "script" ? task.script : task.prompt;
+    const turn: Promise<void> = handle.send(prompt, "eval_task");
+    const first = await waitForTurn(turn, task.timeBoxMs, clock, signal);
+    if (first !== "completed") {
+      await haltSession(session, clock);
+      return { wait: first };
+    }
+    const remaining = Math.max(0, task.timeBoxMs - (clock.now() - startedMs));
+    const wait = await waitForQuiet(session, remaining, clock, signal);
+    if (wait !== "completed") await haltSession(session, clock);
+    return { wait };
+  } catch (error) {
+    return { wait: "completed", failure: messageOf(error) };
+  }
+}
+
+/**
+ * Builds the outcome of the run from its last state and any late failure.
+ *
+ * A time box or an interrupt decides the outcome even when a later step also
+ * failed: the requirement that a run which never becomes quiet is a time-out
+ * would otherwise be lost. A completed wait that a late step broke becomes a
+ * failure that names the error.
+ *
+ * @param events - The events of the session.
+ * @param wait - How the wait ended.
+ * @param failure - The unexpected failure after the turn, when there was one.
+ * @returns The outcome and its reason.
+ */
+function turnResult(
+  events: readonly EventRecord[],
+  wait: TurnOutcome,
+  failure: string | undefined,
+): TurnResult {
+  const outcome = rootTurnOutcome(events, wait);
+  if (failure === undefined) return outcome;
+  if (outcome.outcome === "timedOut" || outcome.outcome === "aborted") {
+    return outcome;
+  }
+  return { outcome: "failed", reason: failure };
+}
+
+/**
+ * Restores the protected paths after the turn.
+ *
+ * @param task - The task that names the fixture and the protected paths.
+ * @param workspace - The workspace the agent worked in.
+ * @returns The paths that were restored, and the failure when one occurred.
+ */
+function restoreAfterTurn(
+  task: EvalTask,
+  workspace: string,
+): { restored: string[]; failure?: string } {
+  try {
+    return {
+      restored: restoreProtected(
+        task.fixtureDir,
+        workspace,
+        task.verify.protect,
+      ),
+    };
+  } catch (error) {
+    return {
+      restored: [],
+      failure: `restoring the verification files failed: ${messageOf(error)}`,
+    };
+  }
+}
+
+/**
+ * Runs the verification command after the turn.
+ *
+ * @param task - The task that names the command and the time box.
+ * @param workspace - The workspace the command runs in.
+ * @param clock - The clock the time box is scheduled on.
+ * @returns What the command did, and the failure when it could not run.
+ */
+async function verifyAfterTurn(
+  task: EvalTask,
+  workspace: string,
+  clock: Clock,
+): Promise<{ verify: VerifyResult | null; failure?: string }> {
+  try {
+    const verify = await runVerification({
+      command: task.verify.command,
+      args: task.verify.args,
+      cwd: workspace,
+      env: whitelistedAgentEnvironment(process.env),
+      timeoutMs: task.timeBoxMs,
+      clock,
+    });
+    return { verify };
+  } catch (error) {
+    return {
+      verify: null,
+      failure: `the verification could not run: ${messageOf(error)}`,
+    };
+  }
 }
 
 /**
@@ -604,6 +895,8 @@ interface EvidenceInput {
   readonly events: readonly EventRecord[];
   /** What the verification command did, when it ran. */
   readonly verify: VerifyResult | null;
+  /** Why the verification did not run, when it did not. */
+  readonly verifySkipReason?: string;
   /** How the turn ended. */
   readonly result: TurnResult;
   /** When the run started. */
@@ -616,8 +909,10 @@ interface EvidenceInput {
   readonly commit: string;
   /** What `git status` said before the turn. */
   readonly statusBefore: string;
-  /** What `git status` said after the turn and the verification. */
+  /** What `git status` said after the turn and before the verification. */
   readonly statusAfter: string;
+  /** The protected paths the agent changed and the runner restored. */
+  readonly restored: readonly string[];
   /** The limits the session ran with. */
   readonly limits: Parameters<typeof buildManifest>[0]["limits"];
   /** The hash of the profile the run used (S-8). */
@@ -666,13 +961,22 @@ function writeEvidence(directory: string, input: EvidenceInput): void {
   });
   writeManifest(path.join(directory, "manifest.json"), manifest);
   writeTrajectory(path.join(directory, "trajectory.jsonl"), input.events);
-  writeVerify(path.join(directory, "verify.json"), input.verify);
+  writeVerify(
+    path.join(directory, "verify.json"),
+    input.verify,
+    input.restored,
+    input.verifySkipReason,
+  );
   writeReport(
     directory,
     buildReport(input.runId, {
       events: input.events,
       manifest,
-      verify: verifyEvidence(input.verify),
+      verify: verifyEvidence(
+        input.verify,
+        input.restored,
+        input.verifySkipReason,
+      ),
     }),
   );
 }
@@ -680,14 +984,28 @@ function writeEvidence(directory: string, input: EvidenceInput): void {
 /**
  * Writes what the verification command did, or that it was skipped.
  *
+ * The restored paths are written either way: an interrupted run still says
+ * which protected files the agent had changed before it was interrupted.
+ *
  * @param file - The file to write.
  * @param verify - The result, or null when the run was interrupted.
+ * @param restored - The protected paths the runner restored.
+ * @param reason - Why the verification did not run, when it did not.
  */
-function writeVerify(file: string, verify: VerifyResult | null): void {
+function writeVerify(
+  file: string,
+  verify: VerifyResult | null,
+  restored: readonly string[],
+  reason?: string,
+): void {
   const body =
     verify === null
-      ? { skipped: true, reason: "the run was interrupted" }
-      : verify;
+      ? {
+          skipped: true,
+          reason: reason ?? "the run was interrupted",
+          restored,
+        }
+      : { ...verify, restored };
   writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`);
 }
 

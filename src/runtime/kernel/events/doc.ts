@@ -63,6 +63,24 @@ export const EVENT_RENAMES: readonly {
 ];
 
 /**
+ * The events an earlier version wrote and this one no longer does.
+ *
+ * The reference names them so that the registry, which no longer has them,
+ * still explains what a log that holds one means.
+ */
+export const EARLIER_RECORDS: readonly {
+  /** The name the earlier version wrote. */
+  readonly name: string;
+  /** Why this version does not write it, and what such a log is. */
+  readonly why: string;
+}[] = [
+  {
+    name: "mailbox.unread",
+    why: "This version does not write it; unread mail is the posted mail minus the delivered mail (`mail.posted`, `mail.delivered`, FR-C-3). A log that holds it was written by an earlier version and is not opened (A-41).",
+  },
+];
+
+/**
  * The part of a schema the reference reads.
  */
 interface DescribedSchema {
@@ -110,6 +128,11 @@ export function renderEventsDoc(): string {
   ];
   for (const rename of EVENT_RENAMES) {
     lines.push(`- \`${rename.old}\` → \`${rename.now}\`: ${rename.why}`);
+  }
+  lines.push("");
+  lines.push("## No longer written", "");
+  for (const record of EARLIER_RECORDS) {
+    lines.push(`- \`${record.name}\`: ${record.why}`);
   }
   lines.push("");
   for (const [name, schema] of Object.entries(EVENT_SCHEMAS)) {

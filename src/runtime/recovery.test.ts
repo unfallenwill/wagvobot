@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,7 +15,9 @@ import {
 } from "./agent-record.js";
 import { EventLog, writeSnapshot } from "./events.js";
 import { DEFAULT_PROCESS_GUARD, recoverState } from "./recovery.js";
+import { RuntimeFacade } from "./runtime.js";
 import { createRuntimeState } from "./state.js";
+import { createVirtualClock } from "./testing/virtual-clock.js";
 import type { SessionMetadata } from "./types.js";
 import { projectRoot } from "../config.js";
 
@@ -56,6 +64,128 @@ function metadata(
   };
 }
 
+/**
+ * Writes a session directory the way the previous version did.
+ *
+ * The old version encrypted nothing: the log was the same JSON lines and the
+ * snapshot the same `meta.json`, only the event names were different.
+ *
+ * @param sessionsDir - The directory the sessions live in.
+ * @param id - The identifier of the session.
+ * @param earlierType - The event name the previous version wrote.
+ * @returns The directory of the session.
+ */
+function writeEarlierSession(
+  sessionsDir: string,
+  id: string,
+  earlierType: string,
+): string {
+  const sessionDir = path.join(sessionsDir, id);
+  mkdirSync(sessionDir, { recursive: true });
+  const ts = "2026-11-28T00:00:00.000Z";
+  const earlier =
+    earlierType === "mailbox.unread"
+      ? {
+          seq: 3,
+          ts,
+          type: earlierType,
+          agent: "/root",
+          data: { id: 3, kind: "message", payload: { text: "old" }, at: ts },
+        }
+      : { seq: 3, ts, type: earlierType, agent: "/root", data: {} };
+  const events = [
+    {
+      seq: 1,
+      ts,
+      type: "session.created",
+      data: { agentKind: "codex", workspace: "/tmp" },
+    },
+    {
+      seq: 2,
+      ts,
+      type: "agent.spawned",
+      agent: "/root",
+      data: { kind: "codex", name: "root" },
+    },
+    earlier,
+  ];
+  writeFileSync(
+    path.join(sessionDir, "events.jsonl"),
+    `${events.map((event) => JSON.stringify(event)).join("\n")}\n`,
+  );
+  writeSnapshot(sessionDir, metadata(id, "running"));
+  return sessionDir;
+}
+
+describe("the sessions of an earlier version (A-41)", () => {
+  const EARLIER_TYPES = [
+    "session.state",
+    "session.limits",
+    "agent.status",
+    "agent.worktree",
+    "agent.ask_first",
+    "tool.called",
+    "tool.returned",
+    "mailbox.unread",
+  ];
+
+  it.each(EARLIER_TYPES)(
+    "leaves a log holding %s out of the listing, the recovery and the lookup",
+    async (earlierType) => {
+      const directory = scratch();
+      const state = createRuntimeState({ configDir: directory });
+      const id = "s-old-version";
+      const sessionDir = writeEarlierSession(
+        state.sessions.directory,
+        id,
+        earlierType,
+      );
+      const logBefore = readFileSync(path.join(sessionDir, "events.jsonl"));
+      const snapshotBefore = readFileSync(path.join(sessionDir, "meta.json"));
+
+      expect(state.sessions.listPersisted()).toHaveLength(0);
+      const report = recoverState(state);
+      expect(report.restored).toBe(0);
+      expect(report.recordedEarlier).toBe(1);
+      expect(state.sessions.get(id)).toBeNull();
+      expect(readFileSync(path.join(sessionDir, "events.jsonl"))).toEqual(
+        logBefore,
+      );
+      expect(readFileSync(path.join(sessionDir, "meta.json"))).toEqual(
+        snapshotBefore,
+      );
+      expect(() => state.sessions.snapshot(id)).toThrow(
+        /recorded by an earlier version/,
+      );
+      const answer = new RuntimeFacade(state).sessionGet(id);
+      expect(answer.isError).toBe(true);
+      expect(answer.text).toMatch(/recorded by an earlier version/);
+      await expect(state.sessions.delete(id, true)).rejects.toThrow(
+        /recorded by an earlier version/,
+      );
+      expect(readFileSync(path.join(sessionDir, "meta.json"))).toEqual(
+        snapshotBefore,
+      );
+    },
+  );
+
+  it("treats a snapshot without a log as a session of this version", () => {
+    const directory = scratch();
+    const state = createRuntimeState({ configDir: directory });
+    const id = "s-no-log";
+    const sessionDir = path.join(state.sessions.directory, id);
+    mkdirSync(sessionDir, { recursive: true });
+    writeSnapshot(sessionDir, metadata(id, "idle"));
+
+    expect(state.sessions.listPersisted().map((entry) => entry.id)).toContain(
+      id,
+    );
+    const report = recoverState(state);
+    expect(report.restored).toBe(1);
+    expect(report.recordedEarlier).toBe(0);
+  });
+});
+
 describe("the edges of the recovery", () => {
   it("does nothing when there is no session directory", () => {
     const directory = scratch();
@@ -67,6 +197,7 @@ describe("the edges of the recovery", () => {
       interrupted: 0,
       killed: 0,
       restoredMail: 0,
+      recordedEarlier: 0,
     });
   });
 
@@ -115,14 +246,6 @@ describe("the edges of the recovery", () => {
     log.append("agent.spawned", "/root/child", { kind: "codex" });
     log.append("agent.spawned", "/root/Bad Name", { kind: "codex" });
     log.append("agent.status_changed", "/root/child", { status: "completed" });
-    log.append("mailbox.unread", "/root", { kind: 7 });
-    log.append("mailbox.unread", "/root", { kind: "message" });
-    log.append("mailbox.unread", "/root", {
-      kind: "message",
-      id: 3,
-      payload: { text: "kept" },
-      at: "now",
-    });
     log.close();
     writeSnapshot(sessionDir, metadata("s-rich", "idle"));
 
@@ -142,10 +265,6 @@ describe("the edges of the recovery", () => {
       path: "/x",
     });
     expect(session.tree.get("/root/child")?.status).toBe("interrupted");
-    const mail = session.mailbox("/root").peek();
-    expect(mail).toHaveLength(2);
-    expect(mail[0]?.id).toBe(0);
-    expect(mail[0]?.at).toBe("");
   });
 
   it("keeps an ended session ended and skips an empty directory", () => {
@@ -310,6 +429,42 @@ describe("the pending items across a restart (S-5)", () => {
       action: "decline",
       reason: "invalidated by a restart",
     });
+  });
+});
+
+describe("the active time across a restart (FR-R-4)", () => {
+  it("does not charge the time the daemon was down", async () => {
+    const directory = scratch();
+    const start = Date.UTC(2026, 10, 30, 9, 0, 0);
+    const clock = createVirtualClock(start);
+    const state = createRuntimeState({ configDir: directory, clock });
+    const id = "s-killed";
+    const sessionDir = path.join(state.sessions.directory, id);
+    const log = new EventLog(sessionDir, clock);
+    log.append("session.created", undefined, {
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    log.append("agent.spawned", "/root", { kind: "codex", name: "root" });
+    log.append("agent.status_changed", "/root", { status: "running" });
+    log.append("agent.turn_started", "/root", { reason: "user_message" });
+    await clock.advance(5 * 60 * 1000);
+    log.append("agent.usage", "/root", { used: 10, size: 100 });
+    log.close();
+    writeSnapshot(sessionDir, {
+      ...metadata(id, "running"),
+      activeTimeMs: 9 * 60 * 60 * 1000,
+    });
+    await clock.advance(9 * 60 * 60 * 1000 - 5 * 60 * 1000);
+
+    const report = recoverState(state);
+
+    expect(report.restored).toBe(1);
+    const restored = state.sessions.get(id);
+    if (!restored) throw new Error("the session was not restored");
+    expect(restored.tracker.activeTimeMs).toBe(5 * 60 * 1000);
+    expect(restored.tracker.exhausted).toBe(false);
+    expect(restored.metadata.state).toBe("running");
   });
 });
 

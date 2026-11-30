@@ -8,12 +8,23 @@
  *
  * @file The tests of the replay.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { matchPermissionOptions } from "../runtime/acp/adapter.js";
+import { findAgentTool } from "../runtime/agent-tools.js";
 import type { EventRecord } from "../runtime/events.js";
+import type { Session } from "../runtime/session.js";
+import { createScriptedState } from "../runtime/testing/scripted-runtime.js";
 import {
   ReplayClock,
   compareTraces,
@@ -724,6 +735,254 @@ describe("the replay of a synthetic session", () => {
     await expect(replayRecording(events)).rejects.toThrow();
   });
 });
+
+describe("the replay of an unscrubbed recording", () => {
+  it("normalises the recorded workspace even when the recording names a path this machine does not have", async () => {
+    const recorded = path.join(
+      os.tmpdir(),
+      "wagvobot-replay-absent",
+      "workspace",
+    );
+    const events = unscrub(readReplayFixture(FIXTURE), recorded);
+    expect(existsSync(recorded)).toBe(false);
+    const result = await replayRecording(events);
+    expect(result.comparison.equal).toBe(true);
+    expect(result.comparison.first).toBeUndefined();
+    expect(result.comparison.expectedLines).toEqual(
+      result.comparison.actualLines,
+    );
+  });
+
+  it("gives two concurrent replays a directory of their own", async () => {
+    const seen: string[] = [];
+    const events = readReplayFixture(FIXTURE);
+    const [first, second] = await Promise.all([
+      replayRecording(events, {
+        onWorkspace: (workspace) => seen.push(workspace),
+      }),
+      replayRecording(events, {
+        onWorkspace: (workspace) => seen.push(workspace),
+      }),
+    ]);
+    expect(first.comparison.equal).toBe(true);
+    expect(second.comparison.equal).toBe(true);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).not.toBe(seen[1]);
+  });
+
+  it("removes the temporary workspace when the replay succeeds", async () => {
+    let workspace: string | undefined;
+    const result = await replayRecording(readReplayFixture(FIXTURE), {
+      onWorkspace: (path) => {
+        workspace = path;
+      },
+    });
+    expect(result.comparison.equal).toBe(true);
+    expect(workspace).toBeDefined();
+    expect(existsSync(workspace as string)).toBe(false);
+  });
+
+  it("removes the temporary workspace when the replay throws", async () => {
+    let workspace: string | undefined;
+    const events = [
+      ev(1, "session.created", {
+        agentKind: "codex",
+        gitRepository: false,
+        limits: LIMITS,
+      }),
+      ev(2, "agent.spawned", { kind: "codex", name: "root" }, "/root"),
+      ev(3, "agent.started", {}, "/root"),
+      ev(
+        4,
+        "agent.ask_first_applied",
+        { applied: true, verified: true },
+        "/root",
+      ),
+      ev(
+        5,
+        "runtime.tool_called",
+        { tool: "spawn_agent", arguments: {} },
+        "/root",
+      ),
+      ev(
+        6,
+        "runtime.tool_returned",
+        { tool: "spawn_agent", result: {}, isError: true },
+        "/root",
+      ),
+      ev(7, "agent.prompt.sent", { text: "x" }, "/root"),
+      ev(8, "agent.prompt.returned", { status: "completed" }, "/root"),
+    ];
+    await expect(
+      replayRecording(events, {
+        onWorkspace: (path) => {
+          workspace = path;
+        },
+      }),
+    ).rejects.toThrow("was refused");
+    expect(workspace).toBeDefined();
+    expect(existsSync(workspace as string)).toBe(false);
+  });
+
+  it("keeps a workspace the caller passed", async () => {
+    const workspace = mkdtempSync(
+      path.join(os.tmpdir(), "wagvobot-replay-keep-"),
+    );
+    try {
+      const result = await replayRecording(readReplayFixture(FIXTURE), {
+        workspace,
+      });
+      expect(result.comparison.equal).toBe(true);
+      expect(existsSync(workspace)).toBe(true);
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the replay of a recording with a worktree", () => {
+  it("replays the recorded worktree without creating one with git", async () => {
+    const directory = mkdtempSync(
+      path.join(os.tmpdir(), "wagvobot-replay-worktree-"),
+    );
+    let result: ReplayResult | undefined;
+    let events: readonly EventRecord[] = [];
+    try {
+      events = await buildWorktreeRecording(directory);
+      expect(
+        events.some((event) => event.type === "agent.worktree_changed"),
+      ).toBe(true);
+      result = await replayRecording(events);
+      expect(result.comparison.equal).toBe(true);
+      expect(result.comparison.first).toBeUndefined();
+      expect(result.produced.length).toBe(events.length);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+/**
+ * Rewrites the scrubbed workspace placeholder back to a real path.
+ *
+ * @param events - The events to rewrite.
+ * @param workspace - The path the recording was made in.
+ * @returns The events with the path in place of the placeholder.
+ */
+function unscrub(
+  events: readonly EventRecord[],
+  workspace: string,
+): readonly EventRecord[] {
+  return events.map(
+    (event) =>
+      JSON.parse(
+        JSON.stringify(event).split("<workspace>").join(workspace),
+      ) as EventRecord,
+  );
+}
+
+/**
+ * Runs one git command, for the test's own repository.
+ *
+ * The replay must not run git; the tests that build a recording may, because
+ * a recording is made by a live run.
+ *
+ * @param args - The arguments of the command.
+ */
+function git(args: readonly string[]): void {
+  execFileSync("git", [...args], { stdio: "ignore" });
+}
+
+/**
+ * Makes a directory a git repository with one commit.
+ *
+ * @param workspace - The directory to initialise.
+ */
+function initializeRepository(workspace: string): void {
+  mkdirSync(workspace, { recursive: true });
+  git(["init", "-q", "-b", "main", workspace]);
+  git(["-C", workspace, "config", "user.email", "replay@example.com"]);
+  git(["-C", workspace, "config", "user.name", "Replay"]);
+  writeFileSync(path.join(workspace, "README.md"), "hello\n");
+  git(["-C", workspace, "add", "."]);
+  git(["-C", workspace, "commit", "-q", "-m", "first"]);
+}
+
+/**
+ * Waits until an agent has ended the given number of turns.
+ *
+ * @param session - The session to watch.
+ * @param agent - The canonical path of the agent.
+ * @param count - The number of ended turns to wait for.
+ */
+async function waitForTurns(
+  session: Session,
+  agent: string,
+  count: number,
+): Promise<void> {
+  await vi.waitFor(() => {
+    const ended = session.log
+      .readAll()
+      .filter(
+        (event) => event.type === "agent.turn_ended" && event.agent === agent,
+      ).length;
+    expect(ended).toBeGreaterThanOrEqual(count);
+  });
+}
+
+/**
+ * Builds a real recording that spawns one child in a worktree.
+ *
+ * The recording is driven by the in-process scripted agent, the same seam the
+ * runtime tests use. It calls the spawn tool the way the agent server does,
+ * so the recording holds `runtime.tool_called` and `runtime.tool_returned`
+ * the replay conductor drives.
+ *
+ * @param directory - The directory the repository and the state live in.
+ * @returns The recorded events.
+ */
+async function buildWorktreeRecording(
+  directory: string,
+): Promise<readonly EventRecord[]> {
+  const workspace = path.join(directory, "workspace");
+  initializeRepository(workspace);
+  const { state, driver } = createScriptedState({
+    configDir: path.join(directory, "config"),
+  });
+  try {
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace,
+    });
+    const args = {
+      task_name: "alpha",
+      message: "do alpha",
+      worktree: true,
+    };
+    const called = session.log.append("runtime.tool_called", "/root", {
+      tool: "spawn_agent",
+      arguments: args,
+    });
+    const answer = await findAgentTool("spawn_agent")?.call(args, {
+      identity: { sessionId: session.id, agentPath: "/root" },
+      session,
+      matchPermission: matchPermissionOptions,
+    });
+    session.log.append("runtime.tool_returned", "/root", {
+      tool: "spawn_agent",
+      result: answer?.structured ?? {},
+      isError: answer?.isError === true,
+      cause: called.seq,
+    });
+    await waitForTurns(session, "/root/alpha", 1);
+    await waitForTurns(session, "/root", 1);
+    await session.handles.get("/root")?.send("summarise", "eval_task");
+    await waitForTurns(session, "/root", 2);
+    return session.log.readAll();
+  } finally {
+    await driver.stopAll();
+  }
+}
 
 describe("reading a fixture", () => {
   it("reports an invalid JSON line and a line that is not an event", () => {

@@ -1151,6 +1151,7 @@ export class AgentRuntime {
     // boundary is where they become durable (FR-R-3, FR-R-4, FR-L-8).
     session.writeSnapshot();
     session.settlePendingWakes();
+    session.announceSettled();
   }
 
   /**

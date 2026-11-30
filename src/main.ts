@@ -87,6 +87,17 @@ export interface HttpServerOptions {
    * the UI resource stay unreachable there (design section 6).
    */
   readonly hostTools?: boolean;
+  /**
+   * What the server does when it reports an error.
+   *
+   * The daemon leaves it out: the error is logged and the process exits,
+   * which is the daemon's behaviour and stays so. An evaluation run sets
+   * `"reject"`: `startHttpServer` then rejects when the server cannot
+   * listen, so that the failure reaches the run's caller and its `finally`
+   * can remove the temporary directories. An error after the server started
+   * is logged in either mode.
+   */
+  readonly serverError?: "exit" | "reject";
 }
 
 /**
@@ -96,7 +107,8 @@ export interface HttpServerOptions {
  * the port it was assigned and close it again.
  *
  * @param config - The configuration the server runs with.
- * @param options - The state to use and whether the server handles signals.
+ * @param options - The state to use, whether the server handles signals, and
+ *   who handles a server error.
  * @returns The HTTP server that listens on the configured endpoint.
  */
 export async function startHttpServer(
@@ -153,10 +165,14 @@ export async function startHttpServer(
     );
   });
 
-  httpServer.on("error", (error: NodeJS.ErrnoException) => {
-    console.error(`[wagvobot] HTTP server error: ${error.message}`);
-    process.exit(1);
-  });
+  if (options.serverError === "reject") {
+    await waitForServerListening(httpServer);
+  } else {
+    httpServer.on("error", (error: NodeJS.ErrnoException) => {
+      console.error(`[wagvobot] HTTP server error: ${error.message}`);
+      process.exit(1);
+    });
+  }
 
   let stopping = false;
   const shutdown = () => {
@@ -185,6 +201,38 @@ export async function startHttpServer(
 
   return httpServer;
 }
+
+/**
+ * Waits until a server listens, rejecting when it cannot start.
+ *
+ * The error handler stays attached after the server is listening: an error
+ * that arrives later is logged rather than left unhandled, which would take
+ * the process down. Only an error before the server listens rejects the
+ * promise the caller awaits.
+ *
+ * @param server - The server to wait for.
+ * @returns Nothing; the server is listening when it returns.
+ * @throws Error when the server reports an error before it listens.
+ */
+async function waitForServerListening(server: Server): Promise<void> {
+  let listening = server.listening;
+  await new Promise<void>((resolve, reject) => {
+    server.on("error", (error: NodeJS.ErrnoException) => {
+      console.error(`[wagvobot] HTTP server error: ${error.message}`);
+      if (listening) return;
+      reject(error);
+    });
+    if (listening) {
+      resolve();
+      return;
+    }
+    server.once("listening", () => {
+      listening = true;
+      resolve();
+    });
+  });
+}
+
 /**
  * Starts the MCP server over stdio.
  *

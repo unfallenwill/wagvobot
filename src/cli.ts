@@ -475,8 +475,9 @@ async function waitForListening(
  * @param runConfig - The configuration of the run.
  * @param state - The temporary state of the run.
  * @returns The running service, with the port it holds.
+ * @throws Error when the service cannot listen on the configured port.
  */
-async function startEvalService(
+export async function startEvalService(
   runConfig: WagvobotConfig,
   state: RuntimeState,
 ): Promise<{ port: number; close: () => Promise<void> }> {
@@ -484,6 +485,10 @@ async function startEvalService(
     state,
     signals: false,
     hostTools: false,
+    // The service belongs to one run, so a server that cannot listen is the
+    // run's failure. It reaches the runner as a rejection and the run's
+    // `finally` removes its temporary directories; the process stays up.
+    serverError: "reject",
   });
   await waitForListening(server);
   return {

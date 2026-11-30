@@ -40,6 +40,15 @@ export interface VerifyCommand {
   readonly command: string;
   /** The arguments of the program. */
   readonly args: readonly string[];
+  /**
+   * The files and directories, relative to the fixture root, that the
+   * verification depends on.
+   *
+   * They are compared with the fixture after the turn and restored when the
+   * agent changed them, so that a deleted test or a rewritten verifier cannot
+   * make a verification pass on work the task did not do.
+   */
+  readonly protect: readonly string[];
 }
 
 /**
@@ -106,6 +115,7 @@ const taskSchema = z.object({
   verify: z.object({
     command: z.string().min(1),
     args: z.array(z.string()).default([]),
+    protect: z.array(z.string()),
   }),
   limits: limitsSchema.default({}),
   timeBoxMs: z.number().int().positive().default(DEFAULT_TIME_BOX_MS),
@@ -154,6 +164,49 @@ function assertTaskName(name: string): void {
 }
 
 /**
+ * Whether a protected path stays inside the fixture.
+ *
+ * @param fixtureDir - The fixture directory.
+ * @param relative - The path the task protects.
+ * @returns Whether the resolved path is the fixture or below it.
+ */
+function isInsideFixture(fixtureDir: string, relative: string): boolean {
+  const base = path.resolve(fixtureDir);
+  const resolved = path.resolve(fixtureDir, relative);
+  return resolved === base || resolved.startsWith(`${base}${path.sep}`);
+}
+
+/**
+ * Refuses a protected path that is not a relative path inside the fixture.
+ *
+ * @param entry - The protected path the task names.
+ * @param fixtureDir - The fixture directory.
+ * @param taskName - The name of the task, for the error message.
+ * @throws Error when the path is empty, absolute, leaves the fixture, or does
+ *   not exist in it.
+ */
+function assertProtectedPath(
+  entry: string,
+  fixtureDir: string,
+  taskName: string,
+): void {
+  const segments = entry.split(/[\\/]/);
+  const valid =
+    entry.length > 0 &&
+    !entry.startsWith("/") &&
+    !entry.startsWith("~") &&
+    !path.isAbsolute(entry) &&
+    !segments.includes("..") &&
+    isInsideFixture(fixtureDir, entry) &&
+    existsSync(path.resolve(fixtureDir, entry));
+  if (!valid) {
+    throw new Error(
+      `Invalid task "${taskName}": verify.protect names "${entry}", which is not a relative path inside the fixture.`,
+    );
+  }
+}
+
+/**
  * Loads one task from the tasks directory.
  *
  * @param tasksRoot - The directory that holds the task directories.
@@ -184,6 +237,9 @@ export function loadTask(tasksRoot: string, name: string): EvalTask {
   if (!existsSync(fixtureDir)) {
     throw new Error(`Invalid task "${name}": ${FIXTURE_DIR}/ does not exist.`);
   }
+  for (const entry of parsed.data.verify.protect) {
+    assertProtectedPath(entry, fixtureDir, name);
+  }
   const scriptFile = path.join(directory, SCRIPT_FILE);
   const data = parsed.data;
   return {
@@ -193,7 +249,11 @@ export function loadTask(tasksRoot: string, name: string): EvalTask {
     prompt,
     script: existsSync(scriptFile) ? readFileSync(scriptFile, "utf-8") : prompt,
     fixtureDir,
-    verify: { command: data.verify.command, args: data.verify.args },
+    verify: {
+      command: data.verify.command,
+      args: data.verify.args,
+      protect: data.verify.protect,
+    },
     limits: data.limits,
     timeBoxMs: data.timeBoxMs,
     unattended: data.unattended,

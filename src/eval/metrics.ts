@@ -300,15 +300,34 @@ function isRefusedSpawn(event: EventRecord): boolean {
 }
 
 /**
+ * The end event of the last turn the root ran.
+ *
+ * A wake-driven second turn is part of the run, so the last end event is the
+ * one that describes how the run ended.
+ *
+ * @param events - The events of the trajectory.
+ * @returns The last root turn-end event, or undefined when there is none.
+ */
+export function lastRootTurnEnded(
+  events: readonly EventRecord[],
+): EventRecord | undefined {
+  let ended: EventRecord | undefined;
+  for (const event of events) {
+    if (event.type === "agent.turn_ended" && event.agent === ROOT_AGENT) {
+      ended = event;
+    }
+  }
+  return ended;
+}
+
+/**
  * Computes the metrics of the result of the run.
  *
  * @param trajectory - The typed trajectory.
  * @returns Whether the run passed and how the root turn ended.
  */
 function resultMetrics(trajectory: EvalTrajectory): ResultMetrics {
-  const ended = trajectory.events.find(
-    (event) => event.type === "agent.turn_ended" && event.agent === ROOT_AGENT,
-  );
+  const ended = lastRootTurnEnded(trajectory.events);
   return {
     verifyPassed: trajectory.verify?.passed === true,
     verifyTimedOut: trajectory.verify?.timedOut === true,
@@ -492,8 +511,12 @@ function wallClockMs(trajectory: EvalTrajectory): number {
  */
 function costMetrics(trajectory: EvalTrajectory): CostMetrics {
   const accounting = emptyUsage();
+  // Each event is folded with the time of the one before it, as the runtime
+  // folds it, so a daemon start after a kill is accounted the same way here.
+  let previousAt: number | undefined;
   for (const event of trajectory.events) {
-    applyUsageEvent(accounting, event);
+    applyUsageEvent(accounting, event, previousAt);
+    previousAt = timeOf(event);
   }
   const last = trajectory.events.at(-1);
   const totals = totalsOf(accounting);

@@ -21,6 +21,10 @@ payloads did not change.
 - `tool.called` → `runtime.tool_called`: It is the runtime's collaboration tool call; the old name was confusable with the agent's own tool call (`agent.tool_call`), the distinction the evaluation depends on.
 - `tool.returned` → `runtime.tool_returned`: It is the return that pairs with `runtime.tool_called`; the old name hid the same distinction from `agent.tool_call`.
 
+## No longer written
+
+- `mailbox.unread`: This version does not write it; unread mail is the posted mail minus the delivered mail (`mail.posted`, `mail.delivered`, FR-C-3). A log that holds it was written by an earlier version and is not opened (A-41).
+
 ## `session.created`
 
 A session was created.
@@ -277,17 +281,6 @@ Fields:
 - `reason`
 - `code (optional)`
 - `signal (optional)`
-
-## `mailbox.unread`
-
-A piece of unread mail was recorded so that it survives a restart.
-
-Fields:
-
-- `id (optional)`
-- `kind (optional)`
-- `payload (optional)`
-- `at (optional)`
 
 ## `mail.posted`
 

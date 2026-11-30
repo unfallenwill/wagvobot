@@ -388,6 +388,19 @@ describe("the metrics of an evaluation run", () => {
     });
   });
 
+  it("describes the last root turn, not the first", () => {
+    const metrics = computeMetrics(
+      trajectory([
+        line(1, "agent.turn_started", "/root", { reason: "eval_task" }),
+        line(2, "agent.turn_ended", "/root", { status: "crashed" }),
+        line(3, "agent.turn_started", "/root", { reason: "mail_woken" }),
+        line(4, "agent.turn_ended", "/root", { status: "completed" }),
+      ]),
+    );
+    expect(metrics.result.rootTurnEnded).toBe(true);
+    expect(metrics.result.rootTurnCompleted).toBe(true);
+  });
+
   it("returns zeros for an empty trajectory without a manifest", () => {
     const metrics = computeMetrics({
       events: [],
@@ -572,5 +585,22 @@ describe("the metrics of an evaluation run", () => {
     );
     expect(metrics.result.verifyPassed).toBe(false);
     expect(metrics.result.verifyTimedOut).toBe(true);
+  });
+
+  it("does not charge the time the daemon was down as active time", () => {
+    // A turn that was open when the daemon was killed ends at the last event
+    // the earlier run recorded (at 300 s), not at the restart nine hours
+    // later, as the runtime folds it (FR-R-4).
+    const metrics = computeMetrics(
+      trajectory([
+        line(0, "agent.turn_started", "/root", { reason: "eval_task" }),
+        line(300, "agent.message", "/root", { text: "still working" }),
+        line(32_400, "daemon.started", undefined, {
+          pid: 1,
+          recovered: true,
+        }),
+      ]),
+    );
+    expect(metrics.cost.activeTimeMs).toBe(300_000);
   });
 });

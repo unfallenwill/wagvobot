@@ -2,8 +2,8 @@
  * The reducers of the kernel (FR-K-2, S-5).
  *
  * These tests fold hand-written logs and check the state they produce: the
- * tree, the board, the accounting, the mailboxes, the pending queue, the
- * metadata and the legacy records an older log wrote.
+ * tree, the board, the accounting, the mailboxes, the pending queue and the
+ * metadata.
  *
  * @file The reducers of the kernel.
  */
@@ -12,16 +12,10 @@ import {
   addChannel,
   addSubscription,
   applyBoardEvent,
-  applyLegacySummary,
   emptyBoard,
-  hasBody,
-  hasSource,
   isValidChannelName,
   removeSubscription,
-  runtimeSummaryOf,
-  storePost,
   subscriptionOf,
-  type BoardPost,
 } from "./board.js";
 import {
   addDecision,
@@ -50,7 +44,6 @@ import {
   usageOf,
 } from "./limits.js";
 import {
-  applyLegacyUnread,
   applyMailEvent,
   applyMailboxEvent,
   deliverMail,
@@ -100,24 +93,6 @@ function event(
   ts = new Date(Date.UTC(2026, 10, 29, 0, 0, seq)).toISOString(),
 ): KernelEvent {
   return { seq, ts, type, ...(agent === undefined ? {} : { agent }), data };
-}
-
-/**
- * One post of the board.
- *
- * @param id - The number of the post.
- * @returns A post with the given number.
- */
-function post(id: number): BoardPost {
-  return {
-    id,
-    channel: "general",
-    thread: id,
-    author: "/root",
-    time: "now",
-    body: `body ${id}`,
-    mentions: [],
-  };
 }
 
 /**
@@ -518,62 +493,8 @@ describe("the board reducer", () => {
     addSubscription(state, "/root", "general", 2);
     removeSubscription(state, "/ghost", "general", 2);
     expect(state.subscriptions.get("/root")?.threads.has(2)).toBe(true);
-    storePost(state, post(4));
-    expect(hasSource(state, 4)).toBe(true);
-    expect(hasBody(state, "body 4")).toBe(true);
-    expect(hasSource(state, 99)).toBe(false);
-    expect(hasBody(state, "nothing")).toBe(false);
     applyBoardEvent(state, event(14, "agent.status_changed", {}, "/root"));
     applyBoardEvent(state, event(15, "board.post_created", {}));
-  });
-
-  it("folds the runtime summaries an older log recorded as events", () => {
-    const state = emptyBoard();
-    expect(runtimeSummaryOf(event(1, "x", { summary: "s" }))).toBe("s");
-    expect(runtimeSummaryOf(event(1, "x", { text: "t" }))).toBe("t");
-    expect(runtimeSummaryOf(event(1, "x", { message: "m" }))).toBe("m");
-    expect(runtimeSummaryOf(event(1, "x", { summary: " " }))).toBeUndefined();
-    applyLegacySummary(
-      state,
-      event(1, "board.post_created", { channel: "runtime" }),
-    );
-    applyLegacySummary(state, event(2, "agent.status_changed", {}));
-    applyLegacySummary(
-      state,
-      event(3, "agent.status_changed", { channel: "runtime" }),
-    );
-    applyLegacySummary(
-      state,
-      event(4, "agent.status_changed", { channel: "runtime", summary: "done" }),
-    );
-    expect(state.posts.get(1)?.body).toBe("done");
-    expect(state.counter).toBe(1);
-    applyLegacySummary(
-      state,
-      event(5, "agent.status_changed", { channel: "runtime", summary: "done" }),
-    );
-    expect(state.posts.size).toBe(1);
-    const again = emptyBoard();
-    applyLegacySummary(
-      again,
-      event(
-        1,
-        "agent.status_changed",
-        { channel: "runtime", summary: "x" },
-        "/root",
-        "t",
-      ),
-    );
-    expect(again.channels.get("runtime")?.createdAt).toBe("t");
-    applyLegacySummary(
-      again,
-      event(2, "agent.status_changed", {
-        channel: "runtime",
-        summary: "y",
-        sourceSeq: 1,
-      }),
-    );
-    expect(again.posts.size).toBe(2);
   });
 });
 
@@ -786,35 +707,6 @@ describe("the mailbox reducer", () => {
     ).toBe(true);
     expect(box?.unread.map((item) => item.id)).toEqual([3]);
   });
-
-  it("folds a legacy unread record", () => {
-    const state = emptyMailboxes();
-    applyLegacyUnread(state, event(1, "agent.status_changed", {}, "/root"));
-    applyLegacyUnread(state, event(2, "mailbox.unread", { kind: 7 }, "/root"));
-    applyLegacyUnread(
-      state,
-      event(3, "mailbox.unread", { kind: "message" }, "/root"),
-    );
-    applyLegacyUnread(
-      state,
-      event(
-        4,
-        "mailbox.unread",
-        {
-          kind: "message",
-          id: 3,
-          payload: { text: "kept" },
-          at: "then",
-        },
-        "/root",
-      ),
-    );
-    const box = state.get("/root");
-    expect(box?.unread.map((item) => item.id)).toEqual([0, 3]);
-    expect(box?.unread[0]?.at).toBe("");
-    expect(box?.unread[1]?.payload).toEqual({ text: "kept" });
-    expect(box?.counter).toBe(3);
-  });
 });
 
 describe("the pending reducer", () => {
@@ -1002,7 +894,7 @@ describe("the metadata reducer", () => {
 });
 
 describe("the reducer of a whole log", () => {
-  it("folds every subdomain and the legacy records", () => {
+  it("folds every subdomain", () => {
     const state = emptyKernelState();
     apply(
       state,
@@ -1034,7 +926,6 @@ describe("the reducer of a whole log", () => {
       "agent.resumed",
       "daemon.started",
       "daemon.stopped",
-      "mailbox.unread",
       "runtime.effect_failed",
     ]) {
       apply(state, event(2, type));
@@ -1043,17 +934,15 @@ describe("the reducer of a whole log", () => {
       event(1, "session.created", { agentKind: "codex" }),
       event(2, "agent.spawned", { kind: "codex" }, "/root"),
       event(3, "mail.posted", { recipient: "/root", kind: "message" }, "/root"),
-      event(4, "mailbox.unread", { kind: "message", id: 9 }, "/root"),
       event(5, "agent.status_changed", {
         channel: "runtime",
         summary: "summary",
       }),
-      event(6, "mailbox.unread", { kind: "message", id: 4 }, "/other"),
     ]);
     expect(folded.mailboxes.get("/root")?.unread).toHaveLength(1);
     expect(folded.mailboxes.get("/root")?.unread[0]?.id).toBe(1);
-    expect(folded.mailboxes.get("/other")?.unread[0]?.id).toBe(4);
-    expect(folded.board.posts.size).toBe(1);
+    // An ordinary `runtime`-channel event is no longer read as a post.
+    expect(folded.board.posts.size).toBe(0);
     expect(folded.tree.nodes.has(ROOT_PATH)).toBe(true);
     const fallback = reduce([
       event(1, "mail.posted", { kind: "message" }, "/root"),

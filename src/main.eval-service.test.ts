@@ -1,13 +1,14 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { startEvalService } from "./cli.js";
 import { startHttpServer } from "./main.js";
 import { createRuntimeState, type RuntimeState } from "./runtime/state.js";
 
@@ -119,6 +120,60 @@ describe("the service of an evaluation run", () => {
       expect(JSON.stringify(answer.content)).toContain("/root");
     } finally {
       await allowed.close();
+    }
+  });
+
+  it("rejects when the port is already bound and leaves the cleanup to the caller", async () => {
+    const exit = vi
+      .spyOn(process, "exit")
+      .mockImplementation(() => undefined as never);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const boundConfigDir = mkdtempSync(
+      path.join(os.tmpdir(), "wagvobot-eval-bind-"),
+    );
+    const runState = createRuntimeState({ configDir: boundConfigDir });
+    const occupied = createServer();
+    await new Promise<void>((resolve) => {
+      occupied.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = occupied.address() as AddressInfo;
+    const config = {
+      host: "127.0.0.1",
+      port: address.port,
+      path: "/mcp",
+      configDir: boundConfigDir,
+      url: `http://127.0.0.1:${String(address.port)}/mcp`,
+    };
+    const temporary = mkdtempSync(
+      path.join(os.tmpdir(), "wagvobot-eval-cleanup-"),
+    );
+    let cleaned = false;
+    try {
+      // This is the runner's shape: the cleanup in `finally` must run when
+      // the service cannot listen.
+      await expect(
+        (async () => {
+          try {
+            await startEvalService(config, runState);
+          } finally {
+            rmSync(temporary, { recursive: true, force: true });
+            cleaned = true;
+          }
+        })(),
+      ).rejects.toThrow();
+      expect(cleaned).toBe(true);
+      expect(existsSync(temporary)).toBe(false);
+      expect(exit).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve) => {
+        occupied.close(() => resolve());
+      });
+      await runState.sessions
+        .shutdownAll({ timeoutMs: 1_000 })
+        .catch(() => undefined);
+      rmSync(boundConfigDir, { recursive: true, force: true });
+      error.mockRestore();
+      exit.mockRestore();
     }
   });
 });

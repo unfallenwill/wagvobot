@@ -9,13 +9,16 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runGit } from "./git-environment.js";
+import { EventLog } from "./events.js";
 import {
   isValidSessionId,
   readWorkspaceGitState,
+  Session,
   SessionManager,
   type AgentHandle,
   type AgentStarter,
 } from "./session.js";
+import { DEFAULT_LIMITS } from "./types.js";
 import { WorktreeManager } from "./worktree.js";
 
 const directories: string[] = [];
@@ -285,35 +288,74 @@ describe("the states of a session", () => {
   });
 });
 
-describe("the legacy fold of a session", () => {
-  it("folds a legacy unread record and keeps the default channels once", async () => {
+describe("the construction of a session", () => {
+  it("does not read the log to learn where it ends", async () => {
     const manager = new SessionManager({ configDir: scratch() });
-    const session = await manager.create({
+    const metadata = {
+      id: "s-quiet",
+      title: "s-quiet",
       agentKind: "codex",
       workspace: "/tmp",
+      state: "idle" as const,
+      createdAt: "2026-11-29T00:00:00.000Z",
+      updatedAt: "2026-11-29T00:00:00.000Z",
+      pendingCount: 0,
+      gitRepository: false,
+    };
+
+    const freshLog = new EventLog(path.join(manager.directory, "s-quiet"));
+    const freshReads = vi.spyOn(freshLog, "readAll");
+    new Session("s-quiet", metadata, freshLog, DEFAULT_LIMITS);
+    expect(freshReads).not.toHaveBeenCalled();
+
+    const restoredLog = new EventLog(
+      path.join(manager.directory, "s-restored"),
+    );
+    restoredLog.append("session.created", undefined, { agentKind: "codex" });
+    restoredLog.append("agent.spawned", "/root", { kind: "codex" });
+    const restoredReads = vi.spyOn(restoredLog, "readAll");
+    manager.restore(
+      "s-restored",
+      { ...metadata, id: "s-restored", title: "s-restored" },
+      restoredLog,
+      DEFAULT_LIMITS,
+      undefined,
+      1_000,
+    );
+    expect(restoredReads).not.toHaveBeenCalled();
+    restoredLog.close();
+  });
+});
+
+describe("the settled seam of a session", () => {
+  it("calls a listener on every announcement until it is unsubscribed", () => {
+    const manager = new SessionManager({ configDir: scratch() });
+    const metadata = {
+      id: "s-settled",
+      title: "s-settled",
+      agentKind: "codex",
+      workspace: "/tmp",
+      state: "idle" as const,
+      createdAt: "2026-11-29T00:00:00.000Z",
+      updatedAt: "2026-11-29T00:00:00.000Z",
+      pendingCount: 0,
+      gitRepository: false,
+    };
+    const log = new EventLog(path.join(manager.directory, "s-settled"));
+    const session = new Session("s-settled", metadata, log, DEFAULT_LIMITS);
+    let calls = 0;
+    const unsubscribe = session.onSettled(() => {
+      calls += 1;
     });
-    session.openDefaultChannels();
-    expect(session.board.channelCount).toBe(2);
-    session.applyLegacyUnread({
-      seq: 1,
-      ts: "2026-11-29T00:00:00.000Z",
-      type: "mailbox.unread",
-      agent: "/root",
-      data: {
-        id: 1,
-        kind: "task",
-        payload: { text: "old" },
-        at: "2026-11-29T00:00:00.000Z",
-      },
-    });
-    expect(session.mailbox("/root").unreadCount).toBe(1);
-    session.applyLegacyUnread({
-      seq: 2,
-      ts: "2026-11-29T00:00:01.000Z",
-      type: "agent.status_changed",
-      data: { status: "idle" },
-    });
-    expect(session.mailbox("/root").unreadCount).toBe(1);
+    expect(calls).toBe(0);
+    session.announceSettled();
+    expect(calls).toBe(1);
+    session.announceSettled();
+    expect(calls).toBe(2);
+    unsubscribe();
+    session.announceSettled();
+    expect(calls).toBe(2);
+    log.close();
   });
 });
 

@@ -154,21 +154,21 @@ describe("the guards of a wake (FR-K-10.6)", () => {
     expect(session.mailbox(child).unreadCount).toBe(0);
   });
 
-  it("wakes a legacy piece of mail that carries no sequence", async () => {
+  it("wakes a piece of mail that was posted and not delivered", async () => {
     const { session, child } = await sessionWithSettledChild();
-    session.applyLegacyUnread({
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      type: "mailbox.unread",
-      agent: child,
-      data: { kind: "task", payload: { text: "legacy" }, at: "" },
-    });
+    const posted = session.postMail(
+      child,
+      "task",
+      { text: "later", from: "/root" },
+      false,
+      "followup_task",
+    );
     session.settlePendingWakes();
     const woken = session.log
       .readAll()
       .find((event) => event.type === "mail.woken" && event.agent === child);
     expect(woken).toBeDefined();
-    expect(woken?.data).not.toHaveProperty("cause");
+    expect(woken?.data.cause).toBe(posted.event.seq);
   });
 
   it("does not wake a crashed or closed agent and keeps its mail", async () => {

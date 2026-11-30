@@ -17,6 +17,7 @@ import path from "node:path";
 import {
   EventLog,
   createPrivateDirectory,
+  hasEarlierVersionEvent,
   readSnapshot,
   truncateText,
   writeSnapshotSafe,
@@ -79,10 +80,8 @@ import {
   emptyKernelState,
   type KernelState,
 } from "./kernel/reduce.js";
-import {
-  applyLegacyUnread as applyLegacyUnreadKernel,
-  mailboxOf,
-} from "./kernel/mailbox.js";
+import { timeOf } from "./kernel/event.js";
+import { mailboxOf } from "./kernel/mailbox.js";
 import type { SessionStateData } from "./kernel/session.js";
 import type { EffectKind } from "./kernel/events/registry.js";
 import { appendEffectFailure, effectFailureReason } from "./effect-failure.js";
@@ -122,6 +121,47 @@ function assertValidSessionId(id: string): void {
   throw new Error(
     `The session id "${id}" is not valid: a session id looks like s-<time>-<noise> and holds no path.`,
   );
+}
+
+/**
+ * The error a lookup raises for a session recorded by an earlier version.
+ *
+ * The log of such a session is neither migrated nor deleted, and this version
+ * does not open it (A-41).
+ */
+export class EarlierVersionSessionError extends Error {
+  /** The identifier of the session. */
+  readonly sessionId: string;
+
+  /**
+   * Builds the error.
+   *
+   * @param sessionId - The identifier of the session.
+   */
+  constructor(sessionId: string) {
+    super(
+      `The session ${sessionId} was recorded by an earlier version and cannot be opened.`,
+    );
+    this.name = "EarlierVersionSessionError";
+    this.sessionId = sessionId;
+  }
+}
+
+/**
+ * Refuses to touch a session an earlier version recorded (A-41).
+ *
+ * @param directory - The directory of the session.
+ * @param id - The identifier of the session.
+ * @param live - Whether the session is open in this process.
+ * @throws Error when the session was recorded by an earlier version.
+ */
+function assertNotEarlierVersion(
+  directory: string,
+  id: string,
+  live: boolean,
+): void {
+  if (live || !hasEarlierVersionEvent(directory)) return;
+  throw new EarlierVersionSessionError(id);
 }
 
 /**
@@ -336,6 +376,8 @@ export class Session {
   readonly handles = new Map<string, AgentHandle>();
   /** The agents whose `wait_agent` is waiting, by their canonical path. */
   readonly #mailWaiters = new Set<string>();
+  /** The listeners that are called when the session has settled. */
+  readonly #settledListeners = new Set<() => void>();
   /** Whether the session is being stopped, so nothing may be woken. */
   #stopping = false;
   /** When each agent last did something, for the idle unload (FR-R-6). */
@@ -348,6 +390,8 @@ export class Session {
   readonly #policy: CoordinationPolicy;
   /** The clock as a plain function, for the idle unload. */
   readonly #now: () => number;
+  /** When the event this session applied last was written. */
+  #lastEventAt: number | null = null;
   /** How many agent processes the whole daemon runs (A-1). */
   readonly #globalAlive: () => number;
   /** How many agent processes the whole daemon may run (A-1). */
@@ -369,6 +413,8 @@ export class Session {
    * @param global - The process counts of the whole daemon (A-1).
    * @param profile - The experiment profile the session runs under (S-8).
    * @param state - The folded state a recovery passes; empty otherwise.
+   * @param lastEventAt - When the last event of a restored log was written,
+   *   in milliseconds. A session created new passes nothing.
    */
   constructor(
     id: string,
@@ -383,10 +429,12 @@ export class Session {
     },
     profile: Profile = DEFAULT_PROFILE,
     state?: KernelState,
+    lastEventAt?: number,
   ) {
     this.id = id;
     this.#metadataSeed = metadata;
     this.log = log;
+    this.#lastEventAt = lastEventAt ?? null;
     this.#clock = clock;
     this.#profile = profile;
     this.#policy = coordinationPolicyFor(profile);
@@ -504,22 +552,10 @@ export class Session {
    * @param event - The event to read.
    */
   apply(event: EventRecord): void {
-    applyKernel(this.#state, event);
+    const previousAt = this.#lastEventAt ?? undefined;
+    this.#lastEventAt = timeOf(event);
+    applyKernel(this.#state, event, previousAt);
     this.#notifyMail(event);
-  }
-
-  /**
-   * Folds a legacy `mailbox.unread` event into the mailbox (FR-C-3, S-5).
-   *
-   * The recovery reads it for a mailbox that has no per-piece `mail.posted`
-   * event; a log of the current code has no need of it.
-   *
-   * @param event - The event to read.
-   */
-  applyLegacyUnread(event: EventRecord): void {
-    if (event.type !== "mailbox.unread" || event.agent === undefined) return;
-    applyLegacyUnreadKernel(this.#state.mailboxes, event);
-    this.#mailboxViews.get(event.agent)?.notify();
   }
 
   /**
@@ -655,7 +691,7 @@ export class Session {
     this.#mailWaiters.add(path);
     try {
       const mailbox = this.mailbox(path);
-      if (mailbox.unreadCount > 0) return;
+      if (mailbox.pendingCount > 0) return;
       const arrival = mailbox.waitForArrival();
       let timer!: TimerHandle;
       await new Promise<void>((resolve) => {
@@ -845,6 +881,40 @@ export class Session {
   settlePendingWakes(): void {
     if (this.#stopping) return;
     for (const node of this.tree.list()) this.settleMail(node.path);
+  }
+
+  /**
+   * Subscribes to the moment the session has settled.
+   *
+   * A session has settled when the runtime has finished everything a turn set
+   * in motion: the turn's own events, the notifications it posts to other
+   * agents, and every wake those notifications start. When the listener runs,
+   * no agent is running a turn and no turn is waiting to start; a turn a wake
+   * starts is already recorded as running by then.
+   *
+   * The listener is called once per settlement. The runtime announces at the
+   * end of every turn and wherever else an agent stops being `running` or
+   * `pending_init` without its turn reaching the end.
+   *
+   * @param listener - What to call when the session settles.
+   * @returns The function that unsubscribes the listener.
+   */
+  onSettled(listener: () => void): () => void {
+    this.#settledListeners.add(listener);
+    return () => {
+      this.#settledListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Tells every settled listener that the runtime has finished a turn.
+   *
+   * The runtime calls this as the last step of a turn, after
+   * {@link settlePendingWakes}, so a listener that asks whether the session
+   * is quiet gets the exact answer.
+   */
+  announceSettled(): void {
+    for (const listener of this.#settledListeners) listener();
   }
 
   /**
@@ -1214,25 +1284,6 @@ export class Session {
   }
 
   /**
-   * Records every unread piece of mail in the event log (FR-C-3).
-   *
-   * The record is what lets the next daemon put the unread mail back into the
-   * mailbox of the agent.
-   */
-  recordUnread(): void {
-    for (const [agentPath, mailbox] of this.mailboxes) {
-      for (const item of mailbox.peek()) {
-        this.log.append("mailbox.unread", agentPath, {
-          id: item.id,
-          kind: item.kind,
-          payload: item.payload,
-          at: item.at,
-        });
-      }
-    }
-  }
-
-  /**
    * Spawns a child agent in a session (FR-T-3).
    *
    * The admission is checked first and a refusal is final; the child is
@@ -1372,6 +1423,8 @@ export class Session {
         this.recordEffectFailure("worktree", node.path, error, node.path);
       }
       this.setAgentStatus(node.path, "errored");
+      // The child stopped being pending_init without a turn to end.
+      this.announceSettled();
       return {
         code:
           code === "worktree_unavailable"
@@ -1806,6 +1859,8 @@ export class SessionManager {
       // `session.state_changed` event is what moves the root out of pending_init.
       session.touch(root.path);
       session.setState("idle");
+      // The root left pending_init; no turn has run yet.
+      session.announceSettled();
     } catch (error) {
       const code = (error as { code?: number }).code;
       const reason =
@@ -1825,6 +1880,8 @@ export class SessionManager {
         },
       );
       session.apply(stateEvent);
+      // The root left pending_init because its start failed.
+      session.announceSettled();
     }
   }
 
@@ -1933,7 +1990,10 @@ export class SessionManager {
       return found;
     }
     for (const id of ids) {
-      const metadata = readSnapshot(path.join(this.directory, id));
+      const sessionDir = path.join(this.directory, id);
+      // A session of the previous version is no longer listed (A-41).
+      if (hasEarlierVersionEvent(sessionDir)) continue;
+      const metadata = readSnapshot(sessionDir);
       if (metadata) found.push(metadata);
     }
     return found.sort((left, right) =>
@@ -1952,16 +2012,40 @@ export class SessionManager {
   }
 
   /**
+   * Says why a session with an id cannot be used.
+   *
+   * A session of the previous version is not opened at all (A-41), so a call
+   * that names one is told that rather than that the session does not exist.
+   *
+   * @param id - The identifier the session is known by.
+   * @returns The message the caller shows.
+   */
+  missingSessionMessage(id: string): string {
+    if (
+      isValidSessionId(id) &&
+      hasEarlierVersionEvent(path.join(this.directory, id))
+    ) {
+      return `The session ${id} was recorded by an earlier version and cannot be opened.`;
+    }
+    return `There is no session with the id ${id}.`;
+  }
+
+  /**
    * The snapshot of a session.
    *
    * @param id - The identifier the session is known by.
    * @returns What the interface shows about it, or null when there is none.
+   * @throws Error when the session was recorded by an earlier version (A-41).
    */
   snapshot(id: string): SessionMetadata | null {
     const live = this.#sessions.get(id);
     if (live) return live.metadata;
     if (!isValidSessionId(id)) return null;
-    return readSnapshot(path.join(this.directory, id));
+    const sessionDir = path.join(this.directory, id);
+    if (hasEarlierVersionEvent(sessionDir)) {
+      throw new EarlierVersionSessionError(id);
+    }
+    return readSnapshot(sessionDir);
   }
 
   /**
@@ -2047,10 +2131,10 @@ export class SessionManager {
     }
     session.handles.clear();
     session.releasePending();
-    session.recordUnread();
     this.#clearRecordPids(session, "session_stopped");
     session.setState("ended");
     session.writeSnapshot();
+    session.announceSettled();
     return true;
   }
 
@@ -2112,12 +2196,12 @@ export class SessionManager {
       if (!ALIVE_STATUSES.includes(node.status)) continue;
       session.setAgentStatus(node.path, "interrupted", reason);
     }
-    session.recordUnread();
     session.setState("idle");
     const stopped = session.log.append("daemon.stopped", undefined, { reason });
     session.apply(stopped);
     this.#clearRecordPids(session, reason);
     session.writeSnapshot();
+    session.announceSettled();
   }
 
   /**
@@ -2185,6 +2269,8 @@ export class SessionManager {
    * @param log - Its event log.
    * @param limits - The limits it runs with.
    * @param state - The folded state a recovery passes; empty otherwise.
+   * @param lastEventAt - When the last event of the log was written, in
+   *   milliseconds, so the session does not have to read the log to learn it.
    * @returns The restored session.
    */
   restore(
@@ -2193,6 +2279,7 @@ export class SessionManager {
     log: EventLog,
     limits: Limits,
     state?: KernelState,
+    lastEventAt?: number,
   ): Session {
     const session = new Session(
       id,
@@ -2204,6 +2291,7 @@ export class SessionManager {
       this.#globalAdmission(),
       this.#profile,
       state,
+      lastEventAt,
     );
     this.#sessions.set(id, session);
     return session;
@@ -2274,6 +2362,7 @@ export class SessionManager {
     }
     if (!this.starter) {
       session.setState("idle");
+      session.announceSettled();
       return { resumed: false, mode: "fresh" };
     }
     const handle = await this.starter
@@ -2331,6 +2420,7 @@ export class SessionManager {
     session.apply(resumed);
     session.setState("idle");
     session.writeSnapshot();
+    session.announceSettled();
     return { resumed: true, mode };
   }
 
@@ -2486,8 +2576,9 @@ export class SessionManager {
   async delete(id: string, force = false): Promise<boolean> {
     assertValidSessionId(id);
     const session = this.#sessions.get(id);
-    const metadata =
-      session?.metadata ?? readSnapshot(path.join(this.directory, id));
+    const sessionDir = path.join(this.directory, id);
+    assertNotEarlierVersion(sessionDir, id, session !== undefined);
+    const metadata = session?.metadata ?? readSnapshot(sessionDir);
     if (!metadata) return false;
     if (metadata.state !== "ended") {
       throw new Error(

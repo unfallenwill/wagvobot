@@ -14,7 +14,17 @@
  * @file The clean copy of a fixture repository.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  type Dirent,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { whitelistedAgentEnvironment } from "../runtime/acp/agent-env.js";
@@ -66,35 +76,111 @@ export function fixtureGitEnvironment(): NodeJS.ProcessEnv {
 }
 
 /**
- * Refuses a repository whose local settings could make git run a command.
+ * Whether an attributes file selects a clean filter.
  *
- * The repository belongs to the agent after the turn, so a local setting that
- * runs a program would turn a read-only `git status` into execution. The
- * fsmonitor and the pager are switched off on the command line; a clean filter
- * cannot be switched off that way, so a repository that selects one is refused
- * instead of read.
+ * A macro attribute may carry the selection, so the pattern is the attribute
+ * name and an equals sign, wherever the line puts them.
+ *
+ * @param file - The attributes file to read.
+ * @returns Whether it selects a filter.
+ */
+function attributesSelectFilter(file: string): boolean {
+  if (!existsSync(file)) return false;
+  return /\bfilter\s*=/.test(readFileSync(file, "utf-8"));
+}
+
+/**
+ * Whether a directory tree holds an attributes file that selects a filter.
+ *
+ * Symbolic links are not followed and a nested `.git` directory is not
+ * entered: an agent may plant either, and neither is part of the worktree
+ * git reads for attributes.
+ *
+ * @param directory - The directory to walk.
+ * @returns Whether the tree holds such an attributes file.
+ */
+function treeSelectsFilter(directory: string): boolean {
+  return readEntries(directory).some((entry) =>
+    entrySelectsFilter(directory, entry),
+  );
+}
+
+/**
+ * Reads the entries of a directory, or nothing when it cannot be read.
+ *
+ * @param directory - The directory to read.
+ * @returns Its entries.
+ */
+function readEntries(directory: string): Dirent[] {
+  try {
+    return readdirSync(directory, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Whether one entry of a tree selects a filter or hides such an entry.
+ *
+ * @param directory - The directory the entry belongs to.
+ * @param entry - The entry to inspect.
+ * @returns Whether it selects a filter, directly or below it.
+ */
+function entrySelectsFilter(directory: string, entry: Dirent): boolean {
+  if (entry.isSymbolicLink()) return false;
+  const full = path.join(directory, entry.name);
+  if (entry.isDirectory()) {
+    return entry.name !== ".git" && treeSelectsFilter(full);
+  }
+  return (
+    entry.isFile() &&
+    entry.name === ".gitattributes" &&
+    attributesSelectFilter(full)
+  );
+}
+
+/**
+ * Refuses a `.git` that is not a real directory.
+ *
+ * A gitfile or a symbolic link names a git directory somewhere else, which
+ * the agent may control even when the worktree is clean.
  *
  * @param directory - The repository about to be read.
- * @throws Error when the repository configures a filter or includes another
- *   configuration file.
+ * @throws Error when `.git` exists and is not a directory.
  */
-function refuseUnsafeGitConfig(directory: string): void {
-  const attributes = [
-    path.join(directory, ".gitattributes"),
-    path.join(directory, ".git", "info", "attributes"),
-  ];
-  for (const file of attributes) {
-    if (!existsSync(file)) continue;
-    if (/\bfilter\s*=/.test(readFileSync(file, "utf-8"))) {
-      throw new Error(
-        `The workspace ${directory} selects a git clean filter, so git is not run there.`,
-      );
-    }
+function refuseUnrealGitDirectory(directory: string): void {
+  let info;
+  try {
+    info = lstatSync(path.join(directory, ".git"));
+  } catch {
+    return;
   }
-  const config = path.join(directory, ".git", "config");
-  if (!existsSync(config)) return;
-  const text = readFileSync(config, "utf-8");
-  if (/^\s*\[filter\b/im.test(text) || /^\s*\[include/im.test(text)) {
+  if (!info.isDirectory()) {
+    throw new Error(
+      `The workspace ${directory} has a .git that is not a real directory, so git is not run there.`,
+    );
+  }
+}
+
+/**
+ * Refuses a repository whose configuration selects a filter or an include.
+ *
+ * The worktree configuration is checked as well: `extensions.worktreeConfig`
+ * makes `.git/config.worktree` apply, and an included file may carry either
+ * section.
+ *
+ * @param directory - The repository about to be read.
+ * @throws Error when a configuration file selects a filter or an include.
+ */
+function refuseUnsafeConfigSections(directory: string): void {
+  const configs = [
+    path.join(directory, ".git", "config"),
+    path.join(directory, ".git", "config.worktree"),
+  ];
+  for (const file of configs) {
+    if (!existsSync(file)) continue;
+    if (!/^\s*\[\s*(?:filter|include)/im.test(readFileSync(file, "utf-8")))
+      continue;
     throw new Error(
       `The workspace ${directory} configures a git filter or an included configuration, so git is not run there.`,
     );
@@ -102,10 +188,45 @@ function refuseUnsafeGitConfig(directory: string): void {
 }
 
 /**
+ * Refuses an attributes file anywhere in the worktree that selects a filter.
+ *
+ * The fsmonitor and the pager can be switched off on the command line; a
+ * clean filter cannot, so a repository that selects one is refused instead of
+ * read. Both the root attributes file and every subdirectory are read.
+ *
+ * @param directory - The repository about to be read.
+ * @throws Error when an attributes file selects a filter.
+ */
+function refuseFilterAttributes(directory: string): void {
+  const info = path.join(directory, ".git", "info", "attributes");
+  if (!attributesSelectFilter(info) && !treeSelectsFilter(directory)) return;
+  throw new Error(
+    `The workspace ${directory} selects a git clean filter, so git is not run there.`,
+  );
+}
+
+/**
+ * Refuses a repository whose settings could make git run a program.
+ *
+ * The repository belongs to the agent after the turn, so a local setting that
+ * runs a program would turn a read-only `git status` into execution.
+ *
+ * @param directory - The repository about to be read.
+ * @throws Error when the repository could make git run a command.
+ */
+function refuseUnsafeGitConfig(directory: string): void {
+  refuseUnrealGitDirectory(directory);
+  refuseUnsafeConfigSections(directory);
+  refuseFilterAttributes(directory);
+}
+
+/**
  * Runs one git command in a directory.
  *
- * The fsmonitor and the pager are switched off, so that a repository-local
- * setting cannot make these read-only calls run a command.
+ * Every optional lock is switched off, so `status` does not refresh the index
+ * and run its hook, and the hooks path is pointed at the null device, so no
+ * hook of the repository or of a local setting can run. The fsmonitor and the
+ * pager are switched off for the same reason.
  *
  * @param directory - The repository to run in.
  * @param args - The arguments of git.
@@ -117,12 +238,15 @@ function git(directory: string, args: readonly string[]): string {
   return execFileSync(
     "git",
     [
+      "--no-optional-locks",
       "-c",
       "core.fsmonitor=false",
       "-c",
       "core.pager=cat",
       "-c",
       "pager.status=false",
+      "-c",
+      `core.hooksPath=${os.devNull}`,
       ...args,
     ],
     {
@@ -184,8 +308,6 @@ export function prepareFixture(
     `user.email=${FIXTURE_IDENTITY.email}`,
     "-c",
     "commit.gpgsign=false",
-    "-c",
-    "core.hooksPath=/dev/null",
     "commit",
     "-q",
     "-m",
@@ -196,4 +318,95 @@ export function prepareFixture(
     commit: currentCommit(workspace),
     statusBefore: gitStatus(workspace),
   };
+}
+
+/**
+ * Whether two entries have the same kind, names and bytes.
+ *
+ * A symbolic link, a file where a directory belongs and an extra file all
+ * count as different, so a restored copy has exactly the fixture's shape.
+ *
+ * @param source - The entry in the fixture.
+ * @param target - The entry in the workspace.
+ * @returns Whether the two are the same.
+ */
+function sameEntry(source: string, target: string): boolean {
+  let sourceInfo;
+  let targetInfo;
+  try {
+    sourceInfo = statSync(source);
+    targetInfo = lstatSync(target);
+  } catch {
+    return false;
+  }
+  if (targetInfo.isSymbolicLink()) return false;
+  if (sourceInfo.isDirectory() !== targetInfo.isDirectory()) return false;
+  if (sourceInfo.isDirectory()) return sameDirectory(source, target);
+  if (!sourceInfo.isFile() || !targetInfo.isFile()) return false;
+  if (sourceInfo.size !== targetInfo.size) return false;
+  try {
+    return readFileSync(source).equals(readFileSync(target));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether two directories hold exactly the same files and bytes.
+ *
+ * @param source - The directory in the fixture.
+ * @param target - The directory in the workspace.
+ * @returns Whether they are the same.
+ */
+function sameDirectory(source: string, target: string): boolean {
+  let sourceEntries;
+  let targetEntries;
+  try {
+    sourceEntries = readdirSync(source, { withFileTypes: true });
+    targetEntries = readdirSync(target, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  if (sourceEntries.length !== targetEntries.length) return false;
+  const targetNames = new Set(targetEntries.map((entry) => entry.name));
+  for (const entry of sourceEntries) {
+    if (!targetNames.has(entry.name)) return false;
+    const same = sameEntry(
+      path.join(source, entry.name),
+      path.join(target, entry.name),
+    );
+    if (!same) return false;
+  }
+  return true;
+}
+
+/**
+ * Restores the paths the verification depends on in a workspace.
+ *
+ * A path that differs from the fixture is removed and copied again, so that a
+ * file the agent added inside a protected directory is gone too. A path that
+ * still matches the fixture is left untouched.
+ *
+ * @param fixtureDir - The fixture directory the task was loaded from.
+ * @param workspace - The clean copy the agent worked in.
+ * @param protect - The paths, relative to the fixture root, that are restored.
+ * @returns The paths that were restored, in the order they were given.
+ * @throws Error when a protected path cannot be read, removed or copied.
+ */
+export function restoreProtected(
+  fixtureDir: string,
+  workspace: string,
+  protect: readonly string[],
+): string[] {
+  const restored: string[] = [];
+  for (const relative of protect) {
+    const source = path.resolve(fixtureDir, relative);
+    const target = path.resolve(workspace, relative);
+    if (sameEntry(source, target)) continue;
+    rmSync(target, { recursive: true, force: true });
+    mkdirSync(path.dirname(target), { recursive: true });
+    cpSync(source, target, { recursive: true, force: true });
+    restored.push(relative);
+  }
+  return restored;
 }

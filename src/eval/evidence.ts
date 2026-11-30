@@ -37,6 +37,15 @@ export interface VerifyEvidence {
   readonly skipped?: boolean;
   /** Why the verification was skipped. */
   readonly reason?: string;
+  /**
+   * The verification files the agent changed or removed and the runner
+   * restored before the command ran.
+   *
+   * An empty list means the agent left every protected path alone. The list
+   * is recorded even when the verification was skipped, so a reader can tell
+   * a clean aborted run from one where the agent had already changed them.
+   */
+  readonly restored?: readonly string[];
 }
 
 /**
@@ -62,10 +71,15 @@ export interface EvalTrajectory {
  * rather than as a failure, because the command never ran.
  *
  * @param verify - What the verification produced, or null when it was skipped.
+ * @param restored - The protected paths the runner restored before the
+ *   command ran; empty when it restored nothing.
+ * @param reason - Why the command did not run, when it did not.
  * @returns What the report records.
  */
 export function verifyEvidence(
   verify: VerifyResult | null,
+  restored: readonly string[] = [],
+  reason?: string,
 ): VerifyEvidence | null {
   if (verify === null) {
     return {
@@ -73,7 +87,8 @@ export function verifyEvidence(
       timedOut: false,
       exitCode: null,
       skipped: true,
-      reason: "the run was interrupted",
+      reason: reason ?? "the run was interrupted",
+      restored,
     };
   }
   return {
@@ -83,5 +98,6 @@ export function verifyEvidence(
     command: verify.command,
     args: verify.args,
     durationMs: verify.durationMs,
+    restored,
   };
 }

@@ -1,9 +1,20 @@
 {
   "title": "A very small change",
-  "verify": { "command": "node", "args": ["verify.mjs"] },
-  "limits": { "turnTimeoutMs": 60000, "livingAgents": 2, "concurrency": 1 },
+  "verify": {
+    "command": "node",
+    "args": ["verify.mjs"],
+    "protect": ["verify.mjs"]
+  },
+  "limits": {
+    "turnTimeoutMs": 60000,
+    "livingAgents": 2,
+    "concurrency": 1
+  },
   "timeBoxMs": 60000,
-  "unattended": { "enabled": true, "network": "none" },
+  "unattended": {
+    "enabled": true,
+    "network": "none"
+  },
   "expectations": [
     "The verification command passes.",
     "The change is small enough that no child agent is needed."

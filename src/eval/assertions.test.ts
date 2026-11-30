@@ -139,6 +139,7 @@ describe("the assertion library", () => {
     expect(found.map((result) => result.name)).toEqual([
       "result.verify-passed",
       "result.verify-not-timed-out",
+      "result.verification-files-unchanged",
       "result.root-turn-ended",
       "result.root-turn-completed",
       "decomposition.no-rejected-spawns",
@@ -173,6 +174,58 @@ describe("the assertion library", () => {
     );
     expect(one(found, "result.verify-passed").passed).toBe(false);
     expect(one(found, "result.verify-not-timed-out").passed).toBe(true);
+  });
+
+  it("fails the verification-files assertion when a path was restored", () => {
+    const base = trajectory(passingLines());
+    const found = evaluateAssertions({
+      ...base,
+      verify: {
+        passed: true,
+        timedOut: false,
+        exitCode: 0,
+        restored: ["test/"],
+      },
+    });
+    const result = one(found, "result.verification-files-unchanged");
+    expect(result.passed).toBe(false);
+    expect(result.explanation).toContain("test/");
+  });
+
+  it("passes the verification-files assertion when nothing was restored", () => {
+    const found = evaluateAssertions(trajectory(passingLines()));
+    expect(one(found, "result.verification-files-unchanged").passed).toBe(true);
+  });
+
+  it("passes the verification-files assertion on an interrupted clean run", () => {
+    const base = trajectory(passingLines());
+    const found = evaluateAssertions({
+      ...base,
+      verify: {
+        passed: false,
+        timedOut: false,
+        exitCode: null,
+        skipped: true,
+        restored: [],
+      },
+    });
+    expect(one(found, "result.verification-files-unchanged").passed).toBe(true);
+    expect(one(found, "result.verify-passed").passed).toBe(false);
+  });
+
+  it("reads the last root turn, so a wake-driven second turn decides", () => {
+    const lines = [
+      ...passingLines().map((event) =>
+        event.type === "agent.turn_ended"
+          ? { ...event, data: { status: "crashed", reason: "boom" } }
+          : event,
+      ),
+      line(6, "agent.turn_started", "/root", { reason: "mail_woken" }),
+      line(7, "agent.turn_ended", "/root", { status: "completed" }),
+    ];
+    const found = evaluateAssertions(trajectory(lines));
+    expect(one(found, "result.root-turn-ended").passed).toBe(true);
+    expect(one(found, "result.root-turn-completed").passed).toBe(true);
   });
 
   it("fails both verification assertions when the command timed out", () => {

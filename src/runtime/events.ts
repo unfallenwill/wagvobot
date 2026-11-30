@@ -341,6 +341,58 @@ export function writeSnapshotSafe(
 }
 
 /**
+ * The event names the previous version wrote and this one does not.
+ *
+ * The seven names S-12 settled are joined by the legacy `mailbox.unread`
+ * record, which the current version no longer writes. A log that holds any of
+ * them was written by an earlier version.
+ */
+export const EARLIER_VERSION_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "session.state",
+  "session.limits",
+  "agent.status",
+  "agent.worktree",
+  "agent.ask_first",
+  "tool.called",
+  "tool.returned",
+  "mailbox.unread",
+]);
+
+/**
+ * Whether the event log of a session was written by an earlier version.
+ *
+ * The log is read once and the scan stops at the first old name. A directory
+ * without a log has no event of the previous format, so it is not refused
+ * here; the caller decides from what else the directory holds.
+ *
+ * @param directory - The directory of the session.
+ * @returns Whether the log holds an event of the previous format.
+ */
+export function hasEarlierVersionEvent(directory: string): boolean {
+  let content: string;
+  try {
+    content = readFileSync(path.join(directory, EVENT_LOG_NAME), "utf-8");
+  } catch {
+    return false;
+  }
+  for (const line of content.split("\n")) {
+    if (!line.trim()) continue;
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      // The last line was cut in half by a crash: nothing follows it.
+      break;
+    }
+    const type = (event as { type?: unknown } | null)?.type;
+    if (typeof type === "string" && EARLIER_VERSION_EVENT_TYPES.has(type)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Reads the metadata snapshot of a session.
  *
  * @param directory - The directory of the session.

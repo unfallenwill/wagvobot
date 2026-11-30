@@ -119,6 +119,14 @@ export interface RuntimeStateOptions {
    * connection; the daemon passes nothing and the ACP process is used.
    */
   readonly driverFactory?: AgentConnectionFactory;
+  /**
+   * The manager of the worktrees of the sessions, when the caller brings one.
+   *
+   * A replay passes a manager that answers from the recording, so that no git
+   * command runs (design 4.6). Without it the git-backed manager of the
+   * configuration directory is used.
+   */
+  readonly worktrees?: WorktreeManager;
   /** The experiment profile the state runs with, when the caller built one. */
   readonly profile?: Profile;
   /**
@@ -232,6 +240,23 @@ function clockFor(options: RuntimeStateOptions): Clock {
 }
 
 /**
+ * The manager of the worktrees of the sessions of a state.
+ *
+ * A caller that brings its own manager, such as a replay, keeps it; every
+ * other caller gets the git-backed manager of the configuration directory.
+ *
+ * @param options - How the state is set up.
+ * @param configDir - The configuration directory of the state.
+ * @returns The manager the sessions work with.
+ */
+function worktreesFor(
+  options: RuntimeStateOptions,
+  configDir: string,
+): WorktreeManager {
+  return options.worktrees ?? new WorktreeManager(configDir);
+}
+
+/**
  * Builds the resident state of the runtime.
  *
  * @param options - How the state is set up.
@@ -254,7 +279,7 @@ export function createRuntimeState(
   const registry = createRegistry();
   addCustomAgents(registry, config);
   const probeCache = createProbeCache(configDir);
-  const worktrees = new WorktreeManager(configDir);
+  const worktrees = worktreesFor(options, configDir);
   const clock = clockFor(options);
   const random = options.random ?? systemRandom;
   const supportsResume = (kind: string): boolean => {

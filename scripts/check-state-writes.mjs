@@ -28,9 +28,8 @@
  *
  *   a) initializing a root field in a constructor (`this.tree = ...`), which
  *      builds the state rather than rewriting it;
- *   b) the one fold seam: calls to `session.apply(...)`, `this.apply(...)` and
- *      `session.applyLegacyUnread(...)`, and the bodies of the `Session.apply`
- *      and `Session.applyLegacyUnread` methods themselves, which delegate to
+ *   b) the one fold seam: calls to `session.apply(...)` and `this.apply(...)`,
+ *      and the body of the `Session.apply` method itself, which delegates to
  *      the kernel fold; and
  *   c) `src/runtime/kernel/**`, where the fold lives.
  *
@@ -149,7 +148,7 @@ const CLASS_MUTATORS = {
 const MUTATOR_PREFIXES = ["add", "mark", "record", "remove", "set"];
 
 /** The session methods that fold events into the state (the seam). */
-const FOLD_METHODS = ["apply", "applyLegacyUnread"];
+const FOLD_METHODS = ["apply"];
 
 /** The file that declares the one seam. */
 const SEAM_FILE = "src/runtime/session.ts";

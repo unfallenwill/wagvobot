@@ -35,7 +35,8 @@ import type {
   Session,
   WorkspaceGitState,
 } from "../runtime/session.js";
-import { createRuntimeState } from "../runtime/state.js";
+import { createRuntimeState, type RuntimeState } from "../runtime/state.js";
+import { WorktreeManager, type WorktreeInfo } from "../runtime/worktree.js";
 import type {
   AcpEvent,
   AcpEventType,
@@ -223,7 +224,14 @@ export interface ReplayRecording {
  * What one replay needs.
  */
 export interface ReplayOptions {
-  /** The workspace the runtime works in; the recorded one when absent. */
+  /**
+   * The directory the replay works in.
+   *
+   * When it is absent, the replay creates a private temporary directory of
+   * its own and removes it when the replay ends, also when it throws. A
+   * caller that passes one keeps ownership of it, so the replay never
+   * removes it.
+   */
   readonly workspace?: string;
   /**
    * The events the produced trace is compared with.
@@ -232,6 +240,14 @@ export interface ReplayOptions {
    * the original recording here to see the difference.
    */
   readonly expected?: readonly EventRecord[];
+  /**
+   * Called with the directory the replay works in, once it is known.
+   *
+   * A caller that passes `workspace` is told that path; otherwise the replay
+   * tells it the temporary directory it created. The tests use it to watch
+   * the directory that the replay must remove.
+   */
+  readonly onWorkspace?: (workspace: string) => void;
 }
 
 /**
@@ -552,66 +568,118 @@ function freezeAgents(
  * Normalises one event for the comparison.
  *
  * @param event - The event to normalise.
- * @param workspace - The workspace path the replay used.
+ * @param workspace - The workspace path to rewrite.
  * @returns The event as a canonical JSON line.
  */
 export function normaliseEvent(event: EventRecord, workspace: string): string {
-  return JSON.stringify(normaliseValue(event, workspace));
+  return normaliseEventWith(event, orderedWorkspaces([workspace]));
+}
+
+/**
+ * Normalises one event with every path that becomes `<workspace>`.
+ *
+ * @param event - The event to normalise.
+ * @param workspaces - The paths to rewrite, longest first.
+ * @returns The event as a canonical JSON line.
+ */
+function normaliseEventWith(
+  event: EventRecord,
+  workspaces: readonly string[],
+): string {
+  return JSON.stringify(normaliseValue(event, workspaces));
+}
+
+/**
+ * Orders the workspace paths so that a longer path is replaced first.
+ *
+ * A replay's produced trace holds the recorded path in the events it feeds
+ * back and its own path in the events the runtime derives, so both are
+ * rewritten. A shorter path that is a prefix of a longer one is replaced
+ * second, so it cannot cut the longer one short.
+ *
+ * @param workspaces - The paths to rewrite.
+ * @returns The non-empty paths, without duplicates, longest first.
+ */
+function orderedWorkspaces(workspaces: readonly string[]): readonly string[] {
+  return [...new Set(workspaces)]
+    .filter((workspace) => workspace.length > 0)
+    .sort((left, right) => right.length - left.length);
 }
 
 /**
  * Normalises a value, dropping what a replay cannot reproduce.
  *
  * @param value - The value to normalise.
- * @param workspace - The workspace path the replay used.
+ * @param workspaces - The paths to rewrite, longest first.
  * @returns The normalised value.
  */
-function normaliseValue(value: unknown, workspace: string): unknown {
-  if (typeof value === "string") return normalisePath(value, workspace);
+function normaliseValue(
+  value: unknown,
+  workspaces: readonly string[],
+): unknown {
+  if (typeof value === "string") return normalisePath(value, workspaces);
   if (Array.isArray(value)) {
-    return value.map((item) => normaliseValue(item, workspace));
+    return value.map((item) => normaliseValue(item, workspaces));
   }
   if (!isRecord(value)) return value;
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(value).sort()) {
     if (DROPPED_KEYS.has(key)) continue;
-    out[key] = normaliseValue(value[key], workspace);
+    out[key] = normaliseValue(value[key], workspaces);
   }
   return out;
 }
 
 /**
- * Rewrites the workspace path inside a string.
+ * Rewrites the workspace paths inside a string.
  *
  * The recorded opening prompt and the tool titles carry the workspace, so
  * every string is rewritten, not only the field that names it.
  *
  * @param value - The string to rewrite.
- * @param workspace - The workspace path the replay used.
- * @returns The string with `<workspace>` in place of the path.
+ * @param workspaces - The paths to rewrite, longest first.
+ * @returns The string with `<workspace>` in place of each path.
  */
-function normalisePath(value: string, workspace: string): string {
-  if (workspace.length === 0) return value;
-  return value.split(workspace).join("<workspace>");
+function normalisePath(value: string, workspaces: readonly string[]): string {
+  let out = value;
+  for (const workspace of workspaces) {
+    out = out.split(workspace).join("<workspace>");
+  }
+  return out;
 }
 
 /**
  * Compares the replayed trace with the recording, line by line.
  *
+ * The recording and the replay worked in different directories, so each
+ * trace is normalised with the directory it holds. Both become
+ * `<workspace>`, which is what makes the comparison independent of the
+ * machine the recording was made on.
+ *
  * @param expected - The recorded events.
  * @param actual - The events the replay produced.
- * @param workspace - The workspace path the replay used.
+ * @param workspace - The directory the replay worked in.
+ * @param expectedWorkspace - The directory the recording worked in; the
+ *   replay's directory when the recording does not name one.
  * @returns The comparison and the first place it differs.
  */
 export function compareTraces(
   expected: readonly EventRecord[],
   actual: readonly EventRecord[],
   workspace: string,
+  expectedWorkspace = workspace,
 ): ReplayComparison {
+  const expectedPaths = orderedWorkspaces([expectedWorkspace]);
+  // The produced trace holds the recorded path in the events a replay feeds
+  // back and the replay's own path in the events the runtime derives, so
+  // both are rewritten on that side.
+  const actualPaths = orderedWorkspaces([workspace, expectedWorkspace]);
   const expectedLines = expected.map((event) =>
-    normaliseEvent(event, workspace),
+    normaliseEventWith(event, expectedPaths),
   );
-  const actualLines = actual.map((event) => normaliseEvent(event, workspace));
+  const actualLines = actual.map((event) =>
+    normaliseEventWith(event, actualPaths),
+  );
   const first = firstDifference(expected, expectedLines, actual, actualLines);
   return {
     equal: first === undefined,
@@ -1289,6 +1357,214 @@ function recordedGitState(data: Record<string, unknown>): WorkspaceGitState {
 }
 
 /**
+ * Reads the directory the recording worked in.
+ *
+ * A recording that was scrubbed holds the placeholder `<workspace>`, which
+ * replaces nothing and is therefore harmless. A recording that carries no
+ * workspace at all yields undefined, so the caller can fall back to the
+ * directory its own replay used.
+ *
+ * @param recording - The recording to read.
+ * @returns The recorded workspace, or undefined when it holds none.
+ */
+function recordedWorkspaceOf(recording: ReplayRecording): string | undefined {
+  const workspace = recording.session.data.workspace;
+  return typeof workspace === "string" && workspace.length > 0
+    ? workspace
+    : undefined;
+}
+
+/**
+ * A worktree the recording holds, for the replay to hand to the runtime.
+ */
+interface RecordedWorktree {
+  /** Where the worktree lived in the recorded run. */
+  readonly path: string;
+  /** The branch the worktree was on. */
+  readonly branch: string;
+  /** The commit the worktree started from, when the recording holds one. */
+  readonly startCommit?: string;
+  /** The files the worktree handed over, as recorded. */
+  readonly files: readonly string[];
+}
+
+/** A recorded worktree while its handoff is being attached. */
+interface MutableRecordedWorktree {
+  /** Where the worktree lived in the recorded run. */
+  readonly path: string;
+  /** The branch the worktree was on. */
+  readonly branch: string;
+  /** The commit the worktree started from, when it is known. */
+  readonly startCommit?: string;
+  /** The files the worktree handed over. */
+  files: readonly string[];
+}
+
+/**
+ * Reads the worktrees a recording holds.
+ *
+ * A worktree is a side effect. A replay does not create it again: design 4.6
+ * says the recorded effect results are the ones a replay uses. The events
+ * `agent.worktree_changed` and `agent.worktree_handoff` are the recording of
+ * that effect, so the replay hands them to the runtime in place of creating
+ * the worktree with git.
+ *
+ * @param events - The events of the recording, in order.
+ * @returns The worktrees, in the order the recording created them.
+ */
+function recordedWorktreesOf(
+  events: readonly EventRecord[],
+): RecordedWorktree[] {
+  const order: MutableRecordedWorktree[] = [];
+  const byPath = new Map<string, MutableRecordedWorktree>();
+  for (const event of events) {
+    if (event.type === "agent.worktree_changed") {
+      const entry = recordedWorktreeOf(event);
+      if (entry === undefined) continue;
+      order.push(entry);
+      byPath.set(entry.path, entry);
+      continue;
+    }
+    if (event.type !== "agent.worktree_handoff") continue;
+    const path = event.data.path;
+    const entry = typeof path === "string" ? byPath.get(path) : undefined;
+    if (entry) entry.files = recordedFilesOf(event.data.files);
+  }
+  return order;
+}
+
+/**
+ * Builds one worktree from a recorded change event.
+ *
+ * @param event - The recorded `agent.worktree_changed` event.
+ * @returns The worktree, or undefined when the event names no path or branch.
+ */
+function recordedWorktreeOf(
+  event: EventRecord,
+): MutableRecordedWorktree | undefined {
+  const data = event.data;
+  if (typeof data.path !== "string" || typeof data.branch !== "string") {
+    return undefined;
+  }
+  return {
+    path: data.path,
+    branch: data.branch,
+    ...(typeof data.startCommit === "string"
+      ? { startCommit: data.startCommit }
+      : {}),
+    files: [],
+  };
+}
+
+/**
+ * Reads the file list a recorded handoff holds.
+ *
+ * @param files - The recorded `files` value.
+ * @returns The file names, dropping anything that is not a string.
+ */
+function recordedFilesOf(files: unknown): readonly string[] {
+  if (!Array.isArray(files)) return [];
+  return files.filter((file): file is string => typeof file === "string");
+}
+
+/**
+ * The manager of the worktrees of a replay.
+ *
+ * The runtime asks its worktree manager for the worktree of a task. The
+ * replay answers from the recording instead of running git, so a recording
+ * made in a worktree replays without a repository, and the events it derives
+ * carry the paths the recording holds.
+ */
+class RecordedWorktreeManager extends WorktreeManager {
+  /** The worktrees the recording holds, in creation order. */
+  readonly #recorded: readonly RecordedWorktree[];
+  /** The position of the next worktree the runtime asks for. */
+  #next = 0;
+
+  /**
+   * Builds the manager of one replay.
+   *
+   * @param configDir - The configuration directory the replay works in.
+   * @param recorded - The worktrees the recording holds.
+   */
+  constructor(configDir: string, recorded: readonly RecordedWorktree[]) {
+    super(configDir);
+    this.#recorded = recorded;
+  }
+
+  /**
+   * Answers the worktree of a task from the recording.
+   *
+   * @param sessionId - The identifier of the replay session.
+   * @param taskName - The task the worktree belongs to.
+   * @param workspace - The directory the worktree was made from.
+   * @returns The recorded worktree, or a private stand-in when the recording
+   *   holds none.
+   */
+  override async create(
+    sessionId: string,
+    taskName: string,
+    workspace: string,
+  ): Promise<WorktreeInfo> {
+    const recorded = this.#recorded[this.#next];
+    if (recorded === undefined) {
+      return privateWorktree(sessionId, taskName, workspace);
+    }
+    this.#next += 1;
+    return {
+      branch: recorded.branch,
+      path: recorded.path,
+      taskName,
+      sessionId,
+      workspace,
+      ...(recorded.startCommit === undefined
+        ? {}
+        : { startCommit: recorded.startCommit }),
+    };
+  }
+
+  /**
+   * Answers the files a worktree handed over from the recording.
+   *
+   * @param worktree - The worktree whose handoff is asked for.
+   * @returns The recorded file names, or none when the recording holds none.
+   */
+  override async changedSinceStart(worktree: WorktreeInfo): Promise<string[]> {
+    const recorded = this.#recorded.find(
+      (entry) => entry.path === worktree.path,
+    );
+    return [...(recorded?.files ?? [])];
+  }
+}
+
+/**
+ * A worktree for a recording that names none.
+ *
+ * The directory stays inside the replay's own workspace and is never
+ * created: the replayed agents run no process, so nothing needs it. The
+ * event the runtime then records differs from the recording, which is what
+ * the comparison reports; the replay itself does not fail.
+ *
+ * @param sessionId - The identifier of the replay session.
+ * @param taskName - The task the worktree belongs to.
+ * @param workspace - The directory the replay works in.
+ * @returns A worktree of the replay alone.
+ */
+function privateWorktree(
+  sessionId: string,
+  taskName: string,
+  workspace: string,
+): WorktreeInfo {
+  return {
+    branch: `wagvobot/${sessionId}/${taskName}`,
+    path: path.join(workspace, ".wagvobot-replay", taskName),
+    taskName,
+    sessionId,
+    workspace,
+  };
+}
+
+/**
  * Reads the limits the recording holds.
  *
  * @param data - The data of the recorded `session.created`.
@@ -1583,6 +1859,175 @@ async function drivePromptReturned(
 }
 
 /**
+ * The directories one replay works in.
+ */
+interface ReplayEnvironment {
+  /** The configuration directory of the replay. */
+  readonly configDir: string;
+  /** The directory the runtime works in. */
+  readonly workspace: string;
+  /** Whether the workspace belongs to the replay and is removed with it. */
+  readonly temporaryWorkspace: boolean;
+}
+
+/**
+ * Creates the directories of one replay.
+ *
+ * The configuration directory is always the replay's own and is removed when
+ * the replay ends. The workspace is the caller's when it passed one; a
+ * caller that did not gets a fresh directory that is removed too.
+ *
+ * @param options - What the replay was given.
+ * @returns The configuration directory, the workspace and who owns it.
+ * @throws Error when the temporary workspace cannot be created; the
+ *   configuration directory is removed first.
+ */
+function prepareReplay(options: ReplayOptions): ReplayEnvironment {
+  const configDir = mkdtempSync(path.join(os.tmpdir(), "wagvobot-replay-"));
+  if (options.workspace !== undefined) {
+    return {
+      configDir,
+      workspace: options.workspace,
+      temporaryWorkspace: false,
+    };
+  }
+  try {
+    return {
+      configDir,
+      workspace: mkdtempSync(
+        path.join(os.tmpdir(), "wagvobot-replay-workspace-"),
+      ),
+      temporaryWorkspace: true,
+    };
+  } catch (error) {
+    rmSync(configDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/**
+ * Removes the directories of one replay.
+ *
+ * @param environment - The directories to remove.
+ */
+function removeReplay(environment: ReplayEnvironment): void {
+  rmSync(environment.configDir, { recursive: true, force: true });
+  if (environment.temporaryWorkspace) {
+    rmSync(environment.workspace, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Builds the runtime state of one replay.
+ *
+ * The runtime is assembled by `createRuntimeState` as for a live run; only
+ * the manager of the worktrees is the replay's own, because the worktrees of
+ * a replay are the recorded ones and no git command may run.
+ *
+ * @param recording - The recording to replay.
+ * @param configDir - The configuration directory of the replay.
+ * @param handle - The driver and the clock of the replay.
+ * @returns The state the replay works on.
+ */
+function createReplayState(
+  recording: ReplayRecording,
+  configDir: string,
+  handle: ReplayHandle,
+): RuntimeState {
+  return createRuntimeState({
+    configDir,
+    withAgents: true,
+    worktrees: new RecordedWorktreeManager(
+      configDir,
+      recordedWorktreesOf(recording.events),
+    ),
+    driverFactory: handle.factory,
+    permissionPolicy: "unattended",
+    clock: handle.clock,
+    random: fixedRandom(),
+    cleanEnvironment: true,
+  });
+}
+
+/**
+ * Registers the ask-first setting the recording holds.
+ *
+ * @param state - The state the replay works on.
+ * @param recording - The recording to read.
+ * @param input - What the session is created with.
+ */
+function applyRecordedAskFirst(
+  state: RuntimeState,
+  recording: ReplayRecording,
+  input: CreateSessionInput,
+): void {
+  const asked = recordedAskFirst(recording);
+  if (asked === undefined) return;
+  const base = state.registry.get(input.agentKind);
+  if (!base) return;
+  state.registry.addCustom(input.agentKind, { ...base, askFirst: asked });
+}
+
+/**
+ * Checks that the recording and the replay started the root.
+ *
+ * @param session - The session the replay created.
+ * @param recording - The recording to replay.
+ * @throws Error when the root did not start or the recording has no turn for
+ *   it.
+ */
+function assertRootRecording(
+  session: Session,
+  recording: ReplayRecording,
+): void {
+  if (!session.handles.get(ROOT_PATH)) {
+    throw new Error("The replay did not start the root agent.");
+  }
+  if (!recording.agents.some((agent) => agent.path === ROOT_PATH)) {
+    throw new Error("The recording has no turn for the root agent.");
+  }
+}
+
+/**
+ * What one drive of the recorded agents produced.
+ */
+interface ReplayedTrace {
+  /** The events the runtime derived. */
+  readonly produced: readonly EventRecord[];
+  /** How long the drive took, in milliseconds of wall-clock time. */
+  readonly durationMs: number;
+}
+
+/**
+ * Drives the recorded agents in one workspace.
+ *
+ * @param recording - The recording to replay.
+ * @param workspace - The directory the replay works in.
+ * @param configDir - The configuration directory of the replay.
+ * @returns The produced trace and how long it took.
+ * @throws Error when the recording cannot be replayed.
+ */
+async function replayInWorkspace(
+  recording: ReplayRecording,
+  workspace: string,
+  configDir: string,
+): Promise<ReplayedTrace> {
+  const clock = new ReplayClock(Date.parse(recording.session.ts));
+  const handle = createReplayHandle(recording, clock, { controlled: true });
+  const startedMs = Date.now();
+  const state = createReplayState(recording, configDir, handle);
+  const input = sessionInput(recording, workspace);
+  applyRecordedAskFirst(state, recording, input);
+  const session = await state.sessions.create(input);
+  assertRootRecording(session, recording);
+  await driveRecordedAgents(session, recording, handle);
+  return {
+    produced: session.log.readAll(),
+    durationMs: Date.now() - startedMs,
+  };
+}
+
+/**
  * Replays a recording and compares the trace it produces.
  *
  * @param events - The recorded events to feed.
@@ -1595,54 +2040,29 @@ export async function replayRecording(
   options: ReplayOptions = {},
 ): Promise<ReplayResult> {
   const recording = parseReplayRecording(events);
-  const workspace =
-    options.workspace ?? path.join(os.tmpdir(), "wagvobot-replay", "workspace");
-  const configDir = mkdtempSync(path.join(os.tmpdir(), "wagvobot-replay-"));
-  const clock = new ReplayClock(Date.parse(recording.session.ts));
-  const handle = createReplayHandle(recording, clock, { controlled: true });
-  const startedMs = Date.now();
+  const environment = prepareReplay(options);
   try {
-    const state = createRuntimeState({
-      configDir,
-      withAgents: true,
-      permissionPolicy: "unattended",
-      clock,
-      random: fixedRandom(),
-      cleanEnvironment: true,
-      driverFactory: handle.factory,
-    });
-    const input = sessionInput(recording, workspace);
-    const asked = recordedAskFirst(recording);
-    if (asked) {
-      const base = state.registry.get(input.agentKind);
-      if (base)
-        state.registry.addCustom(input.agentKind, { ...base, askFirst: asked });
-    }
-    const session = await state.sessions.create(input);
-    if (!session.handles.get(ROOT_PATH)) {
-      throw new Error("The replay did not start the root agent.");
-    }
-    const rootRecording = recording.agents.find(
-      (agent) => agent.path === ROOT_PATH,
+    options.onWorkspace?.(environment.workspace);
+    const { produced, durationMs } = await replayInWorkspace(
+      recording,
+      environment.workspace,
+      environment.configDir,
     );
-    if (!rootRecording) {
-      throw new Error("The recording has no turn for the root agent.");
-    }
-    await driveRecordedAgents(session, recording, handle);
-    const produced = session.log.readAll();
-    const durationMs = Date.now() - startedMs;
+    const recordedWorkspace =
+      recordedWorkspaceOf(recording) ?? environment.workspace;
     return {
       produced,
       comparison: compareTraces(
         options.expected ?? recording.events,
         produced,
-        workspace,
+        environment.workspace,
+        recordedWorkspace,
       ),
       stateAt: (seq) => reduce(produced.filter((event) => event.seq <= seq)),
       durationMs,
     };
   } finally {
-    rmSync(configDir, { recursive: true, force: true });
+    removeReplay(environment);
   }
 }
 

@@ -127,7 +127,7 @@ describe("the report of an evaluation run", () => {
     expect(report.assertions.passed + report.assertions.failed).toBe(
       report.assertions.results.length,
     );
-    expect(report.assertions.results).toHaveLength(10);
+    expect(report.assertions.results).toHaveLength(11);
     expect(report.metrics.agentToolCalls.builtinSubagentStarts).toBe(0);
     expect(report.metrics.agentToolCalls.runtimeCollaborationCalls).toBe(1);
   });
@@ -168,6 +168,7 @@ describe("the report of an evaluation run", () => {
       exitCode: null,
       skipped: true,
       reason: "the run was interrupted",
+      restored: [],
     });
   });
 
@@ -192,6 +193,7 @@ describe("the report of an evaluation run", () => {
       command: "node",
       args: ["verify.mjs"],
       durationMs: 1000,
+      restored: [],
     });
   });
 });

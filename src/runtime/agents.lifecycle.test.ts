@@ -52,6 +52,26 @@ describe("a turn of an agent", () => {
     await manager.stop(session.id);
   });
 
+  it("announces a settlement once the turn and its effects are over", async () => {
+    const { manager, session } = await sessionWithAgent("");
+    let calls = 0;
+    const statuses: string[] = [];
+    const unsubscribe = session.onSettled(() => {
+      calls += 1;
+      statuses.push(session.tree.get("/root")?.status ?? "missing");
+    });
+    const running = session.handles.get("/root")?.send("hello");
+    // Nothing has settled before the turn ends.
+    expect(calls).toBe(0);
+    await running;
+    expect(calls).toBe(1);
+    expect(statuses).toEqual(["completed"]);
+    unsubscribe();
+    await session.handles.get("/root")?.send("again");
+    expect(calls).toBe(1);
+    await manager.stop(session.id);
+  });
+
   it("holds the concurrency slot for the whole turn", async () => {
     const { manager, session } = await sessionWithAgent("");
     const child = await session.spawn("/root", "child", "do the thing");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { KernelEvent } from "./kernel/event.js";
+import { timeOf, type KernelEvent } from "./kernel/event.js";
 import {
   applyUsageEvent,
   emptyUsage,
@@ -53,7 +53,11 @@ function trackerOf(
   now: () => number = () => 0,
 ): LimitTracker {
   const state = emptyUsage(limits);
-  for (const item of events) applyUsageEvent(state, item);
+  let previousAt: number | undefined;
+  for (const item of events) {
+    applyUsageEvent(state, item, previousAt);
+    previousAt = timeOf(item);
+  }
   return new LimitTracker(limits, now, state);
 }
 
@@ -189,6 +193,70 @@ describe("the active time", () => {
       () => now,
     );
     expect(ended.activeTimeMs).toBe(3000);
+  });
+
+  it("does not charge the time the daemon was down", () => {
+    const start = Date.UTC(2026, 10, 30, 9, 0, 0);
+    const last = start + 5 * 60 * 1000;
+    const restart = start + 9 * 60 * 60 * 1000;
+    const tracker = trackerOf(
+      [
+        turnStarts(1, "/root", start),
+        event(2, "agent.usage", "/root", last, { used: 10, size: 100 }),
+        event(3, "daemon.started", undefined, restart, { recovered: true }),
+      ],
+      DEFAULT_LIMITS,
+      () => restart,
+    );
+    expect(tracker.activeTimeMs).toBe(5 * 60 * 1000);
+    expect(tracker.runningCount).toBe(0);
+  });
+
+  it("leaves the active time of a session with no open turn unchanged", () => {
+    const start = Date.UTC(2026, 10, 30, 9, 0, 0);
+    const ended = start + 3 * 60 * 1000;
+    const restart = start + 9 * 60 * 60 * 1000;
+    const tracker = trackerOf(
+      [
+        turnStarts(1, "/root", start),
+        turnEnds(2, "/root", ended),
+        event(3, "daemon.started", undefined, restart, { recovered: true }),
+      ],
+      DEFAULT_LIMITS,
+      () => restart,
+    );
+    expect(tracker.activeTimeMs).toBe(3 * 60 * 1000);
+  });
+
+  it("does not charge a wait the daemon ended", () => {
+    const start = Date.UTC(2026, 10, 30, 9, 0, 0);
+    const waited = start + 2 * 60 * 1000;
+    const restart = start + 9 * 60 * 60 * 1000;
+    const tracker = trackerOf(
+      [
+        turnStarts(1, "/root", start),
+        event(2, "permission.requested", "/root", waited, { pending: true }),
+        event(3, "daemon.started", undefined, restart, { recovered: true }),
+      ],
+      DEFAULT_LIMITS,
+      () => restart,
+    );
+    expect(tracker.activeTimeMs).toBe(2 * 60 * 1000);
+    expect(tracker.waitingCount).toBe(0);
+  });
+
+  it("ends an open turn at a clean stop", () => {
+    const start = Date.UTC(2026, 10, 30, 9, 0, 0);
+    const stopped = start + 5 * 60 * 1000;
+    const tracker = trackerOf(
+      [
+        turnStarts(1, "/root", start),
+        event(2, "daemon.stopped", undefined, stopped, { reason: "test" }),
+      ],
+      DEFAULT_LIMITS,
+      () => stopped,
+    );
+    expect(tracker.activeTimeMs).toBe(5 * 60 * 1000);
   });
 
   it("does not count the time nobody is working", () => {

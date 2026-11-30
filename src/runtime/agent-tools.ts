@@ -757,7 +757,9 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       }
       const mailbox = context.session.mailbox(context.identity.agentPath);
       await context.session.waitForMail(context.identity.agentPath, asked);
-      const items = mailbox.peek();
+      // The text of an input is the input itself, so a piece that an earlier
+      // input carried is not news: it is neither delivered nor reported again.
+      const items = mailbox.pending();
       if (items.length > 0) {
         const delivered = context.session.log.append(
           "mail.delivered",

@@ -207,16 +207,6 @@ export const EVENT_SCHEMAS = {
       signal: z.union([z.string(), z.null()]).optional(),
     })
     .describe("The process of an agent exited, with what is known about it."),
-  "mailbox.unread": z
-    .object({
-      id: z.unknown().optional(),
-      kind: z.unknown().optional(),
-      payload: z.unknown().optional(),
-      at: z.unknown().optional(),
-    })
-    .describe(
-      "A piece of unread mail was recorded so that it survives a restart.",
-    ),
   "mail.posted": z
     .object({
       recipient: z.string(),

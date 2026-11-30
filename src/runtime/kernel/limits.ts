@@ -433,8 +433,9 @@ export function readReportedUsage(
  * Ends every open turn and wait, at a moment.
  *
  * A daemon that starts again ends the turns of the previous run, and so does
- * one that stops gracefully. The fold applies this to `daemon.started` and
- * `daemon.stopped`, so no turn stays open in the active time across a restart.
+ * one that stops gracefully. The fold applies this to `daemon.stopped` at the
+ * stop's own time and to `daemon.started` at the time of the event before it,
+ * so the time the daemon was down is never charged.
  *
  * @param state - The accounting to change.
  * @param at - When the turns ended, in milliseconds.
@@ -450,13 +451,22 @@ export function endAllTurns(state: UsageState, at: number): void {
  *
  * @param state - The accounting to change.
  * @param event - The event to read.
+ * @param previousAt - When the event before this one was written, in
+ *   milliseconds, when the fold knows it.
  * @returns Whether the event was one of the accounting.
  */
 export function applyUsageEvent(
   state: UsageState,
   event: KernelEvent,
+  previousAt?: number,
 ): boolean {
   const at = timeOf(event);
+  // A daemon that starts again ends what the previous run left open at the
+  // last moment that run recorded, not at the restart: the gap is downtime.
+  if (event.type === "daemon.started") {
+    endAllTurns(state, previousAt ?? at);
+    return true;
+  }
   const handler = USAGE_HANDLERS[event.type];
   if (handler === undefined) return false;
   handler(state, event, at);
@@ -479,7 +489,6 @@ const USAGE_HANDLERS: Readonly<
   "permission.decided": endWaitOf,
   "question.decided": endWaitOf,
   "session.limits_changed": applyLimitsEvent,
-  "daemon.started": endAllAt,
   "daemon.stopped": endAllAt,
 };
 

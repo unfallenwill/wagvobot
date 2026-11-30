@@ -8,9 +8,9 @@
  * unread mail when it starts again. This is the one visible behaviour change
  * of S-5 (A-27).
  *
- * The older `mailbox.unread` event was written once at a graceful stop. The
- * reducer reads it only for a mailbox that has no `mail.posted` event, so a
- * log of the current code is folded from the per-piece records alone.
+ * This version writes only `mail.posted` and `mail.delivered` (FR-C-3); a log
+ * of the previous format, including one that holds `mailbox.unread`, is not
+ * opened (A-41).
  *
  * @file The pure fold of the mailboxes.
  */
@@ -321,32 +321,4 @@ function applyDelivered(state: MailboxesState, event: KernelEvent): void {
   const mailbox = state.get(recipient);
   if (!mailbox) return;
   takeDeliveredMail(mailbox, event);
-}
-
-/**
- * Folds one legacy `mailbox.unread` event into a mailbox.
- *
- * The recovery of a log of before S-5 reads these; a log that records its mail
- * per piece has no need of them, and the reducer skips them for the mailbox
- * that has at least one `mail.posted` event.
- *
- * @param state - The mailboxes to change.
- * @param event - The event to read.
- */
-export function applyLegacyUnread(
-  state: MailboxesState,
-  event: KernelEvent,
-): void {
-  if (event.type !== "mailbox.unread" || event.agent === undefined) return;
-  const kind = kindOf(event.data.kind);
-  if (kind === null) return;
-  receiveMail(state, event.agent, {
-    id: typeof event.data.id === "number" ? event.data.id : 0,
-    kind,
-    payload: event.data.payload,
-    at: typeof event.data.at === "string" ? event.data.at : "",
-    atBoundary: false,
-    wakes: false,
-    read: false,
-  });
 }

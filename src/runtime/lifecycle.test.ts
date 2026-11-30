@@ -470,7 +470,7 @@ describe("continuing a session (FR-S-5, FR-L-8)", () => {
 });
 
 describe("the unread mail across a restart (FR-C-3)", () => {
-  it("records the unread mail and puts it back", async () => {
+  it("keeps the unread mail in the per-piece records and puts it back", async () => {
     const directory = scratch();
     const first = createRuntimeState({ configDir: directory });
     const created = await first.sessions.create({
@@ -496,7 +496,7 @@ describe("the unread mail across a restart (FR-C-3)", () => {
 
     expect(
       created.log.readAll().filter((event) => event.type === "mailbox.unread"),
-    ).toHaveLength(2);
+    ).toHaveLength(0);
 
     const second = createRuntimeState({ configDir: directory });
     const report = recoverState(second);

@@ -28,7 +28,8 @@ import {
   writeAgentRecords,
   type AgentProcessRecord,
 } from "./agent-record.js";
-import { EventLog, readSnapshot } from "./events.js";
+import { EventLog, hasEarlierVersionEvent, readSnapshot } from "./events.js";
+import { timeOf } from "./kernel/event.js";
 import { reduce, seedSnapshot } from "./kernel/reduce.js";
 import type { KernelState } from "./kernel/reduce.js";
 import type { Session } from "./session.js";
@@ -53,6 +54,8 @@ export interface RecoveryReport {
   readonly killed: number;
   /** How many pieces of unread mail the fold put back. */
   readonly restoredMail: number;
+  /** How many sessions were left alone because an earlier version wrote them. */
+  readonly recordedEarlier: number;
 }
 
 /**
@@ -151,6 +154,22 @@ export function cmdlineMatches(
 }
 
 /**
+ * The counts the recovery accumulates while it walks the session directories.
+ */
+interface RecoveryTotals {
+  /** How many sessions were restored from disk. */
+  restored: number;
+  /** How many of them were marked interrupted. */
+  interrupted: number;
+  /** How many leftover agent processes were killed. */
+  killed: number;
+  /** How many pieces of unread mail the fold put back. */
+  restoredMail: number;
+  /** How many earlier-version records were left alone. */
+  recordedEarlier: number;
+}
+
+/**
  * Recovers the sessions of the daemon (FR-L-8, FR-L-9, S-5).
  *
  * @param state - The resident state of the daemon.
@@ -161,48 +180,99 @@ export function recoverState(
   state: RuntimeState,
   guard: ProcessGuard = DEFAULT_PROCESS_GUARD,
 ): RecoveryReport {
-  const directory = state.sessions.directory;
-  const report = { restored: 0, interrupted: 0, killed: 0, restoredMail: 0 };
+  const totals: RecoveryTotals = {
+    restored: 0,
+    interrupted: 0,
+    killed: 0,
+    restoredMail: 0,
+    recordedEarlier: 0,
+  };
   let ids: string[];
   try {
-    ids = readdirSync(directory);
+    ids = readdirSync(state.sessions.directory);
   } catch {
-    return report;
+    return totals;
   }
-  for (const id of ids) {
-    const sessionDir = path.join(directory, id);
-    const snapshot = readSnapshot(sessionDir);
-    if (!snapshot) continue;
-    const log = new EventLog(sessionDir, state.clock);
-    const events = log.readAll();
-    const folded = reduce(events);
-    seedSnapshot(folded, events, snapshot);
-    const metadata = metadataOf(id, folded, snapshot);
-    const limits: Limits = { ...DEFAULT_LIMITS, ...metadata.limits };
-    const session = state.sessions.restore(id, metadata, log, limits, folded);
-    const active = session.metadata.state !== "ended";
-    let restoredMail = 0;
-    if (active) {
-      invalidatePending(session);
-      for (const node of session.tree.list()) {
-        if (!ALIVE_STATUSES.includes(node.status)) continue;
-        session.setAgentStatus(node.path, "interrupted", "daemon_stop");
-      }
-      const started = log.append("daemon.started", undefined, {
-        pid: guard.selfPid,
-        recovered: true,
-      });
-      session.apply(started);
-      session.writeSnapshot();
-      restoredMail = unreadCount(session);
-      report.interrupted += 1;
-    }
-    report.killed += cleanLeftovers(session, log, guard);
-    report.restoredMail += restoredMail;
-    report.restored += 1;
-    log.close();
+  for (const id of ids) recoverDirectory(state, id, guard, totals);
+  return totals;
+}
+
+/**
+ * Recovers one directory of the sessions directory.
+ *
+ * @param state - The resident state of the daemon.
+ * @param id - The name of the directory.
+ * @param guard - How processes are looked at and signalled.
+ * @param totals - The counts to add to.
+ */
+function recoverDirectory(
+  state: RuntimeState,
+  id: string,
+  guard: ProcessGuard,
+  totals: RecoveryTotals,
+): void {
+  const sessionDir = path.join(state.sessions.directory, id);
+  const snapshot = readSnapshot(sessionDir);
+  if (!snapshot) return;
+  // A log of the previous format is neither migrated nor deleted (A-41). It
+  // is not opened at all, so no event of it can be folded or written to.
+  if (hasEarlierVersionEvent(sessionDir)) {
+    totals.recordedEarlier += 1;
+    return;
   }
-  return report;
+  const log = new EventLog(sessionDir, state.clock);
+  const events = log.readAll();
+  const folded = reduce(events);
+  seedSnapshot(folded, events, snapshot);
+  const metadata = metadataOf(id, folded, snapshot);
+  const limits: Limits = { ...DEFAULT_LIMITS, ...metadata.limits };
+  const last = events.at(-1);
+  const lastEventAt = last === undefined ? undefined : timeOf(last);
+  const session = state.sessions.restore(
+    id,
+    metadata,
+    log,
+    limits,
+    folded,
+    lastEventAt,
+  );
+  if (session.metadata.state !== "ended") {
+    resumeInterrupted(session, log, guard);
+    totals.interrupted += 1;
+    totals.restoredMail += unreadCount(session);
+  }
+  totals.killed += cleanLeftovers(session, log, guard);
+  totals.restored += 1;
+  log.close();
+}
+
+/**
+ * Marks a restored session interrupted and ends its previous run's turns.
+ *
+ * The start goes first, so the fold ends the previous run's open turns at the
+ * last event that run recorded rather than at the restart (FR-R-4): the time
+ * the daemon was down is not active time.
+ *
+ * @param session - The restored session.
+ * @param log - Its event log.
+ * @param guard - How processes are looked at and signalled.
+ */
+function resumeInterrupted(
+  session: Session,
+  log: EventLog,
+  guard: ProcessGuard,
+): void {
+  const started = log.append("daemon.started", undefined, {
+    pid: guard.selfPid,
+    recovered: true,
+  });
+  session.apply(started);
+  invalidatePending(session);
+  for (const node of session.tree.list()) {
+    if (!ALIVE_STATUSES.includes(node.status)) continue;
+    session.setAgentStatus(node.path, "interrupted", "daemon_stop");
+  }
+  session.writeSnapshot();
 }
 
 /**

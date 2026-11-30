@@ -118,6 +118,9 @@ export class Mailbox {
   /**
    * How many pieces of mail have not been read.
    *
+   * A piece an input already carried stays unread, because the runtime did not
+   * take it out with `mail.delivered`; it counts here.
+   *
    * @returns The number of pieces of mail waiting.
    */
   get unreadCount(): number {
@@ -125,16 +128,37 @@ export class Mailbox {
   }
 
   /**
+   * The mail that is new to the owner.
+   *
+   * The pieces an earlier input already carried are left out: the owner has
+   * read them, even though they are still unread in the mailbox.
+   *
+   * @returns The pieces that arrived and were not handed over yet.
+   */
+  pending(): MailItem[] {
+    return this.#state.unread.filter((item) => item.prompted !== true);
+  }
+
+  /**
+   * How many pieces of mail are new to the owner.
+   *
+   * @returns The number of pieces that were not handed over yet.
+   */
+  get pendingCount(): number {
+    return this.pending().length;
+  }
+
+  /**
    * Waits for the next piece of mail.
    *
-   * The wait settles as soon as mail is put into the mailbox, so a caller
-   * does not have to poll. It settles at once when there already is unread
-   * mail.
+   * The wait settles as soon as new mail is put into the mailbox, so a caller
+   * does not have to poll. It settles at once when there already is new mail;
+   * mail an input already carried does not settle it.
    *
    * @returns The wait, with the way to stop it.
    */
   waitForArrival(): MailArrival {
-    if (this.#state.unread.length > 0) {
+    if (this.pendingCount > 0) {
       return { promise: Promise.resolve(), cancel: () => undefined };
     }
     let settle!: () => void;
@@ -152,9 +176,13 @@ export class Mailbox {
   }
 
   /**
-   * Wakes every wait that is still waiting.
+   * Wakes every wait that is still waiting, when there is new mail.
+   *
+   * A mailbox that only holds mail an input already carried wakes nobody: the
+   * owner has seen those pieces already.
    */
   notify(): void {
+    if (this.pendingCount === 0) return;
     const waiters = [...this.#waiters];
     this.#waiters.clear();
     for (const waiter of waiters) waiter();
