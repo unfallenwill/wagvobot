@@ -138,6 +138,23 @@ class RecordingPolicy implements CoordinationPolicy {
 }
 
 /**
+ * A policy that allows every address.
+ *
+ * The v1 policy never allows an unknown target, so the runtime tool's own
+ * guard is reached only through this test policy.
+ */
+class AddressEverythingPolicy extends RootTreePolicy {
+  /**
+   * Allows the address.
+   *
+   * @returns The allow decision.
+   */
+  override mayAddress(): PolicyDecision {
+    return { allowed: true };
+  }
+}
+
+/**
  * A session with a room and one spawned child.
  *
  * @param depth - The depth limit the session starts with.
@@ -260,6 +277,16 @@ describe("the decisions of the tools", () => {
     );
     expect(answer?.text).toBe("There is no agent at /root/ghost.");
     expect(policy.calls).toEqual(["mayAddress"]);
+  });
+
+  it("keeps the tool's guard for a target the policy let through", async () => {
+    const { context } = await sessionWithChild();
+    const answer = await findAgentTool("followup_task")?.call(
+      { target: "/root/ghost", message: "hello" },
+      { ...context, policy: new AddressEverythingPolicy() },
+    );
+    expect(answer?.isError).toBe(true);
+    expect(answer?.text).toBe("There is no agent at /root/ghost.");
   });
 
   it("asks the policy before controlling another branch", async () => {
