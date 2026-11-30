@@ -49,7 +49,7 @@ describe("the evaluation runner", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it("runs a task and writes the three files of every run", async () => {
+  it("runs a task and writes the evidence files of every run", async () => {
     const driver = await driverNamed("scripted");
     const summary = await runEval({
       tasksRoot: TASKS_ROOT,
@@ -69,6 +69,29 @@ describe("the evaluation runner", () => {
         true,
       );
       expect(existsSync(path.join(run.directory, "verify.json"))).toBe(true);
+      expect(existsSync(path.join(run.directory, "assertions.json"))).toBe(
+        true,
+      );
+      expect(existsSync(path.join(run.directory, "metrics.json"))).toBe(true);
+      expect(existsSync(path.join(run.directory, "report.json"))).toBe(true);
+      const report = JSON.parse(
+        readFileSync(path.join(run.directory, "report.json"), "utf-8"),
+      ) as {
+        version: number;
+        assertions: { results: unknown[] };
+        metrics: {
+          agentToolCalls: {
+            builtinSubagentStarts: number;
+            runtimeCollaborationCalls: number;
+          };
+        };
+      };
+      expect(report.version).toBe(1);
+      expect(report.metrics.agentToolCalls.builtinSubagentStarts).toBe(0);
+      expect(
+        typeof report.metrics.agentToolCalls.runtimeCollaborationCalls,
+      ).toBe("number");
+      expect(report.assertions.results.length).toBeGreaterThan(0);
       const manifest = JSON.parse(
         readFileSync(path.join(run.directory, "manifest.json"), "utf-8"),
       ) as {

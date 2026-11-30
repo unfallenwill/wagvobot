@@ -30,6 +30,7 @@ import {
   replayRecording,
 } from "./eval/replay.js";
 import { EVAL_HOST, runEval } from "./eval/runner.js";
+import { readReport, REPORT_FILE, type EvalReport } from "./eval/report.js";
 import type { RuntimeState } from "./runtime/state.js";
 import { createRegistry, type AgentRegistry } from "./runtime/acp/registry.js";
 import { createProbeCache, readProbeCache } from "./runtime/probe/cache.js";
@@ -65,6 +66,7 @@ Usage:
   wagvobot sessions             List the sessions and their states.
   wagvobot eval run [options]   Run an evaluation task, unattended, and leave evidence.
   wagvobot eval replay <file>   Replay a recorded trajectory without an agent.
+  wagvobot eval report <runId>  Print the report an evaluation run left behind.
 
 Evaluation options (eval run):
   --task <name>        The task to run, from src/eval/tasks      (required)
@@ -74,6 +76,11 @@ Evaluation options (eval run):
   --driver <name>      codex, scripted or fake-agent             (default codex)
   --profile <file>     An experiment profile to load              (default: the config directory)
   --tasks <dir>        The directory that holds the tasks        (default src/eval/tasks)
+
+Evaluation options (eval report):
+  <runId>              The run to read, a directory under the output root
+  --out <dir>          The output root the run is under           (default <config>/eval)
+  --json               Print the report as JSON rather than as a summary
 
 Options:
   --host <host>        Interface to bind to            (default 127.0.0.1, env WAGVOBOT_HOST)
@@ -521,6 +528,116 @@ export async function runReplayCommand(args: readonly string[]): Promise<void> {
 }
 
 /**
+ * Reads the run id of the `eval report` command.
+ *
+ * The id is the name of a direct child directory of the output root, so it
+ * may not hold a separator or leave the root.
+ *
+ * @param args - The positional arguments of the command line.
+ * @returns The validated run id.
+ * @throws Error when the id is missing or names something outside the root.
+ */
+function reportRunId(args: readonly string[]): string {
+  const runId = args[2];
+  if (typeof runId !== "string" || runId.length === 0) {
+    throw new Error(`The eval report command needs a run id.\n\n${HELP}`);
+  }
+  if (
+    runId === "." ||
+    runId === ".." ||
+    runId.includes("/") ||
+    runId.includes("\\") ||
+    path.isAbsolute(runId)
+  ) {
+    throw new Error(`Invalid run id "${runId}".`);
+  }
+  return runId;
+}
+
+/**
+ * Finds the report file of one run.
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @param runId - The validated run id.
+ * @returns The path of the report file.
+ */
+function reportFile(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+  runId: string,
+): string {
+  const outRoot =
+    typeof flags.out === "string"
+      ? path.resolve(flags.out)
+      : path.join(config.configDir, "eval");
+  return path.join(outRoot, runId, REPORT_FILE);
+}
+
+/**
+ * Prints the report of one run as a short summary.
+ *
+ * @param report - The report to print.
+ */
+function printEvalReport(report: EvalReport): void {
+  const metrics = report.metrics;
+  console.log(
+    `[wagvobot] eval report ${report.runId} (version ${report.version})`,
+  );
+  if (report.manifest !== null) {
+    console.log(
+      `  task: ${report.manifest.task.name} — ${report.manifest.task.title}`,
+    );
+    console.log(`  outcome: ${report.manifest.outcome}`);
+  }
+  const verify =
+    report.verify === null
+      ? "skipped"
+      : report.verify.passed
+        ? "passed"
+        : report.verify.timedOut
+          ? "timed out"
+          : `failed (exit ${String(report.verify.exitCode)})`;
+  console.log(`  verify: ${verify}`);
+  console.log(
+    `  assertions: ${report.assertions.passed} passed, ${report.assertions.failed} failed`,
+  );
+  for (const result of report.assertions.results) {
+    if (!result.passed)
+      console.log(`    ${result.name}: ${result.explanation}`);
+  }
+  console.log(
+    `  D-41: built-in subagent starts ${metrics.agentToolCalls.builtinSubagentStarts}; runtime collaboration tool calls ${metrics.agentToolCalls.runtimeCollaborationCalls}`,
+  );
+  console.log(
+    `  cost: ${metrics.cost.tokens} tokens, ${metrics.cost.cost} cost, ` +
+      `${metrics.cost.wallClockMs} ms wall-clock, ${metrics.cost.activeTimeMs} ms active`,
+  );
+}
+
+/**
+ * Runs the `eval report` command (design FR-E-5, S-10).
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @param args - The positional arguments of the command line.
+ * @throws Error when the run id is invalid or the report cannot be read.
+ */
+export function runEvalReportCommand(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+  args: readonly string[],
+): void {
+  const runId = reportRunId(args);
+  const report = readReport(reportFile(config, flags, runId));
+  if (flags.json === true) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  printEvalReport(report);
+}
+
+/**
  * Reads and validates the options of the `eval run` command.
  *
  * @param config - The configuration the command works with.
@@ -597,6 +714,10 @@ export async function runEvalCommand(
 ): Promise<void> {
   if (args[1] === "replay") {
     await runReplayCommand(args);
+    return;
+  }
+  if (args[1] === "report") {
+    runEvalReportCommand(config, flags, args);
     return;
   }
   const options = evalCommandOptions(config, flags, args);

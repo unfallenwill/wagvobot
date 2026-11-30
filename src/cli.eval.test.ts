@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +14,11 @@ import { driverNamed } from "./eval/drivers.js";
 import { REPLAY_LIMITS } from "./eval/replay.js";
 import { runEval, type EvalRunOptions } from "./eval/runner.js";
 import { projectRoot, resolveConfig } from "./config.js";
-import { runEvalCommand, runReplayCommand } from "./cli.js";
+import {
+  runEvalCommand,
+  runEvalReportCommand,
+  runReplayCommand,
+} from "./cli.js";
 
 vi.mock("./main.js", () => ({
   startHttpServer: vi.fn(),
@@ -206,5 +216,131 @@ describe("the eval command", () => {
     const printed = log.mock.calls.flat().join("\n");
     expect(printed).toContain("differ first at seq 15");
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("the eval report command", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-report-cli-"));
+  });
+
+  afterEach(() => {
+    rmSync(directory, { recursive: true, force: true });
+    process.exitCode = 0;
+    vi.clearAllMocks();
+  });
+
+  /**
+   * Writes a minimal report into the output root.
+   *
+   * @param runId - The run the report belongs to.
+   */
+  function writeSample(runId: string): void {
+    const runDirectory = path.join(directory, runId);
+    mkdirSync(runDirectory, { recursive: true });
+    writeFileSync(
+      path.join(runDirectory, "report.json"),
+      JSON.stringify({
+        version: 1,
+        runId,
+        manifest: {
+          task: { name: "task", title: "Task" },
+          outcome: "completed",
+        },
+        verify: { passed: false, timedOut: false, exitCode: 1 },
+        assertions: {
+          passed: 1,
+          failed: 1,
+          results: [
+            {
+              name: "result.verify-passed",
+              passed: false,
+              explanation:
+                "The verification command did not pass; fix the task's code before trusting this run.",
+            },
+            {
+              name: "result.root-turn-ended",
+              passed: true,
+              explanation: "The root agent ended its turn.",
+            },
+          ],
+        },
+        metrics: {
+          agentToolCalls: {
+            builtinSubagentStarts: 2,
+            runtimeCollaborationCalls: 0,
+          },
+          cost: {
+            tokens: 10,
+            cost: 0.1,
+            wallClockMs: 1000,
+            activeTimeMs: 900,
+          },
+        },
+      }),
+    );
+  }
+
+  it("prints a summary of the report", () => {
+    writeSample("run-1");
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runEvalReportCommand(CONFIG, { out: directory }, [
+      "eval",
+      "report",
+      "run-1",
+    ]);
+    const printed = log.mock.calls.flat().join("\n");
+    expect(printed).toContain("eval report run-1 (version 1)");
+    expect(printed).toContain("verify: failed (exit 1)");
+    expect(printed).toContain("assertions: 1 passed, 1 failed");
+    expect(printed).toContain("result.verify-passed:");
+    expect(printed).toContain(
+      "built-in subagent starts 2; runtime collaboration tool calls 0",
+    );
+  });
+
+  it("prints the report as JSON when asked", () => {
+    writeSample("run-1");
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runEvalReportCommand(CONFIG, { out: directory, json: true }, [
+      "eval",
+      "report",
+      "run-1",
+    ]);
+    const parsed = JSON.parse(log.mock.calls[0]?.[0] as string) as {
+      runId: string;
+      version: number;
+    };
+    expect(parsed.runId).toBe("run-1");
+    expect(parsed.version).toBe(1);
+  });
+
+  it("needs a run id and refuses one that leaves the output root", () => {
+    expect(() => runEvalReportCommand(CONFIG, {}, ["eval", "report"])).toThrow(
+      /needs a run id/,
+    );
+    for (const bad of ["../x", "a/b", ".", "..", "/abs"]) {
+      expect(() =>
+        runEvalReportCommand(CONFIG, {}, ["eval", "report", bad]),
+      ).toThrow(/Invalid run id/);
+    }
+  });
+
+  it("reads from the configured output root by default", () => {
+    expect(() =>
+      runEvalReportCommand(CONFIG, {}, ["eval", "report", "missing"]),
+    ).toThrow(/\/virtual\/config\/eval\/missing\/report\.json/);
+  });
+
+  it("reports a run whose report cannot be read", () => {
+    expect(() =>
+      runEvalReportCommand(CONFIG, { out: directory }, [
+        "eval",
+        "report",
+        "missing",
+      ]),
+    ).toThrow(/cannot be read/);
   });
 });

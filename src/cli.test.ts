@@ -552,7 +552,7 @@ describe("the eval command of the CLI", () => {
 
   it("refuses an eval subcommand it does not know", async () => {
     await expect(
-      runEvalCommand(config, { task: "small-change" }, ["eval", "report"]),
+      runEvalCommand(config, { task: "small-change" }, ["eval", "bogus"]),
     ).rejects.toThrow(/Unknown eval command/);
   });
 

@@ -30,6 +30,7 @@ import {
   type AgentAdapter,
   type AgentKind,
 } from "../runtime/types.js";
+import { verifyEvidence } from "./evidence.js";
 import { gitStatus, prepareFixture } from "./fixture.js";
 import {
   buildManifest,
@@ -37,6 +38,7 @@ import {
   type BuiltinMultiAgentSetting,
   type EvalOutcome,
 } from "./manifest.js";
+import { buildReport, writeReport } from "./report.js";
 import { loadTask, type EvalTask } from "./task.js";
 import { writeTrajectory } from "./trajectory.js";
 import { runVerification, type VerifyResult } from "./verify.js";
@@ -663,6 +665,14 @@ function writeEvidence(directory: string, input: EvidenceInput): void {
   writeManifest(path.join(directory, "manifest.json"), manifest);
   writeTrajectory(path.join(directory, "trajectory.jsonl"), input.events);
   writeVerify(path.join(directory, "verify.json"), input.verify);
+  writeReport(
+    directory,
+    buildReport(input.runId, {
+      events: input.events,
+      manifest,
+      verify: verifyEvidence(input.verify),
+    }),
+  );
 }
 
 /**

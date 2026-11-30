@@ -285,7 +285,10 @@ describe("the isolated evaluation run", () => {
     expect(runs).toHaveLength(1);
     const directory = path.join(configDir, "eval", runs[0] ?? "");
     expect(readdirSync(directory).sort()).toEqual([
+      "assertions.json",
       "manifest.json",
+      "metrics.json",
+      "report.json",
       "trajectory.jsonl",
       "verify.json",
     ]);
