@@ -237,6 +237,22 @@ wagvobot eval report <运行编号> [--json] [--out <输出根>]
 
 `<运行编号>` 是 `<输出根>/<运行编号>` 这个目录的名字，不能带路径分隔符。`--out` 省略时用配置目录下的 `eval/`。`--json` 原样打印报告，否则打印摘要（任务、验证、断言计数、失败的断言、D-41 的并排计数、花费）。
 
+**比较两次运行。**
+
+```bash
+wagvobot eval compare <运行编号甲> <运行编号乙> [--out <输出根>]
+```
+
+`compare` 读两次运行各自的 `report.json`，逐条比较每个断言的通过率，以及每个指标展开到叶子后的取值（按工具名、错误码、agent 名、`byNameOrTitle` 等分组的地图也逐项比较，某一侧没有的条目显示为 `(none)`）。输出只列真正不同的断言和指标；两份报告的内容一致时打印 `no differences`。运行编号和时间戳这类本来就不同的东西不参与比较，所以同一个任务的两次相同轨迹会被认作没有差异。报告缺失或无法解析时给出点名该运行的错误，不会带着半份结果继续。
+
+**时间线。**
+
+```bash
+wagvobot eval timeline <运行编号> [--out <输出根>]
+```
+
+它读取运行目录里的 `trajectory.jsonl`，在同一个目录写出 `timeline.html`。页面按 agent 分泳道，每条泳道列出子 agent 的派生、agent 之间的消息、`wait_agent` 调用和权限决定；页面带标题、图例和 `aria-label`，可以直接在浏览器里离线打开并放大到手机宽度。CSS 全部内联，页面不引用任何 http 或 https 资源，也不加载外部脚本、样式或字体，所以运行目录拷到哪儿都能看。`trajectory.jsonl` 缺失或无法解析时同样给出点名该运行的错误。
+
 **`report.json` 的版本与字段。** `version` 是数字常量，当前为 `1`；`eval report` 读到别的版本会拒绝。字段如下：
 
 - `version`：报告格式的版本，当前是 `1`。
@@ -265,6 +281,33 @@ wagvobot eval report <运行编号> [--json] [--out <输出根>]
 - 界面只在 Claude Code 里验收，V-9 是人工步骤。
 - 权限引擎靠 agent 发出的 tool-call 更新来判断命令；读不出命令的请求会转给用户，而不是猜。
 - 本任务没有提交、推送或改动 git 历史。
+
+## 17. 给来改运行时的 agent
+
+这一节写给接下来改运行时和评估回路的 agent。动手前先读第 13 节的门禁和本节；改完按同一套证据说话，不要用“看起来完成了”代替跑过的结果。
+
+**读报告。**
+
+- `wagvobot eval report <运行编号> [--json]` 打印摘要，`--json` 打印完整报告。报告和指标字段见第 15 节。
+- 先看 `manifest.outcome`、`verify` 和 `assertions.failed`。每条失败的断言有稳定的名字和一句能照着改的说明；先按说明定位，不要先改门禁或放宽期望。
+- 看 `metrics.result` 判断这一跑的结果，再看 `metrics.decomposition`：`spawns`、`distinctChildAgents`、`childrenWithWorktrees`、`rejectedSpawnsByErrorCode` 说明任务有没有真的被拆开、拆给谁、有没有被拒绝。
+- D-41 的并排计数在 `metrics.agentToolCalls` 的最前面：`builtinSubagentStarts` 是 agent 自带子代理的启动数，`runtimeCollaborationCalls` 是运行时协作工具的调用数。两个数一起看，才能区分“任务做完了”和“运行时的协作工具真的被走过了”；`byNameOrTitle` 给出 agent 侧工具调用的明细。
+- 其余指标按设计 4.9 的类别读：交流（`communication`）、协调（`coordination`）、成本（`cost`）、权限（`permission`）、工具（`tools`）。指标是轨迹的纯函数，重读同一份 `report.json` 数字不会变。
+- 要看逐事件的过程，用 `wagvobot eval timeline <运行编号>` 生成 `timeline.html`；要问两次实验差在哪，用 `wagvobot eval compare <运行编号甲> <运行编号乙>`。两者都只读运行目录里的证据。
+
+**改 profile。**
+
+- 常规运行读配置目录里的 `profiles/<名字>.json`；评估运行用 `wagvobot eval run --profile <文件>` 按显式路径加载仓库里的 profile。
+- 可改的字段：`prompts`（`rootOpening`、`childOpening`、`taskWrapper`、`resumeDigest`、`wakeUp`）、`tools.descriptions`（按工具名覆盖说明）、`tools.disable`（隐藏工具），以及 `rules` 和 `coordination`。没写的文本沿用内置默认值。
+- profile 不携带启动命令；`launch`、`argv`、`command` 会被忽略，自定义 agent 的启动命令只从 `config.json` 的 `agents` 读。
+- 每份运行的 `manifest.profile.hash` 和轨迹的 `session.created` 都记着实际生效的 profile 哈希。比较两次运行前先核对这个哈希，否则分不清变的是 profile 还是别的东西。
+
+**重跑。**
+
+- 单任务：`wagvobot eval run --task <名字> --repeat 3 --profile <文件> [--out <目录>]`。`--repeat` 默认 3，`--parallel` 目前只接受 1。
+- 任务在 `src/eval/tasks/<名字>/`：`task.json` 是验证命令、限额、时间盒、无人值守声明和期望，`task.md` 给 root，`fixture/` 是自带的干净仓库。夹具不联网安装，验证命令只用机器上已有的工具；新增任务后先在临时副本里演示“原样失败、正确修复后通过”，再跑真实评估。
+- 测试和本地实验用 `--driver scripted` 或 `--driver fake-agent`，它们不启动真实 Codex；真实 Codex 只在明确授权的评估运行里用。
+- 改完代码先跑 `npm run gate`，再让提交经过仓库钩子。不要为了让自己过关而加忽略项、`.skip` 或覆盖率忽略注释。
 
 ---
 
