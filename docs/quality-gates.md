@@ -23,6 +23,8 @@ hooks in the clone you are working in.
 | Documentation comments | `npm run docs:lint`            | ESLint 10.15.0 + `eslint-plugin-jsdoc` 65.5.7 + `eslint-plugin-tsdoc` 0.5.4 | The seventeen documentation-comment rules                 |
 | Complexity             | `npm run complexity`           | Biome 2.6.9 + oxlint 1.95.0                                                 | Cognitive complexity ≤ 15, cyclomatic complexity ≤ 10     |
 | Dependency direction   | `npm run deps`                 | dependency-cruiser 18.9.0                                                   | The tier rules below                                      |
+| System APIs            | `npm run check:system-apis`    | `scripts/check-system-apis.mjs`                                             | No direct time, timer or random use in the runtime        |
+| State writes           | `npm run check:state-writes`   | `scripts/check-state-writes.mjs`                                            | Event-sourced state changes only in the kernel            |
 | Types                  | `npm run typecheck`            | TypeScript 6.0.3                                                            | The type checker of the project                           |
 | Tests and coverage     | `npm run test:coverage`        | Vitest 5.1.2 + `@vitest/coverage-v8` 5.1.2                                  | The unit tests and the coverage thresholds                |
 | Build                  | `npm run build`                | tsc + Vite 8.4.0                                                            | The server compiles and the UI bundles into one HTML file |
@@ -32,7 +34,8 @@ hooks in the clone you are working in.
 
 ```bash
 npm run format:check && npm run lint && npm run docs:lint && \
-  npm run complexity && npm run deps && npm run typecheck && \
+  npm run complexity && npm run deps && npm run check:system-apis && \
+  npm run check:state-writes && npm run typecheck && \
   npm run test:coverage && npm run build
 ```
 
@@ -40,7 +43,8 @@ The order is cheapest first, so that a formatting mistake is reported before
 the slower gates run.
 
 `tsconfig.build.json` compiles only what the daemon and the CLI need: the
-top-level server files, `src/config.ts`, `src/runtime/**` and `src/server/**`.
+top-level server files, `src/config.ts`, `src/eval/**`, `src/runtime/**` and
+`src/server/**`.
 The UI tier (`src/ui/**`, `src/components/**` and `src/lib/**`) is bundled by
 Vite into `dist/mcp-app.html` instead, and the test-only
 `src/runtime/testing/**` is not part of the build.
@@ -84,6 +88,7 @@ The formatter is Prettier, configured in `prettier.config.mjs`:
 | ------------------------------------- | ----------------------------------------------------------------- |
 | `node_modules/`, `dist/`, `coverage/` | Dependencies and build output                                     |
 | `.claude/`                            | The user's own permission settings, not project source            |
+| `.husky/`                             | The git hooks and husky's generated shims                         |
 | `src/components/ui/`                  | shadcn-generated: re-running `shadcn add` must not produce a diff |
 | `package-lock.json`                   | Machine-generated                                                 |
 | `components.json`                     | shadcn component registry configuration                           |
@@ -118,32 +123,65 @@ every export. It is checked by review.
 
 ## Dependency direction
 
-The code has four tiers, and each tier may only import from the tiers below
-it:
+The code has seven tiers, and each tier may only import from the tiers below
+it (design 4.2):
 
-| Tier    | Files                                                         | May import (first-party)                  |
-| ------- | ------------------------------------------------------------- | ----------------------------------------- |
-| core    | `src/config.ts`                                               | nothing else, only Node builtins          |
-| runtime | `src/runtime/**`                                              | core + the runtime tier                   |
-| server  | `src/cli.ts`, `src/main.ts`, `src/daemon.ts`, `src/server.ts` | core + runtime + the other server modules |
-| ui      | `src/ui/**`, `src/components/**`, `src/lib/**`                | the ui tier only                          |
+| Tier    | Files                                                                          | May import (first-party)                         |
+| ------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
+| kernel  | `src/runtime/kernel/**`                                                        | itself only, and the `zod` package               |
+| ports   | `src/runtime/ports/**`                                                         | itself and the kernel, as type-only imports      |
+| runtime | the rest of `src/runtime/**`                                                   | core, kernel, ports and the runtime tier         |
+| server  | `src/cli.ts`, `src/main.ts`, `src/daemon.ts`, `src/server.ts`, `src/server/**` | core, runtime, eval and the other server modules |
+| ui      | `src/ui/**`, `src/components/**`, `src/lib/**`                                 | the ui tier only                                 |
+| eval    | `src/eval/**`                                                                  | core, kernel, ports and the runtime tier         |
+| core    | `src/config.ts`                                                                | Node builtins only                               |
 
 `src/lib/utils.ts` belongs to the ui tier: it re-exports the `cn` class-name
 helper, which is a browser-side concern.
 
-The rules are enforced by nine `forbidden` rules in `.dependency-cruiser.cjs`:
+The direction is one-way: only the server (CLI) layer may import
+`src/eval/**`; eval may not import server or ui; runtime may not import
+server, ui or eval; ui may not import the kernel, ports, runtime, server,
+eval or core tiers, Node builtins, or the server-only npm packages; core may
+import no npm package and no first-party module; the kernel may import only
+itself and `zod`, and no Node builtin; ports may import only itself and the
+kernel, and only as types.
 
-| Rule                                 | What it forbids                                                                                                                          |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `no-circular`                        | Import cycles under `src/` and `scripts/`                                                                                                |
-| `ui-must-not-import-node-builtins`   | The ui tier importing `node:*`                                                                                                           |
-| `ui-must-not-import-server-modules`  | The ui tier importing `src/cli.ts`, `src/main.ts`, `src/daemon.ts` or `src/server.ts`                                                    |
-| `ui-must-not-import-runtime`         | The ui tier importing `src/runtime/**`                                                                                                   |
-| `ui-must-not-import-server-packages` | The ui tier importing `express`, `cors`, `@modelcontextprotocol/express`, `@modelcontextprotocol/node` or `@modelcontextprotocol/server` |
-| `server-must-not-import-ui`          | The server tier importing the ui tier                                                                                                    |
-| `runtime-must-not-import-server`     | The runtime tier importing `src/cli.ts`, `src/main.ts`, `src/daemon.ts` or `src/server.ts`                                               |
-| `runtime-must-not-import-ui`         | The runtime tier importing the ui tier                                                                                                   |
-| `core-must-not-import-first-party`   | `src/config.ts` importing any other first-party module                                                                                   |
+The rules are enforced by 23 `forbidden` rules in `.dependency-cruiser.cjs`:
+
+| Rule                                               | What it forbids                                                                                                                          |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-circular`                                      | Import cycles under `src/` and `scripts/`                                                                                                |
+| `kernel-must-not-import-node-builtins`             | The kernel importing `node:*` (test files excluded)                                                                                      |
+| `kernel-must-not-import-first-party`               | The kernel importing any first-party module outside itself                                                                               |
+| `kernel-may-import-only-zod-among-packages`        | The kernel importing any npm package other than `zod` (test files excluded)                                                              |
+| `ports-must-not-import-node-builtins`              | The ports tier importing `node:*`                                                                                                        |
+| `ports-must-not-import-first-party-outside-kernel` | The ports tier importing a first-party module other than itself or the kernel                                                            |
+| `ports-must-not-import-packages`                   | The ports tier importing any npm package                                                                                                 |
+| `ports-must-use-type-only-imports`                 | A dependency declared by the ports tier that is not type-only                                                                            |
+| `eval-must-not-import-server`                      | The eval tier importing the server/CLI layer                                                                                             |
+| `eval-must-not-import-ui`                          | The eval tier importing the ui tier                                                                                                      |
+| `only-server-layer-may-import-eval`                | Any layer other than the server/CLI importing `src/eval/**`                                                                              |
+| `ui-must-not-import-node-builtins`                 | The ui tier importing `node:*`                                                                                                           |
+| `ui-must-not-import-server-modules`                | The ui tier importing `src/cli.ts`, `src/main.ts`, `src/daemon.ts` or `src/server.ts`                                                    |
+| `ui-must-not-import-runtime`                       | The ui tier importing `src/runtime/**`                                                                                                   |
+| `ui-must-not-import-eval`                          | The ui tier importing `src/eval/**`                                                                                                      |
+| `ui-must-not-import-core`                          | The ui tier importing `src/config.ts`                                                                                                    |
+| `ui-must-not-import-server-packages`               | The ui tier importing `express`, `cors`, `@modelcontextprotocol/express`, `@modelcontextprotocol/node` or `@modelcontextprotocol/server` |
+| `server-must-not-import-ui`                        | The server tier importing the ui tier                                                                                                    |
+| `runtime-must-not-import-server`                   | The runtime tier importing `src/cli.ts`, `src/main.ts`, `src/daemon.ts`, `src/server.ts` or `src/server/**`                              |
+| `runtime-must-not-import-ui`                       | The runtime tier importing the ui tier                                                                                                   |
+| `runtime-must-not-import-eval`                     | The runtime tier importing `src/eval/**`                                                                                                 |
+| `core-must-not-import-packages`                    | `src/config.ts` importing any npm package                                                                                                |
+| `core-must-not-import-first-party`                 | `src/config.ts` importing any other first-party module                                                                                   |
+
+Two rules need a note. The two kernel rules that mention packages and Node
+builtins exempt `*.test.ts` and `*.test.tsx`, because the kernel tests import
+the test runner and `node:fs` to read the generated event reference.
+`ports-must-use-type-only-imports` is configured, but dependency-cruiser runs
+with `tsPreCompilationDeps: false`, so an import that is only used as a type
+does not enter the graph; the "ports only types" rule is therefore checked by
+review, as design 4.2 says. The ports tier currently imports nothing.
 
 **Why the ui tier is sealed.** The ui tier becomes the single self-contained
 HTML resource. Keeping `node:*` and the server modules out of it is what
@@ -152,20 +190,56 @@ The server tier owns the daemon and the CLI and runs in Node; `core` is the
 shared configuration leaf, so that both the server and the ui can rely on it
 without depending on each other.
 
-**Why there is a runtime tier.** The runtime tier holds the ACP client layer,
-the agent adapters, the agent registry and the scripted agent the tests use.
-It sits between the server tier and the core tier because the daemon talks to
-the agents through it, while it must not know anything about the daemon, the
-CLI or the MCP server: the adapters describe an agent, the client layer speaks
-the protocol, and neither of them needs the server. The server tier may use
-the runtime tier — the `wagvobot agents` command lists the agent kinds — but
-not the other way round.
+**Why there are so many tiers.** The kernel is the pure core — commands, the
+reducer, the event registry and the pure part of decisions — and it uses no
+Node builtin. The ports are the interfaces the kernel and the runtime use for
+effects; they carry types only, so the pure core never reaches a real clock,
+process table or file. The runtime is the only layer that performs side
+effects: it owns the ACP client layer, the agent adapters, worktrees and
+recovery, and it may use Node builtins, but it must not know about the
+daemon, the CLI, the MCP server, the ui or the eval layer. The server tier
+owns the daemon, the CLI and both MCP endpoints, and it is the only layer
+allowed to wire in the eval commands. The eval tier is the experiment
+platform: it may use the runtime and the kernel, but not the server or the
+ui. The ui tier becomes the single self-contained HTML resource, so it may
+import nothing but itself. The core tier is the shared configuration leaf.
 
 The dependency-cruiser configuration deliberately leaves the `parser` option
 unset. dependency-cruiser therefore transpiles the TypeScript sources with the
 project's TypeScript compiler and parses the resulting JavaScript with its
 default `acorn` parser, so the graph holds the runtime dependencies. The
 `tsConfig` option is still read, for the `@/*` path alias.
+
+## Kernel boundary checks
+
+Two checks enforce the kernel boundary (S-3, S-6). Both are plain Node
+scripts, both run in `npm run gate`, and both exit non-zero with the
+offending `file:line` when they find a hit.
+
+### The system-API check
+
+`npm run check:system-apis` runs `scripts/check-system-apis.mjs`. It scans
+`src/runtime/**` except the tests, `src/runtime/probe/**`,
+`src/runtime/testing/**` and `src/runtime/port-defaults/**`, and fails on
+`new Date(`, `Date.now(`, `setTimeout(`, `setInterval(`, `randomUUID(` and
+`randomBytes(`. Time, timers and random numbers enter the runtime only
+through the ports; the real implementations live in
+`src/runtime/port-defaults/`.
+
+### The state-write check
+
+`npm run check:state-writes` runs `scripts/check-state-writes.mjs`. It scans
+`src/**` except the tests, `src/runtime/kernel/**`, `src/runtime/probe/**`
+and `src/runtime/testing/**`, and fails when event-sourced state is changed
+outside the kernel. It tracks the seven roots `tree`, `board`, `tracker`,
+`decisions`, `mailboxes`, `metadata` and `worktrees`, and treats an
+assignment to one of them, a `delete`, or a call of a mutator (`set`,
+`delete`, `push`, `apply`, `post`, `recordUsage`, the other names the state
+classes declare, and any method starting with `record`, `mark`, `set`, `add`
+or `remove`) as a write. Three things are allowed: initializing a root field
+in a constructor, the `Session.apply` and `Session.applyLegacyUnread` seam
+that delegates to the kernel fold, and `src/runtime/kernel/**` itself. No
+production file is exempt.
 
 ## Documentation comments
 
@@ -281,6 +355,9 @@ Excluded, and why:
 | `src/index.css`                 | CSS                                                                                    |
 | `scripts/**`                    | Standalone manual scripts that need a live daemon; they are not part of the unit suite |
 | `**/*.test.ts`, `**/*.test.tsx` | The tests themselves                                                                   |
+
+`node_modules/`, `dist/` and `coverage/` are excluded as well: they are
+dependencies or build output, not first-party source.
 
 ### Thresholds
 
