@@ -25,7 +25,9 @@ import {
 } from "./acp/connection.js";
 import { messageTextOf } from "./acp/events.js";
 import { whitelistedAgentEnvironment } from "./acp/agent-env.js";
-import { AGENT_TOOLS, agentDepth, agentToolsFor } from "./agent-tools.js";
+import { AGENT_TOOLS, agentToolsForAgent } from "./agent-tools.js";
+import { DEFAULT_COORDINATION_POLICY, postTurnEnded } from "./coordination.js";
+import type { CoordinationPolicy } from "./kernel/policy.js";
 import type { EventData, EventKey } from "./kernel/events/registry.js";
 import {
   AGENT_TOKEN_VARIABLE,
@@ -121,6 +123,13 @@ export interface AgentRuntimeOptions {
    * exactly as before.
    */
   readonly driverFactory?: AgentConnectionFactory;
+  /**
+   * The coordination policy the wiring consults.
+   *
+   * It decides the turn-end notice and the tool set; when it is absent the
+   * v1 rules are used.
+   */
+  readonly policy?: CoordinationPolicy;
 }
 
 /**
@@ -365,6 +374,8 @@ export class AgentRuntime {
   readonly #turnTimeoutMs: number;
   /** Builds the connection to an agent. */
   readonly #driverFactory: AgentConnectionFactory;
+  /** The coordination policy of the wiring. */
+  readonly #policy: CoordinationPolicy;
   /** What each agent has streamed in its current turn, by session and path. */
   readonly #replies = new Map<string, ReplyBuffer>();
 
@@ -378,6 +389,7 @@ export class AgentRuntime {
     this.#worktrees = options.worktrees;
     this.#turnTimeoutMs = options.turnTimeoutMs ?? 30 * 60 * 1000;
     this.#driverFactory = options.driverFactory ?? AcpConnection.launch;
+    this.#policy = options.policy ?? DEFAULT_COORDINATION_POLICY;
   }
 
   /**
@@ -631,8 +643,7 @@ export class AgentRuntime {
   ): SystemPrompt {
     const node = session?.tree.get(intent.path);
     const limits = session?.tracker.limits ?? DEFAULT_LIMITS;
-    const depth = agentDepth(session, intent.path);
-    const tools = agentToolsFor(depth, limits.depth)
+    const tools = agentToolsForAgent(session, intent.path, this.#policy)
       .filter((tool) => toolEnabled(this.#state.profile, tool.name))
       .map((tool) => tool.name);
     const root = intent.path === "/root";
@@ -1176,18 +1187,15 @@ export class AgentRuntime {
     handoff?: WorktreeHandoff,
     cause?: number,
   ): void {
-    const node = session.tree.get(path);
-    const parentPath = node?.parent;
-    if (!parentPath) return;
-    const parent = session.tree.get(parentPath);
-    const busy = parent?.status === "running";
-    session.postMail(
-      parentPath,
-      "turn_ended",
-      { agent: path, status, ...(handoff ? { worktree: handoff } : {}) },
-      busy,
-      "child_turn_ended",
-      cause,
+    postTurnEnded(
+      session,
+      {
+        agent: path,
+        status,
+        ...(handoff === undefined ? {} : { worktree: handoff }),
+        ...(cause === undefined ? {} : { cause }),
+      },
+      this.#policy,
     );
   }
 

@@ -16,8 +16,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import {
   AGENT_TOOLS,
-  agentDepth,
-  agentToolsFor,
+  agentToolsForAgent,
   type AgentToolDefinition,
   type AgentToolResult,
 } from "../runtime/agent-tools.js";
@@ -114,13 +113,7 @@ function toolsForRequest(
   if (!identity) return describedTools(state, AGENT_TOOLS);
   const session = state.sessions.get(identity.sessionId);
   if (!session) return describedTools(state, AGENT_TOOLS);
-  return describedTools(
-    state,
-    agentToolsFor(
-      agentDepth(session, identity.agentPath),
-      session.tracker.limits.depth,
-    ),
-  );
+  return describedTools(state, agentToolsForAgent(session, identity.agentPath));
 }
 
 /**
@@ -145,10 +138,7 @@ function instructionsForRequest(
   if (!session) return undefined;
   const node = session.tree.get(identity.agentPath);
   const limits = session.tracker.limits;
-  const tools = agentToolsFor(
-    agentDepth(session, identity.agentPath),
-    limits.depth,
-  )
+  const tools = agentToolsForAgent(session, identity.agentPath)
     .filter((tool) => toolEnabled(state.profile, tool.name))
     .map((tool) => tool.name);
   const root = identity.agentPath === "/root";

@@ -12,6 +12,17 @@
  */
 import { z } from "zod";
 import { BoardError } from "./board.js";
+import {
+  coordinationState,
+  DEFAULT_COORDINATION_POLICY,
+} from "./coordination.js";
+import {
+  DEPTH_LIMITED_TOOL_NAMES,
+  depthOfAgent,
+  isDescendantPath,
+  type CoordinationPolicy,
+  type CoordinationState,
+} from "./kernel/policy.js";
 import type { Session } from "./session.js";
 import { isValidTaskName, type AgentNode } from "./tree.js";
 import type { TokenIdentity } from "./tokens.js";
@@ -39,6 +50,8 @@ export interface AgentToolContext {
   readonly session: Session;
   /** How the adapter recognises the options of the agent. */
   readonly matchPermission: PermissionMatcher;
+  /** The coordination policy the tool consults; the default one otherwise. */
+  readonly policy?: CoordinationPolicy;
 }
 
 /**
@@ -95,7 +108,19 @@ function success(
  * @returns Whether the path is a descendant of the ancestor.
  */
 export function isDescendant(ancestor: string, path: string): boolean {
-  return path.startsWith(`${ancestor}/`);
+  return isDescendantPath(ancestor, path);
+}
+
+/**
+ * The policy a tool consults.
+ *
+ * A context may name its own policy; the default one is the v1 rules.
+ *
+ * @param context - The context of the call.
+ * @returns The policy to consult.
+ */
+function policyOf(context: AgentToolContext): CoordinationPolicy {
+  return context.policy ?? DEFAULT_COORDINATION_POLICY;
 }
 
 /**
@@ -570,9 +595,12 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
         );
       }
       const caller = context.identity.agentPath;
-      const depth = nodeOf(context.session, caller)?.depth ?? 0;
       const limits = context.session.tracker.limits;
-      if (depth >= limits.depth) {
+      const verdict = policyOf(context).maySpawn(
+        coordinationState(context.session),
+        caller,
+      );
+      if (!verdict.allowed) {
         return failure(
           `The tree is at its depth limit of ${limits.depth}; this agent may not spawn another one.`,
         );
@@ -611,14 +639,21 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
         );
       }
       const target = String(args.target ?? "");
-      if (target === "/root") {
-        return failure("The root is the user; a message cannot be sent to it.");
-      }
-      if (!nodeOf(context.session, target)) {
+      const from = context.identity.agentPath;
+      const verdict = policyOf(context).mayAddress(
+        coordinationState(context.session),
+        from,
+        target,
+      );
+      if (!verdict.allowed) {
+        if (verdict.code === "root") {
+          return failure(
+            "The root is the user; a message cannot be sent to it.",
+          );
+        }
         return failure(`There is no agent at ${target}.`);
       }
       const text = String(args.message ?? "");
-      const from = context.identity.agentPath;
       context.session.postMail(
         target,
         "message",
@@ -651,15 +686,23 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
         );
       }
       const target = String(args.target ?? "");
-      if (target === "/root") {
-        return failure("The root is the user; a task cannot be sent to it.");
+      const from = context.identity.agentPath;
+      const verdict = policyOf(context).mayAddress(
+        coordinationState(context.session),
+        from,
+        target,
+      );
+      if (!verdict.allowed) {
+        if (verdict.code === "root") {
+          return failure("The root is the user; a task cannot be sent to it.");
+        }
+        return failure(`There is no agent at ${target}.`);
       }
       const node = nodeOf(context.session, target);
       if (!node) {
         return failure(`There is no agent at ${target}.`);
       }
       const text = String(args.message ?? "");
-      const from = context.identity.agentPath;
       const busy = node.status === "running";
       context.session.postMail(
         target,
@@ -763,13 +806,19 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
     call: async (args, context) => {
       const target = String(args.target ?? "");
       const caller = context.identity.agentPath;
-      if (!isDescendant(caller, target)) {
-        return failure(
-          `You may only close your own descendants; ${target} is not one of them.`,
-        );
+      const verdict = policyOf(context).mayControl(
+        coordinationState(context.session),
+        caller,
+        target,
+      );
+      if (!verdict.allowed) {
+        if (verdict.code === "not_descendant") {
+          return failure(
+            `You may only close your own descendants; ${target} is not one of them.`,
+          );
+        }
+        return failure(`There is no agent at ${target}.`);
       }
-      const node = context.session.tree.get(target);
-      if (!node) return failure(`There is no agent at ${target}.`);
       const handle = context.session.handles.get(target);
       if (handle) {
         await context.session.closeHandle(target, handle);
@@ -794,13 +843,19 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
     call: async (args, context) => {
       const target = String(args.target ?? "");
       const caller = context.identity.agentPath;
-      if (!isDescendant(caller, target)) {
-        return failure(
-          `You may only interrupt your own descendants; ${target} is not one of them.`,
-        );
+      const verdict = policyOf(context).mayControl(
+        coordinationState(context.session),
+        caller,
+        target,
+      );
+      if (!verdict.allowed) {
+        if (verdict.code === "not_descendant") {
+          return failure(
+            `You may only interrupt your own descendants; ${target} is not one of them.`,
+          );
+        }
+        return failure(`There is no agent at ${target}.`);
       }
-      const node = context.session.tree.get(target);
-      if (!node) return failure(`There is no agent at ${target}.`);
       // The agent stays usable: the cancel stops the running turn, not the
       // process, so the handle is kept. A rejected cancel is recorded as
       // `runtime.effect_failed` and does not fail the tool (D-38).
@@ -831,13 +886,10 @@ export function findAgentTool(name: string): AgentToolDefinition | null {
  * The tools an agent at the depth limit does not get (FR-T-3).
  *
  * An agent at the limit cannot have descendants, so the three tools that
- * manage descendants are not offered to it at all.
+ * manage descendants are not offered to it at all. The set is the policy's.
  */
-export const DEPTH_LIMITED_AGENT_TOOLS: ReadonlySet<string> = new Set([
-  "spawn_agent",
-  "close_agent",
-  "interrupt_agent",
-]);
+export const DEPTH_LIMITED_AGENT_TOOLS: ReadonlySet<string> =
+  DEPTH_LIMITED_TOOL_NAMES;
 
 /**
  * The depth of an agent in the tree of its session.
@@ -853,27 +905,62 @@ export function agentDepth(
   session: Session | undefined,
   agentPath: string,
 ): number {
-  const node = session?.tree.get(agentPath);
-  if (node) return node.depth;
-  return Math.max(0, agentPath.split("/").filter(Boolean).length - 1);
+  return depthOfAgent(coordinationState(session).agents, agentPath);
+}
+
+/**
+ * The tools the policy names, in the order of the tool definitions.
+ *
+ * @param names - The names the policy returned.
+ * @returns The definitions of those tools.
+ */
+function toolsOfNames(
+  names: readonly string[],
+): readonly AgentToolDefinition[] {
+  const wanted = new Set(names);
+  return AGENT_TOOLS.filter((tool) => wanted.has(tool.name));
 }
 
 /**
  * The collaboration tools an agent at a depth may use (FR-T-3).
  *
- * An agent below the depth limit gets the whole set. An agent at the limit
- * gets the set without the three tools that manage descendants.
+ * It builds the smallest view of a single agent and asks the policy, so the
+ * rule has one definition.
  *
  * @param depth - The depth of the agent in its session.
  * @param depthLimit - How deep the tree may grow below the root.
+ * @param policy - The policy to consult; the default one by default.
  * @returns The tools the agent may use.
  */
 export function agentToolsFor(
   depth: number,
   depthLimit: number,
+  policy: CoordinationPolicy = DEFAULT_COORDINATION_POLICY,
 ): readonly AgentToolDefinition[] {
-  if (depth < depthLimit) return AGENT_TOOLS;
-  return AGENT_TOOLS.filter(
-    (tool) => !DEPTH_LIMITED_AGENT_TOOLS.has(tool.name),
-  );
+  const state: CoordinationState = {
+    agents: new Map([
+      ["/agent", { path: "/agent", parent: null, status: "running", depth }],
+    ]),
+    depthLimit,
+  };
+  return toolsOfNames(policy.toolsFor(state, "/agent"));
+}
+
+/**
+ * The collaboration tools an agent of a session may use (FR-T-3).
+ *
+ * The state comes from the session's folded tree; the policy decides which
+ * tools the agent is offered.
+ *
+ * @param session - The session the agent belongs to, when there is one.
+ * @param agentPath - The canonical path of the agent.
+ * @param policy - The policy to consult; the default one by default.
+ * @returns The tools the agent may use.
+ */
+export function agentToolsForAgent(
+  session: Session | undefined,
+  agentPath: string,
+  policy: CoordinationPolicy = DEFAULT_COORDINATION_POLICY,
+): readonly AgentToolDefinition[] {
+  return toolsOfNames(policy.toolsFor(coordinationState(session), agentPath));
 }
