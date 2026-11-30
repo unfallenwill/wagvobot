@@ -227,7 +227,37 @@ AC3_WORKSPACE=/path/to/test-repo \
 
 **需要本人做的部分**（运行时测不了）：在 Claude Code 里打开界面，看 agent 树和活动流；直接指挥一个子 agent；中断一次；处理一条转给你的待办；关掉界面再打开，确认接上和补齐；导出 Markdown；记录事件到界面的延迟（NFR-5）。V-9 也在这里核对：界面能否渲染、导出能否下载、全屏按钮能否用。
 
-## 15. 已知限制
+## 15. 评估报告、断言与指标
+
+每次 `wagvobot eval run` 在运行目录里多写三份文件：`report.json`（下面的报告）、`assertions.json`（断言结果）、`metrics.json`（指标）。断言和指标都是轨迹的纯函数：同一份轨迹无论何时重读，数字都一样。
+
+```bash
+wagvobot eval report <运行编号> [--json] [--out <输出根>]
+```
+
+`<运行编号>` 是 `<输出根>/<运行编号>` 这个目录的名字，不能带路径分隔符。`--out` 省略时用配置目录下的 `eval/`。`--json` 原样打印报告，否则打印摘要（任务、验证、断言计数、失败的断言、D-41 的并排计数、花费）。
+
+**`report.json` 的版本与字段。** `version` 是数字常量，当前为 `1`；`eval report` 读到别的版本会拒绝。字段如下：
+
+- `version`：报告格式的版本，当前是 `1`。
+- `runId`：运行编号，也是运行目录的名字。
+- `manifest`：`manifest.json` 的内容（任务、profile 哈希、运行时与 agent 版本、限额、无人值守声明、起止时间、`outcome`、workspace、事件数、验证摘要、期望）。裸轨迹重读时可能为 `null`。
+- `verify`：验证命令的结果：`passed`、`timedOut`、`exitCode`，能拿到时还有 `command`、`args`、`durationMs`；运行被中断、命令没跑时是 `skipped: true` 加 `reason`。
+- `assertions`：`passed`、`failed` 和 `results`。每条是 `{ name, passed, explanation }`；`name` 是稳定的机器可读名，失败时 `explanation` 是一句能照着改的话。固定十条：`result.verify-passed`、`result.verify-not-timed-out`、`result.root-turn-ended`、`result.root-turn-completed`、`decomposition.no-rejected-spawns`、`tools.no-errors`、`permission.no-hard-guard-hits`、`agent.builtin-subagents-not-started`、`agent.runtime-collaboration-used`、`cost.within-token-limit`。
+- `metrics`：下面八组。
+
+**`metrics` 每一组的含义。**
+
+- `result`：`verifyPassed`、`verifyTimedOut`、`rootTurnEnded`（root 写了 `agent.turn_ended`）、`rootTurnCompleted`（状态是 `completed`）、`outcome`（来自清单）。
+- `decomposition`：`spawns` 与 `distinctChildAgents`（`agent.spawned` 里的子 agent，root 不算）、`childrenWithWorktrees`（事件里 `worktree: true`）、`rejectedSpawns` 与 `rejectedSpawnsByErrorCode`（`tool.returned` 里 `tool: "spawn_agent"` 且 `isError: true`）。运行时只在有的错误码时记录它；没有记录的归入 `uncoded`，报告不臆造错误码。
+- `communication`：`agentMessages`（`message.sent`）、`agentBoardPosts`（作者是 agent、`system` 不为 true 的 `board.post_created`）、`mentions`（这些 agent 发帖里 `mentions` 数组的长度之和）、`parentNotifications`（`mail.posted` 且 `kind: "turn_ended"`，即子 agent 的 turn 结束通知）、`wakes`（`mail.woken`）。
+- `coordination`：`waitAgentCalls`（`tool.called` 里 `wait_agent`）、`waitAgentTimeouts`（`wait_agent` 返回且 `result.senders` 为空数组——超时没等到邮件）、`turnsPerAgent`（每个 agent 的 `agent.turn_started` 数，见过的 agent 记 0）、`notificationToWake`（每封 `mail.woken` 的 `cause` 指回 `mail.posted` 的序号，取两者时间戳之差；给出 `count`、`totalMs`、`meanMs`、`maxMs`，点名不到邮件的唤醒不计数）。
+- `cost`：`tokens`、`cost`、`activeTimeMs` 用运行时的同一套纯折叠（`src/runtime/kernel/limits.ts`）计：`agent.usage` 的累计值取增量，活跃时间在最后一个 turn 结束或等待处收口；`wallClockMs` 取清单里的 `durationMs`（没有清单时退化为首尾事件之差）；`context` 是各 agent 最后一次报告的 `used`、`window` 总量和按 agent 的明细。
+- `permission`：`requests`（`permission.requested`）、`autoApprovedByRule`（`decidedBy: "rule"` 且 `option` 非空）、`unattendedApprovals` / `unattendedDenials`（`decidedBy: "unattended policy"`，以 `option` 非空/为空区分）、`hardGuardHits`（`rule: "hard guard"`）。
+- `tools`：`calls`（`tool.called` 按工具名）、`errors`（`tool.returned` 且 `isError: true`，按工具和错误码分层；没有错误码的记为 `uncoded`）、`errorCount`。
+- `agentToolCalls`（D-41）：`builtinSubagentStarts`（agent 自己的子 agent 启动数，按标题 `Start subagent …`）和 `runtimeCollaborationCalls`（`tool.called` 的运行时协作工具调用数）并排放在最前面，后面是 `builtinSubagentCompletions`（`Complete subagent …`）和 `byNameOrTitle`（agent 侧工具调用按 `name` 或 `title` 的计数）。只统计 `agent.tool_call` 里 `sessionUpdate: "tool_call"` 的起始事件，后续的 `tool_call_update` 不重复计数。
+
+## 16. 已知限制
 
 - 只有 Codex 被探测和演练；其余四种只有适配器，没有启动过。
 - V-7 未测得；`wait_agent` 保持保守的默认超时。
