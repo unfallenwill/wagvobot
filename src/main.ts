@@ -145,7 +145,12 @@ export async function startHttpServer(
   app.all(AGENT_PATH, agentEndpointHandler({ state, tokens: state.tokens }));
 
   const httpServer = app.listen(config.port, config.host, () => {
-    console.log(`[wagvobot] MCP server listening on ${config.url}`);
+    // An evaluation run serves the agents only, so its log names that endpoint.
+    console.log(
+      options.hostTools === false
+        ? `[wagvobot] agent server listening on ${endpointUrl(config.host, config.port, AGENT_PATH)}`
+        : `[wagvobot] MCP server listening on ${config.url}`,
+    );
   });
 
   httpServer.on("error", (error: NodeJS.ErrnoException) => {
