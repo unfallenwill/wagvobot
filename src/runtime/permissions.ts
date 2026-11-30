@@ -397,12 +397,15 @@ export function extractCommand(rawInput: unknown): string {
 /**
  * Splits a command line into the commands it chains.
  *
+ * A line break separates commands for the shell as `;` does, so it separates
+ * them here: a command written under a harmless one is judged on its own.
+ *
  * @param command - The command line.
  * @returns The segments of the line.
  */
 export function splitCommand(command: string): string[] {
   return command
-    .split(/\s*(?:&&|\|\||;|\|)\s*/)
+    .split(/\s*(?:&&|\|\||;|\||\r?\n)\s*/)
     .map((segment) => segment.trim())
     .filter((segment) => segment.length > 0);
 }
