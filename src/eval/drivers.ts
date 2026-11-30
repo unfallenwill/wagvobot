@@ -14,8 +14,10 @@ import {
   createAdapter,
   matchPermissionOptions,
 } from "../runtime/acp/adapter.js";
+import { codexAdapter } from "../runtime/acp/adapters/codex.js";
 import type { AgentConnectionFactory } from "../runtime/agents.js";
 import type { AgentAdapter } from "../runtime/types.js";
+import type { BuiltinMultiAgentSetting } from "./manifest.js";
 import type { EvalDriver } from "./runner.js";
 
 /**
@@ -132,6 +134,56 @@ function fakeAgentDriver(): EvalDriver {
 }
 
 /**
+ * The launch setting that carries the evaluation switch to Codex.
+ *
+ * The ACP adapter reads `CODEX_CONFIG` as a JSON object merged into the Codex
+ * session config (README of `@agentclientprotocol/codex-acp`). Its `features`
+ * table is the one `codex features` lists and sets.
+ */
+export const CODEX_CONFIG_VARIABLE = "CODEX_CONFIG";
+
+/**
+ * The setting the evaluation Codex driver applies to the agent's own
+ * multi-agent feature (D-40).
+ *
+ * The `codex features list` probe of 2026-11-30 reported `multi_agent` as
+ * deprecated and on by default; it is the switch the earlier real runs used
+ * when Codex split the work with its own sub-agents. `multi_agent_v2` is a
+ * separate stable switch that is off by default. It is set too, so the
+ * evaluation setting keeps its effect if that default changes, rather than
+ * relying on the default of the moment.
+ */
+export const EVAL_CODEX_BUILTIN_MULTI_AGENT: BuiltinMultiAgentSetting = {
+  disabled: true,
+  mechanism: CODEX_CONFIG_VARIABLE,
+  features: { multi_agent: false, multi_agent_v2: false },
+};
+
+/**
+ * Builds the Codex adapter of an evaluation run.
+ *
+ * It derives from the daily adapter and adds the one launch variable that
+ * switches the agent's own multi-agent feature off (D-40). The daily adapter
+ * is not changed: a regular run keeps Codex's default.
+ *
+ * @returns The Codex adapter with the evaluation setting applied.
+ */
+export function evaluationCodexAdapter(): AgentAdapter {
+  return {
+    ...codexAdapter,
+    launch: {
+      ...codexAdapter.launch,
+      env: {
+        ...codexAdapter.launch.env,
+        [CODEX_CONFIG_VARIABLE]: JSON.stringify({
+          features: EVAL_CODEX_BUILTIN_MULTI_AGENT.features,
+        }),
+      },
+    },
+  };
+}
+
+/**
  * Builds the driver the command line names.
  *
  * @param name - The driver name of the command line.
@@ -142,7 +194,13 @@ export async function driverNamed(name: string): Promise<EvalDriver> {
   if (name === "scripted") return scriptedDriver();
   if (name === "fake-agent") return fakeAgentDriver();
   if (name === "codex") {
-    return { kind: "codex", name: "codex", prompt: "task" };
+    return {
+      kind: "codex",
+      name: "codex",
+      prompt: "task",
+      adapter: evaluationCodexAdapter(),
+      builtinMultiAgent: EVAL_CODEX_BUILTIN_MULTI_AGENT,
+    };
   }
   throw new Error(
     `Unknown eval driver "${name}" (expected codex, scripted or fake-agent).`,

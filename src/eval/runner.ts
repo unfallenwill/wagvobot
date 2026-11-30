@@ -31,7 +31,12 @@ import {
   type AgentKind,
 } from "../runtime/types.js";
 import { gitStatus, prepareFixture } from "./fixture.js";
-import { buildManifest, writeManifest, type EvalOutcome } from "./manifest.js";
+import {
+  buildManifest,
+  writeManifest,
+  type BuiltinMultiAgentSetting,
+  type EvalOutcome,
+} from "./manifest.js";
 import { loadTask, type EvalTask } from "./task.js";
 import { writeTrajectory } from "./trajectory.js";
 import { runVerification, type VerifyResult } from "./verify.js";
@@ -79,6 +84,14 @@ export interface EvalDriver {
   readonly factory?: AgentConnectionFactory;
   /** The adapter to register under the kind, when it is not a built-in. */
   readonly adapter?: AgentAdapter;
+  /**
+   * How the driver set the agent's own multi-agent feature (D-40).
+   *
+   * Present only for a driver whose agent has such a feature; the manifest
+   * then records it under the agent. A driver that leaves it out records
+   * `null`, which says the agent has no built-in multi-agent feature.
+   */
+  readonly builtinMultiAgent?: BuiltinMultiAgentSetting;
   /** Ends whatever the driver started that the session does not own. */
   readonly stop?: () => Promise<void>;
 }
@@ -622,6 +635,7 @@ function writeEvidence(directory: string, input: EvidenceInput): void {
     ...(input.driver.version === undefined
       ? {}
       : { driverVersion: input.driver.version }),
+    builtinMultiAgent: input.driver.builtinMultiAgent,
     limits: input.limits,
     profileHash: input.profileHash,
     startedAt: input.startedAt,

@@ -6,7 +6,9 @@
  * effective experiment profile and the start and end times. The profile hash
  * is the one the run actually used, so a run loaded with an explicit
  * `--profile` and a run on the configuration directory's default are told
- * apart (S-8, FR-K-7).
+ * apart (S-8, FR-K-7). The agent entry also records how the run set the
+ * agent's own multi-agent feature, so a trajectory can be read as the work of
+ * the runtime and not of the agent's sub-agents (D-40).
  *
  * @file The manifest of an evaluation run.
  */
@@ -29,6 +31,24 @@ export const PROFILE_HASH_SOURCE =
  * What one run turned out to be.
  */
 export type EvalOutcome = "completed" | "timedOut" | "aborted" | "failed";
+
+/**
+ * How an evaluation run set an agent's own multi-agent feature (D-40).
+ *
+ * An evaluation run switches the built-in multi-agent feature off, so that the
+ * trajectory shows the collaboration tools of the runtime and not the
+ * sub-agents of the agent. The setting is a property of the agent launch, and
+ * the manifest records it so that a run can answer whether the feature was
+ * off, and how.
+ */
+export interface BuiltinMultiAgentSetting {
+  /** Whether the run switched the agent's own multi-agent feature off. */
+  readonly disabled: boolean;
+  /** The launch setting that carried the switch. */
+  readonly mechanism: string;
+  /** The feature names and the value each was given. */
+  readonly features: Readonly<Record<string, boolean>>;
+}
 
 /**
  * The manifest of one run.
@@ -57,6 +77,13 @@ export interface EvalManifest {
     readonly kind: string;
     readonly driver: string;
     readonly version: string | null;
+    /**
+     * How the run set the agent's own multi-agent feature (D-40).
+     *
+     * `null` when the driver runs an agent that has no such feature: the
+     * scripted and fake-agent drivers are test seams, not real agents.
+     */
+    readonly builtinMultiAgent: BuiltinMultiAgentSetting | null;
   };
   /** The limits the session ran with. */
   readonly limits: Limits;
@@ -152,6 +179,13 @@ export interface ManifestInput {
   readonly driver: string;
   /** The driver version, when the driver names one. */
   readonly driverVersion?: string;
+  /**
+   * How the run set the agent's own multi-agent feature (D-40).
+   *
+   * Absent for a driver whose agent has no such feature; the manifest then
+   * records `null`.
+   */
+  readonly builtinMultiAgent?: BuiltinMultiAgentSetting;
   /** The limits the session ran with. */
   readonly limits: Limits;
   /** The hash of the effective experiment profile (S-8, FR-K-7). */
@@ -214,6 +248,7 @@ export function buildManifest(input: ManifestInput): EvalManifest {
       kind: input.agentKind,
       driver: input.driver,
       version: agentVersion,
+      builtinMultiAgent: input.builtinMultiAgent ?? null,
     },
     limits: input.limits,
     unattended: input.task.unattended,

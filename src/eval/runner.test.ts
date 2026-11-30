@@ -74,11 +74,13 @@ describe("the evaluation runner", () => {
       ) as {
         outcome: string;
         profile: { hash: string };
+        agent: { builtinMultiAgent: unknown };
         workspace: { commit: string; statusBefore: string };
         verify: { passed: boolean };
       };
       expect(manifest.outcome).toBe("completed");
       expect(manifest.profile.hash).toBe(profileHash(DEFAULT_PROFILE));
+      expect(manifest.agent.builtinMultiAgent).toBeNull();
       expect(manifest.workspace.statusBefore).toBe("");
       expect(manifest.verify.passed).toBe(false);
       commits.add(manifest.workspace.commit);

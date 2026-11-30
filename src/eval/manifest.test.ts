@@ -78,6 +78,7 @@ describe("the manifest of a run", () => {
       kind: "scripted",
       driver: "scripted",
       version: "9.9.9",
+      builtinMultiAgent: null,
     });
     expect(manifest.limits.concurrency).toBe(task.limits.concurrency);
     expect(manifest.unattended).toEqual(task.unattended);
@@ -125,6 +126,34 @@ describe("the manifest of a run", () => {
     expect(
       agentVersionOf([event("agent.started", { agentInfo: { name: "x" } })]),
     ).toBeNull();
+  });
+
+  it("records how the run set the agent's own multi-agent feature", () => {
+    const manifest = buildManifest({
+      runId: "run-codex",
+      task,
+      agentKind: "codex",
+      driver: "codex",
+      builtinMultiAgent: {
+        disabled: true,
+        mechanism: "CODEX_CONFIG",
+        features: { multi_agent: false, multi_agent_v2: false },
+      },
+      limits: DEFAULT_LIMITS,
+      profileHash: PROFILE_HASH,
+      startedAt: "a",
+      endedAt: "b",
+      durationMs: 1,
+      outcome: "completed",
+      workspace: { commit: "abc", statusBefore: "", statusAfter: "" },
+      events: [],
+      verify: null,
+    });
+    expect(manifest.agent.builtinMultiAgent).toEqual({
+      disabled: true,
+      mechanism: "CODEX_CONFIG",
+      features: { multi_agent: false, multi_agent_v2: false },
+    });
   });
 
   it("writes the manifest as JSON", () => {
