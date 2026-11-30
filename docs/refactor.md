@@ -1,7 +1,7 @@
 # WagvoBot 运行时重构设计
 
-> **状态**：评审的问题已全部回答（2026-11-29）。实施已委派：从 S-0 起，在
-> `refactor-kernel` 分支上进行。
+> **状态**：评审的问题已全部回答（2026-11-29）。S-0 到 S-12 已在
+> `refactor-kernel` 分支上实现并逐步验收；合并与推送由你决定。
 > **日期**：2026-11-29。
 > **来源**：同日的重构访谈，三轮、12 个问题。每条决定出自哪一问，见附录 A；
 > 评审和实现期间你追加的决定也记在那里。
@@ -541,6 +541,19 @@ S-2 新增的事件：
 
 `mail.woken` 是例外：S-2 先把它登记进去，S-9 补全唤醒之后才有生产者
 【决定 D-35】。
+
+事件的名字在 S-12 一次定稿【设定 A-40】。本文件用的是设计时的名字，其中七处
+已经改了；以 `docs/events.md` 为准，那里有新旧对照和每条的理由。
+
+| 设计时            | 现在                      |
+| ----------------- | ------------------------- |
+| `session.state`   | `session.state_changed`   |
+| `session.limits`  | `session.limits_changed`  |
+| `agent.status`    | `agent.status_changed`    |
+| `agent.worktree`  | `agent.worktree_changed`  |
+| `agent.ask_first` | `agent.ask_first_applied` |
+| `tool.called`     | `runtime.tool_called`     |
+| `tool.returned`   | `runtime.tool_returned`   |
 
 改完之后，旧格式的会话记录打不开。它们不迁移，也不删除，新版本不再
 列出它们【设定 A-41】。默认的配置目录里现在没有会话记录，所以这一条
