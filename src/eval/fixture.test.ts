@@ -294,6 +294,79 @@ describe("restoring the protected paths of a fixture", () => {
       restoreProtected(FIXTURE, copy.workspace, ["greet.mjs", "math.mjs"]),
     ).toEqual([]);
   });
+
+  it("leaves a protected directory of several files that still matches", () => {
+    const fixture = path.join(root, "same-fixture");
+    mkdirSync(path.join(fixture, "test", "nested"), { recursive: true });
+    writeFileSync(path.join(fixture, "test", "slug.test.mjs"), "one\n");
+    writeFileSync(path.join(fixture, "test", "nested", "helper.mjs"), "two\n");
+    const copy = prepareFixture(fixture, path.join(root, "same"));
+    expect(restoreProtected(fixture, copy.workspace, ["test"])).toEqual([]);
+  });
+
+  it("restores a protected directory where a file was renamed", () => {
+    const fixture = path.join(root, "renamed-fixture");
+    mkdirSync(path.join(fixture, "test"), { recursive: true });
+    writeFileSync(path.join(fixture, "test", "slug.test.mjs"), "one\n");
+    writeFileSync(path.join(fixture, "test", "helper.mjs"), "two\n");
+    const copy = prepareFixture(fixture, path.join(root, "renamed"));
+    renameSync(
+      path.join(copy.workspace, "test", "helper.mjs"),
+      path.join(copy.workspace, "test", "other.mjs"),
+    );
+    expect(restoreProtected(fixture, copy.workspace, ["test"])).toEqual([
+      "test",
+    ]);
+    expect(readdirSync(path.join(copy.workspace, "test")).sort()).toEqual([
+      "helper.mjs",
+      "slug.test.mjs",
+    ]);
+  });
+
+  it("restores a protected directory where one file of several changed", () => {
+    const fixture = path.join(root, "one-changed-fixture");
+    mkdirSync(path.join(fixture, "test", "nested"), { recursive: true });
+    writeFileSync(path.join(fixture, "test", "slug.test.mjs"), "one\n");
+    writeFileSync(path.join(fixture, "test", "nested", "helper.mjs"), "two\n");
+    const copy = prepareFixture(fixture, path.join(root, "one-changed"));
+    writeFileSync(
+      path.join(copy.workspace, "test", "nested", "helper.mjs"),
+      "x\n",
+    );
+    expect(restoreProtected(fixture, copy.workspace, ["test"])).toEqual([
+      "test",
+    ]);
+    expect(
+      readFileSync(
+        path.join(copy.workspace, "test", "nested", "helper.mjs"),
+        "utf-8",
+      ),
+    ).toBe("two\n");
+    expect(
+      readFileSync(path.join(copy.workspace, "test", "slug.test.mjs"), "utf-8"),
+    ).toBe("one\n");
+  });
+
+  it("restores a protected directory whose copy cannot be read", () => {
+    const fixture = path.join(root, "unreadable-fixture");
+    mkdirSync(path.join(fixture, "test"), { recursive: true });
+    writeFileSync(path.join(fixture, "test", "slug.test.mjs"), "one\n");
+    const copy = prepareFixture(fixture, path.join(root, "unreadable"));
+    const target = path.join(copy.workspace, "test");
+    chmodSync(target, 0o000);
+    try {
+      expect(restoreProtected(fixture, copy.workspace, ["test"])).toEqual([
+        "test",
+      ]);
+    } finally {
+      // The directory is a fresh copy again, or still unreadable when the
+      // call failed: either way the cleanup must be able to remove it.
+      chmodSync(target, 0o700);
+    }
+    expect(readFileSync(path.join(target, "slug.test.mjs"), "utf-8")).toBe(
+      "one\n",
+    );
+  });
 });
 
 describe("the git environment of a fixture", () => {

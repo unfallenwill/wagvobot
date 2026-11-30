@@ -176,4 +176,89 @@ describe("the service of an evaluation run", () => {
       exit.mockRestore();
     }
   });
+
+  it("starts through the function the runner calls and serves /agent only", async () => {
+    const probe = createServer();
+    const port = await new Promise<number>((resolve) => {
+      probe.listen(0, "127.0.0.1", () => {
+        const address = probe.address() as AddressInfo;
+        probe.close(() => resolve(address.port));
+      });
+    });
+    const ownConfigDir = mkdtempSync(
+      path.join(os.tmpdir(), "wagvobot-eval-listen-"),
+    );
+    const ownState = createRuntimeState({ configDir: ownConfigDir });
+    const service = await startEvalService(
+      {
+        host: "127.0.0.1",
+        port,
+        path: "/mcp",
+        configDir: ownConfigDir,
+        url: `http://127.0.0.1:${String(port)}/mcp`,
+      },
+      ownState,
+    );
+    try {
+      expect(service.port).toBe(port);
+      const base = `http://127.0.0.1:${String(port)}`;
+      const host = await fetch(`${base}/mcp`, { method: "POST" });
+      expect(host.status).toBe(404);
+      const agent = await fetch(`${base}/agent`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "list_agents", arguments: {} },
+        }),
+      });
+      // The endpoint is there and refuses a call without a token.
+      expect(agent.status).not.toBe(404);
+    } finally {
+      await service.close();
+      await ownState.sessions
+        .shutdownAll({ timeoutMs: 1_000 })
+        .catch(() => undefined);
+      rmSync(ownConfigDir, { recursive: true, force: true });
+    }
+  });
+
+  it("only logs an error that comes after the server started", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ownConfigDir = mkdtempSync(
+      path.join(os.tmpdir(), "wagvobot-eval-late-"),
+    );
+    const ownState = createRuntimeState({ configDir: ownConfigDir });
+    try {
+      server = await startHttpServer(
+        {
+          host: "127.0.0.1",
+          port: 0,
+          path: "/mcp",
+          configDir: ownConfigDir,
+          url: "http://127.0.0.1:0/mcp",
+        },
+        {
+          state: ownState,
+          signals: false,
+          hostTools: false,
+          serverError: "reject",
+        },
+      );
+      expect(server.listening).toBe(true);
+      server.emit("error", new Error("late failure"));
+      expect(error).toHaveBeenCalledWith(
+        "[wagvobot] HTTP server error: late failure",
+      );
+      expect(server.listening).toBe(true);
+    } finally {
+      await ownState.sessions
+        .shutdownAll({ timeoutMs: 1_000 })
+        .catch(() => undefined);
+      rmSync(ownConfigDir, { recursive: true, force: true });
+      error.mockRestore();
+    }
+  });
 });

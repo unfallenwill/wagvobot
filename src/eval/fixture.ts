@@ -15,6 +15,7 @@
  */
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -381,6 +382,22 @@ function sameDirectory(source: string, target: string): boolean {
 }
 
 /**
+ * Makes a path the runner's own again before it is removed.
+ *
+ * The workspace belongs to the run, but the agent may have left a directory
+ * it cannot enter, and such a directory cannot be removed as it is.
+ *
+ * @param target - The path about to be removed.
+ */
+function makeRemovable(target: string): void {
+  try {
+    chmodSync(target, 0o700);
+  } catch {
+    // There is nothing to open: the path is gone, or it is not this user's.
+  }
+}
+
+/**
  * Restores the paths the verification depends on in a workspace.
  *
  * A path that differs from the fixture is removed and copied again, so that a
@@ -403,6 +420,7 @@ export function restoreProtected(
     const source = path.resolve(fixtureDir, relative);
     const target = path.resolve(workspace, relative);
     if (sameEntry(source, target)) continue;
+    makeRemovable(target);
     rmSync(target, { recursive: true, force: true });
     mkdirSync(path.dirname(target), { recursive: true });
     cpSync(source, target, { recursive: true, force: true });
