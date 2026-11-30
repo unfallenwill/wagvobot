@@ -327,15 +327,17 @@ done
 
 每次 `run` 在 `$BASELINE_OUT` 下留下一个运行目录，里面有 `manifest.json`、`trajectory.jsonl`、`verify.json`、`report.json`、`assertions.json` 和 `metrics.json`。用 `wagvobot eval report <运行编号> --out "$BASELINE_OUT"` 读摘要；原始证据留在 `$BASELINE_OUT`，不进仓库。
 
-下面的结果表只由 S-12c 的基线评估填写，本步骤不预填任何数字：
+S-12c 的基线评估结果如下（每个任务 3 次，全部为默认 profile、`--driver codex`、`--parallel 1`）。时长是 `manifest.durationMs`，按 r01/r02/r03 的顺序列出：
 
-| 任务                  | 通过/总数 | 主要指标 |
-| --------------------- | --------- | -------- |
-| `failing-test`        | 待 S-12c  | 待 S-12c |
-| `small-change`        | 待 S-12c  | 待 S-12c |
-| `parallel-spawn`      | 待 S-12c  | 待 S-12c |
-| `interface-change`    | 待 S-12c  | 待 S-12c |
-| `two-unrelated-edits` | 待 S-12c  | 待 S-12c |
+| 任务                  | 通过/总数 | 主要指标                                                                                                                                                                                             |
+| --------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `failing-test`        | 3/3       | 时长 35.9/27.2/21.3 s；verify 3/3；tokens 24.6k/23.8k/23.8k；运行时协作工具调用 0；内置子代理启动 0；断言 9/10（`agent.runtime-collaboration-used` 失败）                                            |
+| `small-change`        | 3/3       | 时长 18.5/34.1/39.1 s；verify 3/3；tokens 22.3k/23.0k/22.6k；运行时协作工具调用 0；内置子代理启动 0；断言 9/10（`agent.runtime-collaboration-used` 失败）                                            |
+| `parallel-spawn`      | 3/3       | 时长 58.9/52.4/56.6 s；verify 3/3；tokens 23.8k/24.8k/23.5k；运行时协作工具调用 0；内置子代理启动 2/2/2；断言 8/10（`agent.builtin-subagents-not-started`、`agent.runtime-collaboration-used` 失败） |
+| `interface-change`    | 3/3       | 时长 36.7/38.4/30.8 s；verify 3/3；tokens 24.0k/23.2k/23.8k；运行时协作工具调用 0；内置子代理启动 0；断言 9/10（`agent.runtime-collaboration-used` 失败）                                            |
+| `two-unrelated-edits` | 3/3       | 时长 23.4/27.8/29.6 s；verify 3/3；tokens 23.1k/22.9k/23.0k；运行时协作工具调用 0；内置子代理启动 0；断言 9/10（`agent.runtime-collaboration-used` 失败）                                            |
+
+表中的「通过」指 `manifest.outcome` 为 `completed` 且 `verify.passed` 为 true，15 次运行全部满足。断言（`assertions.json`）另算：12 次为 9/10，`parallel-spawn` 的 3 次为 8/10。每次都有 `agent.runtime-collaboration-used` 失败，因为真实的 Codex 一次也没有调用运行时的协作工具（V-13）；`parallel-spawn` 的 3 次还失败 `agent.builtin-subagents-not-started`，因为 Codex 用了自带的子代理，即使评估驱动设置了 `CODEX_CONFIG` 的 `multi_agent=false`（D-40、FR-E-2 记录的 Codex 0.172.0 行为）。这是测量结果，不是任务失败；默认 profile 下运行时的协作工具尚未被走过。五次命令的墙钟合计约 10 分 21 秒（1m42.4s、1m52.3s、3m3.8s、2m4.4s、1m38.3s），原始证据留在 `$BASELINE_OUT`，不进仓库。
 
 ## 16. 已知限制
 
