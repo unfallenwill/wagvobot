@@ -2,13 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentRuntime } from "./agents.js";
-import { matchPermissionOptions } from "./acp/adapter.js";
-import { SessionManager } from "./session.js";
-import { createRuntimeState } from "./state.js";
-import { WorktreeManager } from "./worktree.js";
-import { projectRoot } from "../config.js";
-import type { AgentAdapter } from "./types.js";
+import type { SessionManager } from "./session.js";
+import { createScriptedState } from "./testing/scripted-runtime.js";
 
 const directories: string[] = [];
 
@@ -17,30 +12,6 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-/**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @param mode - The behaviour of the scripted agent.
- * @returns A stand-in for a real agent, driven by the mode.
- */
-function fakeAdapter(mode: string): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-        ...(mode ? [mode] : []),
-      ],
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
 
 /**
  * A session with a scripted agent behind it.
@@ -54,14 +25,11 @@ async function sessionWithAgent(mode: string): Promise<{
 }> {
   const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-turn-"));
   directories.push(directory);
-  const state = createRuntimeState({ configDir: directory });
-  state.registry.addCustom("codex", fakeAdapter(mode));
-  const runtime = new AgentRuntime({
-    state,
-    worktrees: new WorktreeManager(directory),
+  const { state } = createScriptedState({
+    configDir: directory,
+    ...(mode ? { mode } : {}),
   });
   const manager = state.sessions;
-  manager.setStarter(runtime.starter());
   const session = await manager.create({
     agentKind: "codex",
     workspace: directory,
@@ -80,7 +48,27 @@ describe("a turn of an agent", () => {
     expect(session.tree.get(child.path)?.status).toBe("completed");
     const events = session.log.readAll().map((event) => event.type);
     expect(events).toContain("agent.turn_ended");
-    expect(events).toContain("agent.status");
+    expect(events).toContain("agent.status_changed");
+    await manager.stop(session.id);
+  });
+
+  it("announces a settlement once the turn and its effects are over", async () => {
+    const { manager, session } = await sessionWithAgent("");
+    let calls = 0;
+    const statuses: string[] = [];
+    const unsubscribe = session.onSettled(() => {
+      calls += 1;
+      statuses.push(session.tree.get("/root")?.status ?? "missing");
+    });
+    const running = session.handles.get("/root")?.send("hello");
+    // Nothing has settled before the turn ends.
+    expect(calls).toBe(0);
+    await running;
+    expect(calls).toBe(1);
+    expect(statuses).toEqual(["completed"]);
+    unsubscribe();
+    await session.handles.get("/root")?.send("again");
+    expect(calls).toBe(1);
     await manager.stop(session.id);
   });
 
@@ -92,7 +80,9 @@ describe("a turn of an agent", () => {
     const running = handle?.send("hello");
     expect(session.tracker.runningCount).toBe(1);
     await running;
-    expect(session.tracker.runningCount).toBe(0);
+    // The slot of the child is free again; a wake of the idle root may hold
+    // one of its own (FR-K-10.1), so the child is what this test pins.
+    expect(session.tracker.state.running.has(child.path)).toBe(false);
     await manager.stop(session.id);
   });
 
@@ -110,7 +100,11 @@ describe("a turn of an agent", () => {
     await vi.waitFor(() => {
       expect(session.tree.get(child.path)?.status).toBe("completed");
     });
-    session.tracker.setLimits({ turnTimeoutMs: 100 });
+    session.apply(
+      session.log.append("session.limits_changed", undefined, {
+        limits: { ...session.tracker.limits, turnTimeoutMs: 100 },
+      }),
+    );
     await session.handles.get(child.path)?.send("@stall");
     expect(session.tree.get(child.path)?.status).toBe("interrupted");
     await manager.stop(session.id);
@@ -129,6 +123,34 @@ describe("a turn of an agent", () => {
     expect(
       runtimeThreads.some((thread) => thread.preview.includes("crashed")),
     ).toBe(true);
+    await manager.stop(session.id);
+  });
+
+  it("records why a prompt that failed returned", async () => {
+    const { manager, session } = await sessionWithAgent("");
+    const child = await session.spawn("/root", "child", "do the thing");
+    if (!("path" in child)) return;
+    await vi.waitFor(() => {
+      expect(session.tree.get(child.path)?.status).toBe("completed");
+    });
+    await session.handles.get(child.path)?.send("@crash");
+    const returned = session.log
+      .readAll()
+      .filter(
+        (event) =>
+          event.type === "agent.prompt.returned" && event.agent === child.path,
+      )
+      .at(-1);
+    expect(returned?.data).toMatchObject({
+      reason: "process_exited",
+      status: "crashed",
+    });
+    const exited = session.log
+      .readAll()
+      .find(
+        (event) => event.type === "agent.exited" && event.agent === child.path,
+      );
+    expect(exited?.data).toMatchObject({ reason: "the process exited" });
     await manager.stop(session.id);
   });
 

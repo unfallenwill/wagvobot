@@ -113,6 +113,17 @@ describe("the commands of a line", () => {
     expect(splitCommand("a && b || c ; d")).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("splits a line on a line break, which the shell runs as two commands", () => {
+    expect(splitCommand("cat notes.txt\nrm -rf /etc")).toEqual([
+      "cat notes.txt",
+      "rm -rf /etc",
+    ]);
+    expect(splitCommand("cat notes.txt\r\nls")).toEqual([
+      "cat notes.txt",
+      "ls",
+    ]);
+  });
+
   it("matches a rule by its leading tokens", () => {
     expect(matchesRule("sudo ls -la", "sudo")).toBe(true);
     expect(matchesRule("ls -la", "sudo")).toBe(false);
@@ -294,6 +305,30 @@ describe("the hard guards", () => {
       expect(outcome.rule).toBe("hard guard");
     });
   }
+
+  it("sees a guarded command through a wrapper", () => {
+    const scope = scratch();
+    for (const command of [
+      "env sudo -n sh -c 'id'",
+      "env poweroff",
+      "nohup reboot",
+      "xargs sudo id",
+    ]) {
+      const outcome = judgePermission(request(command), context(scope));
+      expect(outcome.approved, command).toBe(false);
+      expect(outcome.rule, command).toBe("hard guard");
+    }
+  });
+
+  it("keeps a wrapped command that is not guarded", () => {
+    const scope = scratch();
+    const outcome = judgePermission(
+      request("env cat notes.txt"),
+      context(scope),
+    );
+    expect(outcome.approved).toBe(true);
+    expect(outcome.rule).toBe("read files");
+  });
 });
 
 describe("the rules of the user", () => {
@@ -369,6 +404,33 @@ describe("the commands the engine cannot read", () => {
     const scope = scratch();
     const outcome = judgePermission(request("cat a & b"), context(scope));
     expect(outcome.approved).toBe(false);
+  });
+
+  it("asks for a process substitution", () => {
+    const scope = scratch();
+    for (const command of ["cat <(id)", "cat x > >(id)"]) {
+      const outcome = judgePermission(request(command), context(scope));
+      expect(outcome.approved, command).toBe(false);
+      expect(outcome.rule, command).toBe("command substitution");
+    }
+  });
+
+  it("judges every line of a command that holds a line break", () => {
+    const scope = scratch();
+    // A line break is a command separator for the shell: the second line must
+    // not ride on the approval of the first.
+    const asked: readonly (readonly [string, string])[] = [
+      ["cat notes.txt\nrm -rf /etc", "hard guard"],
+      ["cat notes.txt\nsudo reboot", "hard guard"],
+      ["cat notes.txt\nrm notes.txt", "delete"],
+    ];
+    for (const [command, rule] of asked) {
+      const outcome = judgePermission(request(command), context(scope));
+      expect(outcome.approved, command).toBe(false);
+      expect(outcome.rule, command).toBe(rule);
+    }
+    const reads = judgePermission(request("cat notes.txt\nls"), context(scope));
+    expect(reads.approved).toBe(true);
   });
 });
 

@@ -7,14 +7,22 @@
  * busy; a task and a turn-ended notification wake an idle agent, the other
  * four do not.
  *
+ * The mailbox itself is a fold of the mail events (`kernel/mailbox.ts`): the
+ * live runtime and a restart add and take the same pieces through the same
+ * functions. A caller that puts a piece of mail in without an event (a test,
+ * or a value restored from an older log) still can.
+ *
  * @file The mailboxes of the agents and the delivery rules.
  */
+import { systemClock } from "./port-defaults/index.js";
+import type { Clock } from "./ports/clock.js";
+import {
+  type MailItem,
+  type MailboxState,
+  type MailKind,
+} from "./kernel/mailbox.js";
 
-/**
- * The kinds of mail a mailbox holds (FR-C-1).
- */
-export type MailKind =
-  "task" | "message" | "turn_ended" | "direct_copy" | "board" | "reminder";
+export type { MailItem, MailKind };
 
 /**
  * How one kind of mail is delivered (FR-C-2).
@@ -51,23 +59,23 @@ export const MAIL_RULES: Readonly<Record<MailKind, MailRule>> = {
 };
 
 /**
- * One piece of mail.
+ * A wait for the next piece of mail.
  */
-export interface MailItem {
-  /** The number of the piece of mail within the mailbox. */
-  readonly id: number;
-  /** The kind of the mail. */
-  readonly kind: MailKind;
-  /** What the mail carries. */
-  readonly payload: unknown;
-  /** When the mail arrived. */
-  readonly at: string;
-  /** Whether the mail waits for the next message boundary. */
-  readonly atBoundary: boolean;
-  /** Whether the mail wakes an idle agent. */
-  readonly wakes: boolean;
-  /** Whether the mail was read. */
-  read: boolean;
+export interface MailArrival {
+  /** Settles when mail arrives, or at once when there already is some. */
+  readonly promise: Promise<void>;
+  /** Stops the wait without waiting for mail. */
+  cancel(): void;
+}
+
+/**
+ * The mail of a mailbox as callers outside the kernel read it.
+ */
+export interface MailboxViewState {
+  /** The mail that has not been read. */
+  readonly unread: readonly Readonly<MailItem>[];
+  /** The number of the last piece of mail. */
+  readonly counter: number;
 }
 
 /**
@@ -76,62 +84,108 @@ export interface MailItem {
 export class Mailbox {
   /** The canonical path of the owner. */
   readonly path: string;
-  /** The mail that has not been read. */
-  readonly #unread: MailItem[] = [];
-  /** The number of the last piece of mail. */
-  #counter = 0;
+  /** The folded state of the mailbox. */
+  readonly #state: MailboxState;
+  /** The waits for the next piece of mail. */
+  readonly #waiters = new Set<() => void>();
 
   /**
-   * Builds the mailbox of an agent.
+   * Builds a view of a mailbox.
    *
    * @param path - The canonical path of the owner.
+   * @param _clock - Kept for the callers of the old mailbox; time now comes
+   *   from the events.
+   * @param state - The kernel state to read; a fresh one by default.
    */
-  constructor(path: string) {
+  constructor(
+    path: string,
+    _clock: Clock = systemClock,
+    state: MailboxState = { unread: [], counter: 0 },
+  ) {
     this.path = path;
+    this.#state = state;
+  }
+
+  /**
+   * The state the mailbox folds, for reading only.
+   *
+   * @returns The folded data the mailbox reads.
+   */
+  get state(): MailboxViewState {
+    return this.#state;
   }
 
   /**
    * How many pieces of mail have not been read.
    *
+   * A piece an input already carried stays unread, because the runtime did not
+   * take it out with `mail.delivered`; it counts here.
+   *
    * @returns The number of pieces of mail waiting.
    */
   get unreadCount(): number {
-    return this.#unread.length;
+    return this.#state.unread.length;
   }
 
   /**
-   * Puts a piece of mail into the mailbox.
+   * The mail that is new to the owner.
    *
-   * @param kind - The kind of the mail.
-   * @param payload - What the mail carries.
-   * @param recipientBusy - Whether the owner is executing a turn.
-   * @returns The piece of mail that was put in.
+   * The pieces an earlier input already carried are left out: the owner has
+   * read them, even though they are still unread in the mailbox.
+   *
+   * @returns The pieces that arrived and were not handed over yet.
    */
-  post(kind: MailKind, payload: unknown, recipientBusy: boolean): MailItem {
-    this.#counter += 1;
-    const rule = MAIL_RULES[kind];
-    const item: MailItem = {
-      id: this.#counter,
-      kind,
-      payload,
-      at: new Date().toISOString(),
-      atBoundary: recipientBusy,
-      wakes: !recipientBusy && rule.wakesWhenIdle,
-      read: false,
+  pending(): MailItem[] {
+    return this.#state.unread.filter((item) => item.prompted !== true);
+  }
+
+  /**
+   * How many pieces of mail are new to the owner.
+   *
+   * @returns The number of pieces that were not handed over yet.
+   */
+  get pendingCount(): number {
+    return this.pending().length;
+  }
+
+  /**
+   * Waits for the next piece of mail.
+   *
+   * The wait settles as soon as new mail is put into the mailbox, so a caller
+   * does not have to poll. It settles at once when there already is new mail;
+   * mail an input already carried does not settle it.
+   *
+   * @returns The wait, with the way to stop it.
+   */
+  waitForArrival(): MailArrival {
+    if (this.pendingCount > 0) {
+      return { promise: Promise.resolve(), cancel: () => undefined };
+    }
+    let settle!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const waiter = (): void => settle();
+    this.#waiters.add(waiter);
+    return {
+      promise,
+      cancel: () => {
+        this.#waiters.delete(waiter);
+      },
     };
-    this.#unread.push(item);
-    return item;
   }
 
   /**
-   * Takes the mail that has not been read and marks it as read.
+   * Wakes every wait that is still waiting, when there is new mail.
    *
-   * @returns The pieces of mail, in the order they arrived.
+   * A mailbox that only holds mail an input already carried wakes nobody: the
+   * owner has seen those pieces already.
    */
-  drain(): MailItem[] {
-    const items = this.#unread.splice(0, this.#unread.length);
-    for (const item of items) item.read = true;
-    return items;
+  notify(): void {
+    if (this.pendingCount === 0) return;
+    const waiters = [...this.#waiters];
+    this.#waiters.clear();
+    for (const waiter of waiters) waiter();
   }
 
   /**
@@ -140,18 +194,6 @@ export class Mailbox {
    * @returns The pieces of mail.
    */
   peek(): MailItem[] {
-    return [...this.#unread];
-  }
-
-  /**
-   * Puts pieces of mail back, so that they survive a restart (FR-C-3).
-   *
-   * @param items - The pieces of mail to restore.
-   */
-  restore(items: readonly MailItem[]): void {
-    for (const item of items) {
-      this.#counter = Math.max(this.#counter, item.id);
-      this.#unread.push({ ...item, read: false });
-    }
+    return [...this.#state.unread];
   }
 }

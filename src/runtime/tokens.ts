@@ -11,7 +11,8 @@
  *
  * @file The tokens of the agents.
  */
-import { randomBytes } from "node:crypto";
+import { systemRandom } from "./port-defaults/index.js";
+import type { RandomSource } from "./ports/random.js";
 
 /**
  * Who a token belongs to.
@@ -29,6 +30,17 @@ export interface TokenIdentity {
 export class TokenStore {
   /** The tokens that are in force, by their token. */
   readonly #tokens = new Map<string, TokenIdentity>();
+  /** The source of the random bytes of a token. */
+  readonly #random: RandomSource;
+
+  /**
+   * Builds the store.
+   *
+   * @param random - The source of the random bytes of a token.
+   */
+  constructor(random: RandomSource = systemRandom) {
+    this.#random = random;
+  }
 
   /**
    * Gives an agent a token.
@@ -39,7 +51,7 @@ export class TokenStore {
    *   environment variable, never on the command line.
    */
   issue(sessionId: string, agentPath: string): string {
-    const token = randomBytes(32).toString("hex");
+    const token = Buffer.from(this.#random.bytes(32)).toString("hex");
     this.#tokens.set(token, { sessionId, agentPath });
     return token;
   }

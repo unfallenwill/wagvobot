@@ -61,62 +61,118 @@ function stateOf(config: WagvobotConfig): RuntimeState {
 }
 
 /**
+ * How the HTTP server is started.
+ */
+export interface HttpServerOptions {
+  /**
+   * The state the server works on.
+   *
+   * The daemon leaves it out and gets the resident state of the process. An
+   * evaluation run passes its own temporary state, so that it never touches
+   * the state of the daemon the user runs.
+   */
+  readonly state?: RuntimeState;
+  /**
+   * Whether the server handles SIGINT and SIGTERM itself.
+   *
+   * The daemon does. An evaluation run turns it off, because it has its own
+   * shutdown that also removes the temporary directories.
+   */
+  readonly signals?: boolean;
+  /**
+   * Whether the server mounts the host endpoint and its tools.
+   *
+   * The daemon does. An evaluation run turns it off, so that the port it
+   * exposes to the evaluated agent serves `/agent` only and the host tools and
+   * the UI resource stay unreachable there (design section 6).
+   */
+  readonly hostTools?: boolean;
+  /**
+   * What the server does when it reports an error.
+   *
+   * The daemon leaves it out: the error is logged and the process exits,
+   * which is the daemon's behaviour and stays so. An evaluation run sets
+   * `"reject"`: `startHttpServer` then rejects when the server cannot
+   * listen, so that the failure reaches the run's caller and its `finally`
+   * can remove the temporary directories. An error after the server started
+   * is logged in either mode.
+   */
+  readonly serverError?: "exit" | "reject";
+}
+
+/**
  * Starts the MCP server with the Streamable HTTP transport, in stateless mode.
  *
  * Returns the HTTP server it created, so that a caller (or a test) can read
  * the port it was assigned and close it again.
  *
  * @param config - The configuration the server runs with.
+ * @param options - The state to use, whether the server handles signals, and
+ *   who handles a server error.
  * @returns The HTTP server that listens on the configured endpoint.
  */
-export async function startHttpServer(config: WagvobotConfig): Promise<Server> {
+export async function startHttpServer(
+  config: WagvobotConfig,
+  options: HttpServerOptions = {},
+): Promise<Server> {
   // The `createMcpExpressApp` helper adds the JSON body parser and, for
   // loopback binds, DNS-rebinding protection (Host / Origin validation).
   const app = createMcpExpressApp({ host: config.host });
   app.use(cors());
 
-  const state = stateOf(config);
+  const state = options.state ?? stateOf(config);
 
-  app.all(config.path, async (req: Request, res: Response) => {
-    // One MCP server instance per request (stateless mode); every instance
-    // reads and writes the same resident state.
-    const server: McpServer = createHostServer(state);
-    const transport = new NodeStreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-    });
+  if (options.hostTools !== false) {
+    app.all(config.path, async (req: Request, res: Response) => {
+      // One MCP server instance per request (stateless mode); every instance
+      // reads and writes the same resident state.
+      const server: McpServer = createHostServer(state);
+      const transport = new NodeStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+      });
 
-    res.on("close", () => {
-      transport.close().catch(() => {});
-      server.close().catch(() => {});
-    });
+      res.on("close", () => {
+        transport.close().catch(() => {});
+        server.close().catch(() => {});
+      });
 
-    try {
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-    } catch (error) {
-      console.error("[wagvobot] MCP request failed:", error);
-      if (!res.headersSent) {
-        res.status(500).json({
-          jsonrpc: "2.0",
-          error: { code: -32603, message: "Internal server error" },
-          id: null,
-        });
+      try {
+        await server.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      } catch (error) {
+        console.error("[wagvobot] MCP request failed:", error);
+        if (!res.headersSent) {
+          res.status(500).json({
+            jsonrpc: "2.0",
+            error: { code: -32603, message: "Internal server error" },
+            id: null,
+          });
+        }
       }
-    }
-  });
+    });
+  }
 
   // The endpoint the agents reach, next to the one of the host and on the
   // loopback address only (FR-G-1, NFR-2).
   app.all(AGENT_PATH, agentEndpointHandler({ state, tokens: state.tokens }));
 
   const httpServer = app.listen(config.port, config.host, () => {
-    console.log(`[wagvobot] MCP server listening on ${config.url}`);
+    // An evaluation run serves the agents only, so its log names that endpoint.
+    console.log(
+      options.hostTools === false
+        ? `[wagvobot] agent server listening on ${endpointUrl(config.host, config.port, AGENT_PATH)}`
+        : `[wagvobot] MCP server listening on ${config.url}`,
+    );
   });
 
-  httpServer.on("error", (error: NodeJS.ErrnoException) => {
-    console.error(`[wagvobot] HTTP server error: ${error.message}`);
-    process.exit(1);
-  });
+  if (options.serverError === "reject") {
+    await waitForServerListening(httpServer);
+  } else {
+    httpServer.on("error", (error: NodeJS.ErrnoException) => {
+      console.error(`[wagvobot] HTTP server error: ${error.message}`);
+      process.exit(1);
+    });
+  }
 
   let stopping = false;
   const shutdown = () => {
@@ -138,10 +194,43 @@ export async function startHttpServer(config: WagvobotConfig): Promise<Server> {
       });
   };
 
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  if (options.signals !== false) {
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  }
 
   return httpServer;
+}
+
+/**
+ * Waits until a server listens, rejecting when it cannot start.
+ *
+ * The error handler stays attached after the server is listening: an error
+ * that arrives later is logged rather than left unhandled, which would take
+ * the process down. Only an error before the server listens rejects the
+ * promise the caller awaits.
+ *
+ * @param server - The server to wait for.
+ * @returns Nothing; the server is listening when it returns.
+ * @throws Error when the server reports an error before it listens.
+ */
+async function waitForServerListening(server: Server): Promise<void> {
+  let listening = server.listening;
+  await new Promise<void>((resolve, reject) => {
+    server.on("error", (error: NodeJS.ErrnoException) => {
+      console.error(`[wagvobot] HTTP server error: ${error.message}`);
+      if (listening) return;
+      reject(error);
+    });
+    if (listening) {
+      resolve();
+      return;
+    }
+    server.once("listening", () => {
+      listening = true;
+      resolve();
+    });
+  });
 }
 
 /**

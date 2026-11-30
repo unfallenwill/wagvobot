@@ -19,7 +19,7 @@ import {
 import type { RuntimeState } from "./state.js";
 import type { Session } from "./session.js";
 import { ROOT_PATH } from "./tree.js";
-import type { Limits } from "./types.js";
+import type { Limits, SessionMetadata } from "./types.js";
 
 /**
  * What an operation answers.
@@ -121,9 +121,14 @@ export class RuntimeFacade {
         { sessions },
       );
     }
-    const session = this.#state.sessions.snapshot(sessionId);
+    let session: SessionMetadata | null;
+    try {
+      session = this.#state.sessions.snapshot(sessionId);
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error));
+    }
     if (!session) {
-      return failure(`There is no session with the id ${sessionId}.`);
+      return failure(this.#state.sessions.missingSessionMessage(sessionId));
     }
     return success(`The session ${session.id} is ${session.state}.`, {
       session,
@@ -207,7 +212,7 @@ export class RuntimeFacade {
     try {
       const outcome = await this.#state.sessions.resume(sessionId);
       if (!outcome) {
-        return failure(`There is no session with the id ${sessionId}.`);
+        return failure(this.#state.sessions.missingSessionMessage(sessionId));
       }
       const session = this.#state.sessions.get(sessionId);
       return success(
@@ -256,9 +261,14 @@ export class RuntimeFacade {
    * @returns The answer.
    */
   sessionGet(sessionId: string): OperationResult {
-    const metadata = this.#state.sessions.snapshot(sessionId);
+    let metadata: SessionMetadata | null;
+    try {
+      metadata = this.#state.sessions.snapshot(sessionId);
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error));
+    }
     if (!metadata) {
-      return failure(`There is no session with the id ${sessionId}.`);
+      return failure(this.#state.sessions.missingSessionMessage(sessionId));
     }
     const live = this.#state.sessions.get(sessionId);
     const snapshot = buildSessionSnapshot(metadata, live);
@@ -288,7 +298,7 @@ export class RuntimeFacade {
   ): Promise<OperationResult> {
     const session = this.#state.sessions.get(sessionId);
     if (!session) {
-      return failure(`There is no session with the id ${sessionId}.`);
+      return failure(this.#state.sessions.missingSessionMessage(sessionId));
     }
     const refused = await this.#refuseOrContinue(session, target);
     if (refused) return refused;
@@ -298,19 +308,37 @@ export class RuntimeFacade {
     }
     // The user's own message is the record the export builds the conversation
     // from (FR-U-11); it is written before the agent is woken.
-    session.log.append("message.user", target, {
+    const userEvent = session.log.append("message.user", target, {
       target,
       text,
       from: "user",
     });
     const busy = node.status === "running";
-    session.mailbox(target).post("message", { text, from: "user" }, busy);
+    const posted = session.postMail(
+      target,
+      "message",
+      { text, from: "user" },
+      busy,
+      "user_message",
+      userEvent.seq,
+    );
     if (!busy) {
       const handle = session.handles.get(target);
-      void handle?.send(text).catch(() => undefined);
+      void handle
+        ?.send(text, "user_message", {
+          cause: userEvent.seq,
+          omitMail: [posted.item.id],
+        })
+        .catch(() => undefined);
     }
     if (target !== "/root") {
-      session.mailbox("/root").post("direct_copy", { text, to: target }, false);
+      session.postMail(
+        "/root",
+        "direct_copy",
+        { text, to: target },
+        false,
+        "direct_message_copy",
+      );
     }
     return success(`The message went to ${target}.`, { target, queued: busy });
   }
@@ -355,7 +383,7 @@ export class RuntimeFacade {
   ): OperationResult {
     const applied = this.#state.sessions.setLimits(sessionId, limits);
     if (!applied) {
-      return failure(`There is no session with the id ${sessionId}.`);
+      return failure(this.#state.sessions.missingSessionMessage(sessionId));
     }
     return success(`The limits of ${sessionId} were changed.`, {
       limits: applied,
@@ -371,7 +399,7 @@ export class RuntimeFacade {
   async sessionStop(sessionId: string): Promise<OperationResult> {
     const stopped = await this.#state.sessions.stop(sessionId);
     if (!stopped) {
-      return failure(`There is no session with the id ${sessionId}.`);
+      return failure(this.#state.sessions.missingSessionMessage(sessionId));
     }
     return success(`The session ${sessionId} was ended.`, { sessionId });
   }
@@ -390,7 +418,7 @@ export class RuntimeFacade {
     try {
       const deleted = await this.#state.sessions.delete(sessionId, force);
       if (!deleted) {
-        return failure(`There is no session with the id ${sessionId}.`);
+        return failure(this.#state.sessions.missingSessionMessage(sessionId));
       }
       return success(`The record of ${sessionId} was deleted.`, { sessionId });
     } catch (error) {
@@ -409,7 +437,7 @@ export class RuntimeFacade {
   eventsWait(sessionId: string, after: number, limit: number): OperationResult {
     const session = this.#state.sessions.get(sessionId);
     if (!session) {
-      return failure(`There is no session with the id ${sessionId}.`);
+      return failure(this.#state.sessions.missingSessionMessage(sessionId));
     }
     const events = session.log.list(after, Math.min(limit, 200));
     return success(
@@ -430,7 +458,7 @@ export class RuntimeFacade {
   eventGet(sessionId: string, seq: number): OperationResult {
     const session = this.#state.sessions.get(sessionId);
     if (!session) {
-      return failure(`There is no session with the id ${sessionId}.`);
+      return failure(this.#state.sessions.missingSessionMessage(sessionId));
     }
     const event = session.log.get(seq);
     if (!event) {
@@ -512,7 +540,7 @@ export class RuntimeFacade {
   sessionExport(sessionId: string): OperationResult {
     const session = this.#state.sessions.get(sessionId);
     if (!session) {
-      return failure(`There is no session with the id ${sessionId}.`);
+      return failure(this.#state.sessions.missingSessionMessage(sessionId));
     }
     const markdown = exportMarkdown(session);
     return success(markdown, { markdown });

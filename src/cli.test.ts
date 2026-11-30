@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs, readVersion, run, toOverrides } from "./cli.js";
 import { startDaemon, statusDaemon, stopDaemon } from "./daemon.js";
 import { startHttpServer, startStdioServer } from "./main.js";
-import { listAgents, probeKind, writeMatrix } from "./cli.js";
+import { listAgents, probeKind, writeMatrix, runEvalCommand } from "./cli.js";
 import { createAdapter } from "./runtime/acp/adapter.js";
 import { createRegistry } from "./runtime/acp/registry.js";
 import { createProbeCache, writeProbeCache } from "./runtime/probe/cache.js";
@@ -544,5 +550,81 @@ describe("the matrix command of the CLI", () => {
     } finally {
       process.argv = originalArgv;
     }
+  });
+
+  it("dispatches an eval command", async () => {
+    const originalArgv = process.argv;
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-eval-"));
+    try {
+      const runDirectory = path.join(directory, "run-1");
+      mkdirSync(runDirectory, { recursive: true });
+      writeFileSync(
+        path.join(runDirectory, "trajectory.jsonl"),
+        `${JSON.stringify({
+          seq: 1,
+          ts: "2026-01-01T00:00:00.000Z",
+          type: "agent.spawned",
+          agent: "/root",
+          data: {},
+        })}\n`,
+      );
+      process.argv = [
+        originalArgv[0],
+        "cli.ts",
+        "eval",
+        "timeline",
+        "run-1",
+        "--out",
+        directory,
+      ];
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      await run();
+      expect(log.mock.calls.flat().join("\n")).toContain("eval timeline run-1");
+    } finally {
+      process.argv = originalArgv;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the eval command of the CLI", () => {
+  const config = { ...resolveConfig(), configDir: os.tmpdir() };
+
+  it("refuses an eval subcommand it does not know", async () => {
+    await expect(
+      runEvalCommand(config, { task: "small-change" }, ["eval", "bogus"]),
+    ).rejects.toThrow(/Unknown eval command/);
+  });
+
+  it("needs a task", async () => {
+    await expect(runEvalCommand(config, {}, ["eval", "run"])).rejects.toThrow(
+      /needs --task/,
+    );
+  });
+
+  it("refuses an unknown driver before running anything", async () => {
+    await expect(
+      runEvalCommand(config, { task: "small-change", driver: "nonsense" }, [
+        "eval",
+        "run",
+      ]),
+    ).rejects.toThrow(/Unknown eval driver/);
+  });
+
+  it("refuses an invalid count", async () => {
+    await expect(
+      runEvalCommand(
+        config,
+        { task: "small-change", repeat: "0", driver: "codex" },
+        ["eval", "run"],
+      ),
+    ).rejects.toThrow(/Invalid --repeat/);
+    await expect(
+      runEvalCommand(
+        config,
+        { task: "small-change", parallel: true, driver: "codex" },
+        ["eval", "run"],
+      ),
+    ).rejects.toThrow(/--parallel needs a value/);
   });
 });

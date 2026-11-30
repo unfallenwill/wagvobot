@@ -427,9 +427,9 @@ function handleToolCall(event) {
 
 /** The handlers, by event type. */
 const EVENT_HANDLERS = {
-  "agent.ask_first": handleAskFirst,
+  "agent.ask_first_applied": handleAskFirst,
   "agent.spawned": handleSpawned,
-  "agent.worktree": handleWorktree,
+  "agent.worktree_changed": handleWorktree,
   "agent.turn_ended": handleTurnEnded,
   "agent.message": handleMessage,
   "agent.tool_call": handleToolCall,

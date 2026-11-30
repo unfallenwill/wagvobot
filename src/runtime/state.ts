@@ -20,9 +20,24 @@ import {
   readUserConfig,
   type UserConfig,
 } from "./config-file.js";
-import { AgentRuntime } from "./agents.js";
+import { AgentRuntime, type AgentConnectionFactory } from "./agents.js";
 import { SessionManager, type AgentStarter } from "./session.js";
+import {
+  clockWithNow,
+  systemClock,
+  systemRandom,
+} from "./port-defaults/index.js";
+import type { Clock } from "./ports/clock.js";
+import type { RandomSource } from "./ports/random.js";
 import { TokenStore } from "./tokens.js";
+import type { PermissionPolicy } from "./permissions.js";
+import {
+  coordinationPolicyFor,
+  profileHash,
+  resolveProfile,
+  type Profile,
+} from "./profile.js";
+import type { CoordinationPolicy } from "./kernel/policy.js";
 import { WorktreeManager } from "./worktree.js";
 
 /**
@@ -78,6 +93,51 @@ export interface RuntimeStateOptions {
   readonly withAgents?: boolean;
   /** The clock, so that the tests can decide what time it is. */
   readonly now?: () => number;
+  /** The clock and timers of the runtime (design S-3). */
+  readonly clock?: Clock;
+  /** The source of the random identifiers and tokens of the runtime. */
+  readonly random?: RandomSource;
+  /**
+   * How a request the rules do not settle is decided (design S-4).
+   *
+   * The daemon keeps the default, `interactive`, where the request waits for
+   * the user. An evaluation run sets `unattended`, where the policy decides
+   * and nobody is asked.
+   */
+  readonly permissionPolicy?: PermissionPolicy;
+  /**
+   * Whether an agent is given only the whitelisted environment.
+   *
+   * The daemon leaves it off, so the agent inherits the environment of the
+   * daemon. An evaluation run sets it on (design section 6, A-42).
+   */
+  readonly cleanEnvironment?: boolean;
+  /**
+   * Builds the connection to an agent, when the runtime starts them.
+   *
+   * A scripted run passes a factory that answers with an in-process
+   * connection; the daemon passes nothing and the ACP process is used.
+   */
+  readonly driverFactory?: AgentConnectionFactory;
+  /**
+   * The manager of the worktrees of the sessions, when the caller brings one.
+   *
+   * A replay passes a manager that answers from the recording, so that no git
+   * command runs (design 4.6). Without it the git-backed manager of the
+   * configuration directory is used.
+   */
+  readonly worktrees?: WorktreeManager;
+  /** The experiment profile the state runs with, when the caller built one. */
+  readonly profile?: Profile;
+  /**
+   * The path an evaluation run loads its profile from (A-33).
+   *
+   * A regular run never sets it, so it reads profiles only from the
+   * configuration directory's `profiles/`.
+   */
+  readonly profilePath?: string;
+  /** The name of the profile inside the configuration directory. */
+  readonly profileName?: string;
 }
 
 /**
@@ -88,6 +148,12 @@ export interface RuntimeState {
   readonly configDir: string;
   /** The configuration of the user. */
   readonly config: UserConfig;
+  /** The experiment profile the sessions of the state run under (FR-K-7). */
+  readonly profile: Profile;
+  /** The hash of that profile, recorded in every `session.created`. */
+  readonly profileHash: string;
+  /** The coordination policy the profile selects (FR-K-7, FR-K-8). */
+  readonly coordination: CoordinationPolicy;
   /** The sessions of the runtime. */
   readonly sessions: SessionManager;
   /** The registry of the agent kinds. */
@@ -96,6 +162,23 @@ export interface RuntimeState {
   readonly probeCache: ProbeCache;
   /** The tokens of the agents that are running. */
   readonly tokens: TokenStore;
+  /** The clock every timestamp of the runtime comes from (design S-3). */
+  readonly clock: Clock;
+  /** The source of the random identifiers and tokens (design S-3). */
+  readonly random: RandomSource;
+  /**
+   * How a request the rules do not settle is decided (design S-4).
+   *
+   * `interactive` asks the user; `unattended` applies the policy of the
+   * evaluation runs and asks nobody.
+   */
+  readonly permissionPolicy: PermissionPolicy;
+  /**
+   * Whether an agent is given only the whitelisted environment (A-42).
+   *
+   * False on the daemon and the interactive path; true in an evaluation run.
+   */
+  readonly cleanEnvironment: boolean;
   /**
    * The URL of the `/agent` endpoint, when the daemon serves one.
    *
@@ -141,6 +224,39 @@ function addCustomAgents(registry: AgentRegistry, config: UserConfig): void {
 }
 
 /**
+ * The clock the runtime is set up with.
+ *
+ * A caller that names a clock gets it; a caller that still passes a `now`
+ * function keeps its time with the system timers; otherwise the system clock
+ * is used.
+ *
+ * @param options - How the state is set up.
+ * @returns The clock of the runtime.
+ */
+function clockFor(options: RuntimeStateOptions): Clock {
+  if (options.clock) return options.clock;
+  if (options.now) return clockWithNow(options.now);
+  return systemClock;
+}
+
+/**
+ * The manager of the worktrees of the sessions of a state.
+ *
+ * A caller that brings its own manager, such as a replay, keeps it; every
+ * other caller gets the git-backed manager of the configuration directory.
+ *
+ * @param options - How the state is set up.
+ * @param configDir - The configuration directory of the state.
+ * @returns The manager the sessions work with.
+ */
+function worktreesFor(
+  options: RuntimeStateOptions,
+  configDir: string,
+): WorktreeManager {
+  return options.worktrees ?? new WorktreeManager(configDir);
+}
+
+/**
  * Builds the resident state of the runtime.
  *
  * @param options - How the state is set up.
@@ -152,10 +268,20 @@ export function createRuntimeState(
   const env = options.env ?? process.env;
   const configDir = options.configDir ?? resolveConfigDir(env);
   const config = readUserConfig(configDir);
+  const profile = resolveProfile({
+    configDir,
+    profile: options.profile,
+    profilePath: options.profilePath,
+    profileName: options.profileName,
+  });
+  const hashOfProfile = profileHash(profile);
+  const coordination = coordinationPolicyFor(profile);
   const registry = createRegistry();
   addCustomAgents(registry, config);
   const probeCache = createProbeCache(configDir);
-  const worktrees = new WorktreeManager(configDir);
+  const worktrees = worktreesFor(options, configDir);
+  const clock = clockFor(options);
+  const random = options.random ?? systemRandom;
   const supportsResume = (kind: string): boolean => {
     const report = readProbeCache(probeCache, kind);
     return (
@@ -168,18 +294,28 @@ export function createRuntimeState(
   const sessions = new SessionManager({
     configDir,
     ...(options.starter ? { starter: options.starter } : {}),
-    ...(options.now ? { now: options.now } : {}),
+    clock,
+    random,
     resolveKind: (kind) => registry.get(kind),
     globalProcessLimit: globalProcessLimit(config),
     supportsResume,
     worktrees,
+    profileHash: hashOfProfile,
+    profile,
   });
   const state: RuntimeState = {
     configDir,
     config,
+    profile,
+    profileHash: hashOfProfile,
+    coordination,
     registry,
     probeCache,
-    tokens: new TokenStore(),
+    tokens: new TokenStore(random),
+    clock,
+    random,
+    permissionPolicy: options.permissionPolicy ?? "interactive",
+    cleanEnvironment: options.cleanEnvironment === true,
     sessions,
     worktrees,
     globalProcessLimit: globalProcessLimit(config),
@@ -189,7 +325,13 @@ export function createRuntimeState(
   // manager, so the starter is given after both are built. Building the state
   // never starts an agent by itself: only the daemon asks for the wiring.
   if (options.withAgents) {
-    const runtime = new AgentRuntime({ state, worktrees });
+    const runtime = new AgentRuntime({
+      state,
+      worktrees,
+      ...(options.driverFactory
+        ? { driverFactory: options.driverFactory }
+        : {}),
+    });
     sessions.setStarter(runtime.starter());
   }
   return state;

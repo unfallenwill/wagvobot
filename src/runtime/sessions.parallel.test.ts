@@ -2,11 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { matchPermissionOptions } from "./acp/adapter.js";
 import { RuntimeFacade } from "./runtime.js";
-import { createRuntimeState } from "./state.js";
-import { projectRoot } from "../config.js";
-import type { AgentAdapter } from "./types.js";
+import { createScriptedState } from "./testing/scripted-runtime.js";
 
 const directories: string[] = [];
 
@@ -15,28 +12,6 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-/**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @returns A stand-in for a real agent.
- */
-function fakeAdapter(): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-      ],
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
 
 /**
  * A fresh directory for a test.
@@ -61,11 +36,7 @@ describe("two sessions at once (FR-S-3, FR-S-4)", () => {
     const secondWorkspace = path.join(directory, "second");
     mkdirSync(firstWorkspace);
     mkdirSync(secondWorkspace);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter());
+    const { state } = createScriptedState({ configDir: directory });
     const facade = new RuntimeFacade(state);
 
     const first = await state.sessions.create({

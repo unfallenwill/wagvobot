@@ -72,17 +72,21 @@ describe("the last edges of the tools", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    const pending = session.decisions.add(
-      {
+    session.apply(
+      session.log.append("question.requested", "/root", {
+        message: "t",
+        mode: "form",
+        pending: true,
+        pendingId: 1,
         sessionId: session.id,
-        agentPath: "/root",
-        kind: "question",
         title: "t",
         description: "d",
         context: null,
-      },
-      () => undefined,
+      }),
     );
+    session.holdDecision(1, () => undefined);
+    const pending = session.decisions.get(1);
+    if (!pending) throw new Error("the question was not folded");
     const respond = HOST_TOOLS.find((tool) => tool.name === "decision_respond");
     const answer = await respond?.call(
       { session_id: session.id, request_id: pending.id },

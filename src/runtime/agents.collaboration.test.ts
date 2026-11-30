@@ -9,8 +9,6 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { AgentRuntime } from "./agents.js";
-import { matchPermissionOptions } from "./acp/adapter.js";
 import {
   AGENT_ENDPOINT_VARIABLE,
   AGENT_TOKEN_VARIABLE,
@@ -18,14 +16,17 @@ import {
 import { createProbeCache, writeProbeCache } from "./probe/cache.js";
 import type { ProbeReport } from "./probe/types.js";
 import { recoverState } from "./recovery.js";
-import { SessionManager } from "./session.js";
-import { createRuntimeState, type RuntimeState } from "./state.js";
-import { WorktreeManager } from "./worktree.js";
+import type { SessionManager } from "./session.js";
+import type { RuntimeState } from "./state.js";
+import { createScriptedState } from "./testing/scripted-runtime.js";
+import type { FakeAgentTraceEntry } from "./testing/fake-agent.js";
 import { projectRoot } from "../config.js";
-import type { AgentAdapter } from "./types.js";
 
 const ENDPOINT = "http://127.0.0.1:9/agent";
 const EXTRA = "The team ships on Fridays.";
+
+/** The messages each scripted agent recorded, by the trace it was given. */
+const traces = new Map<string, FakeAgentTraceEntry[]>();
 
 const directories: string[] = [];
 
@@ -47,37 +48,11 @@ function scratch(): string {
 }
 
 /**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @param mode - The behaviour of the scripted agent.
- * @param trace - Where the agent writes what it receives.
- * @returns The adapter of the scripted agent.
- */
-function fakeAdapter(mode: string, trace: string): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-        ...(mode ? [mode] : []),
-      ],
-      env: { WAGVOBOT_FAKE_AGENT_TRACE: trace },
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
-
-/**
  * A state whose codex kind is the scripted agent.
  *
  * @param directory - Where the state and the configuration live.
  * @param mode - The behaviour of the scripted agent.
- * @param trace - Where the agent writes what it receives.
+ * @param trace - Where the agent records what it receives.
  * @returns The state to work on.
  */
 function stateWith(
@@ -87,11 +62,13 @@ function stateWith(
 ): RuntimeState {
   const configFile = path.join(directory, "config.json");
   writeFileSync(configFile, JSON.stringify({ team: { instructions: EXTRA } }));
-  const state = createRuntimeState({
+  traces.set(trace, []);
+  const { state } = createScriptedState({
     configDir: directory,
-    agentEndpoint: ENDPOINT,
+    ...(mode ? { mode } : {}),
+    state: { agentEndpoint: ENDPOINT },
+    onTrace: (entry) => traces.get(trace)?.push(entry),
   });
-  state.registry.addCustom("codex", fakeAdapter(mode, trace));
   return state;
 }
 
@@ -102,29 +79,20 @@ function stateWith(
  * @returns The session manager with the starter in place.
  */
 function managerOf(state: RuntimeState): SessionManager {
-  const runtime = new AgentRuntime({
-    state,
-    worktrees: new WorktreeManager(state.configDir),
-  });
-  state.sessions.setStarter(runtime.starter());
   return state.sessions;
 }
 
 /**
  * Reads the messages the fake agent recorded.
  *
- * @param trace - The trace file.
+ * @param trace - The trace the agent was given.
  * @returns The recorded entries.
  */
 function readTrace(trace: string): { method: string; params: unknown }[] {
-  try {
-    return readFileSync(trace, "utf-8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { method: string; params: unknown });
-  } catch {
-    return [];
-  }
+  return (traces.get(trace) ?? []).map((entry) => ({
+    method: entry.method,
+    params: entry.params,
+  }));
 }
 
 /**

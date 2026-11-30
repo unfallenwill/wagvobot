@@ -11,6 +11,7 @@ import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { createHostServer } from "./server/host-server.js";
 import { resolveConfig, type WagvobotConfig } from "./config.js";
 import { main, startHttpServer, startStdioServer } from "./main.js";
+import { createRuntimeState } from "./runtime/state.js";
 
 vi.mock("./server/host-server.js", () => ({ createHostServer: vi.fn() }));
 vi.mock("@modelcontextprotocol/server/stdio", () => ({
@@ -183,6 +184,19 @@ describe("startHttpServer", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("uses a state it is given and leaves the signal handling to the caller", async () => {
+    vi.mocked(createHostServer).mockReturnValue(fakeMcpServer() as never);
+    const state = createRuntimeState({ configDir, withAgents: false });
+    const on = vi.spyOn(process, "on");
+    const server = await startHttpServer(ephemeralConfig(configDir), {
+      state,
+      signals: false,
+    });
+    expect(await waitForListening(server)).toBeGreaterThan(0);
+    expect(on).not.toHaveBeenCalledWith("SIGINT", expect.any(Function));
+    await closeServer(server);
   });
 
   it("answers with a JSON-RPC error when the transport fails", async () => {

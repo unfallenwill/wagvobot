@@ -136,11 +136,11 @@ npm run status       # PID, endpoint, reachability, pid/log paths
 npm run stop         # stop the daemon and release the port
 npm run serve        # run in the foreground (add -- --stdio for stdio)
 npm run verify       # standalone MCP client: initialize → tools/list → call → resource
-npm run agents       # list the agent kinds and whether their launcher is on PATH
-npm run sessions     # list persisted sessions and their states
+node dist/cli.js agents    # list agent kinds and whether their launcher is on PATH (after npm run build)
+node dist/cli.js sessions  # list persisted sessions and their states (after npm run build)
 npm run probe -- codex
 npm run matrix       # regenerate docs/capability-matrix.md
-npm run gate         # every quality gate (format, lint, docs, complexity, deps, types, tests, build)
+npm run gate         # every quality gate (format, lint, docs, complexity, deps, system APIs, state writes, types, tests, build)
 ```
 
 `npm run daemon` starts the TypeScript server with `tsx`; the compiled
@@ -253,9 +253,10 @@ npm run gate
 ```
 
 Formatting, oxlint, documentation comments, complexity limits, dependency
-direction, typecheck, unit tests with a 90 % coverage threshold, and the build.
-`npm install` installs a pre-commit hook, so a commit that breaks a gate is
-rejected. See [docs/quality-gates.md](docs/quality-gates.md).
+direction, the system-API and state-write checks, typecheck, unit tests with a
+90 % coverage threshold, and the build. `npm install` installs a pre-commit
+hook, so a commit that breaks a gate is rejected. See
+[docs/quality-gates.md](docs/quality-gates.md).
 
 ## Limitations
 
@@ -270,7 +271,9 @@ rejected. See [docs/quality-gates.md](docs/quality-gates.md).
 - The permission engine judges a command from the tool-call update the agent
   emits; a request with no readable command is routed to the user rather than
   guessed at.
-- No commits, pushes or history changes were made in this task's working tree.
+- The refactor's commits are on the `refactor-kernel` branch and reach `main`
+  through one pull request; the history of `main`, `v1` and `quality-gates` is
+  not rewritten.
 
 ## More documentation
 

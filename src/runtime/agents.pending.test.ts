@@ -2,12 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { matchPermissionOptions } from "./acp/adapter.js";
 import { runGit } from "./git-environment.js";
 import { RuntimeFacade } from "./runtime.js";
-import { createRuntimeState } from "./state.js";
-import { projectRoot } from "../config.js";
-import type { AgentAdapter } from "./types.js";
+import { createScriptedState } from "./testing/scripted-runtime.js";
 
 const directories: string[] = [];
 
@@ -18,38 +15,13 @@ afterEach(() => {
 });
 
 /**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @param mode - The behaviour of the scripted agent.
- * @returns A stand-in for a real agent, driven by the mode.
+ * A permission request the default rules approve.
  */
-function fakeAdapter(mode: string): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-        ...(mode ? [mode] : []),
-      ],
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
-
 describe("a permission request the default rules approve", () => {
   it("answers at once and posts the approval to the runtime channel", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter(""));
+    const { state } = createScriptedState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -77,11 +49,7 @@ describe("a permission request for a collaboration tool", () => {
   it("is approved without asking the user", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter(""));
+    const { state } = createScriptedState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -107,11 +75,7 @@ describe("a permission request with no readable fields", () => {
   it("uses the tool-call update to judge it", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter(""));
+    const { state } = createScriptedState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -137,11 +101,7 @@ describe("a permission request the rules ask about", () => {
   it("waits for the user and carries on", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter(""));
+    const { state } = createScriptedState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -158,7 +118,7 @@ describe("a permission request the rules ask about", () => {
     const item = session.decisions.list()[0];
     expect(item.kind).toBe("permission");
     expect(item.rule).toBeTruthy();
-    session.decisions.answer(item.id, { option: "allow_once" });
+    session.answerDecision(item.id, { option: "allow_once" });
     await running;
     const events = session.log.readAll().map((event) => event.type);
     expect(events).toContain("permission.decided");
@@ -169,11 +129,7 @@ describe("a permission request the rules ask about", () => {
   it("cancels the request when the user gives no option", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-pending-"));
     directories.push(directory);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter(""));
+    const { state } = createScriptedState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,
@@ -190,7 +146,7 @@ describe("a permission request the rules ask about", () => {
       expect(session.decisions.size).toBe(1);
     });
     const item = session.decisions.list()[0];
-    session.decisions.answer(item.id, {});
+    session.answerDecision(item.id, {});
     await running;
     const decided = session.log
       .readAll()
@@ -204,11 +160,7 @@ describe("the message of the user to an agent", () => {
   it("starts a turn in an idle agent", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-send-"));
     directories.push(directory);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter(""));
+    const { state } = createScriptedState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -225,13 +177,24 @@ describe("the message of the user to an agent", () => {
     await vi.waitFor(() => {
       expect(session.tree.get(child.path)?.status).toBe("completed");
     });
-    // The message to a child is copied to the root, which is not woken by it.
-    const copies = session
-      .mailbox("/root")
-      .peek()
-      .filter((mail) => mail.kind === "direct_copy");
+    // The message to a child is copied to the root, which is not woken by the
+    // copy (FR-K-10.5); the root is woken by the child's turn-ended notice
+    // (FR-K-10.1), and the copy rides on that wake.
+    const events = session.log.readAll();
+    const copies = events.filter(
+      (event) =>
+        event.type === "mail.posted" && event.data.kind === "direct_copy",
+    );
     expect(copies).toHaveLength(1);
-    expect(copies[0]?.wakes).toBe(false);
+    expect(copies[0]?.data).toMatchObject({
+      recipient: "/root",
+      wakes: false,
+      reason: "direct_message_copy",
+    });
+    const woken = events.find(
+      (event) => event.type === "mail.woken" && event.agent === "/root",
+    );
+    expect(woken?.data.kind).toBe("turn_ended");
     await state.sessions.stop(session.id);
   });
 });
@@ -254,11 +217,9 @@ describe("the worktree of a task", () => {
     writeFileSync(path.join(workspace, "README.md"), "hello\n");
     await runGit(["-C", workspace, "add", "."]);
     await runGit(["-C", workspace, "commit", "-q", "-m", "first"]);
-    const state = createRuntimeState({
+    const { state } = createScriptedState({
       configDir: path.join(directory, "state"),
-      withAgents: true,
     });
-    state.registry.addCustom("codex", fakeAdapter(""));
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace,
@@ -274,11 +235,7 @@ describe("the worktree of a task", () => {
   it("is refused when the working directory is not a git repository", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-worktree-"));
     directories.push(directory);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter(""));
+    const { state } = createScriptedState({ configDir: directory });
     const session = await state.sessions.create({
       agentKind: "codex",
       workspace: directory,

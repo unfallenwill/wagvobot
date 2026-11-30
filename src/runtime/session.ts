@@ -12,15 +12,15 @@
  *
  * @file The session manager of the wagvobot runtime.
  */
-import { randomUUID } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import {
   EventLog,
   createPrivateDirectory,
+  hasEarlierVersionEvent,
   readSnapshot,
   truncateText,
-  writeSnapshot,
+  writeSnapshotSafe,
   type EventRecord,
 } from "./events.js";
 import { messageTextOf } from "./acp/events.js";
@@ -32,22 +32,63 @@ import {
 import {
   Board,
   BoardError,
+  DEFAULT_CHANNELS,
+  composePost,
+  isValidChannelName,
+  notifiedOf,
+  postEventData,
   previewOf,
   type BoardChannelState,
   type BoardPostInput,
   type BoardPostOutcome,
+  type BoardSubscriptions,
+  type BoardTarget,
 } from "./board.js";
-import { DecisionQueue } from "./decisions.js";
+import {
+  DecisionQueue,
+  type PendingAnswer,
+  type PendingItem,
+} from "./decisions.js";
 import { LimitTracker } from "./limits.js";
-import { Mailbox } from "./mailbox.js";
+import { wakeInputText } from "./mail-delivery.js";
+import {
+  MAIL_RULES,
+  Mailbox,
+  type MailItem,
+  type MailKind,
+} from "./mailbox.js";
+import {
+  coordinationPolicyFor,
+  DEFAULT_PROFILE,
+  renderResumeDigest,
+  resumeDigestTemplate,
+  wrapSpawnTask,
+  type Profile,
+} from "./profile.js";
+import type { CoordinationPolicy } from "./kernel/policy.js";
 import {
   AgentTree,
   ALIVE_STATUSES,
   checkAdmission,
+  recordWorktree,
+  removeWorktree as removeTreeWorktree,
   ROOT_PATH,
   type AgentNode,
 } from "./tree.js";
+import {
+  apply as applyKernel,
+  emptyKernelState,
+  type KernelState,
+} from "./kernel/reduce.js";
+import { timeOf } from "./kernel/event.js";
+import { mailboxOf } from "./kernel/mailbox.js";
+import type { SessionStateData } from "./kernel/session.js";
+import type { EffectKind } from "./kernel/events/registry.js";
+import { appendEffectFailure, effectFailureReason } from "./effect-failure.js";
 import { runGitSync } from "./git-environment.js";
+import { systemClock, systemRandom } from "./port-defaults/index.js";
+import type { Clock, TimerHandle } from "./ports/clock.js";
+import type { RandomSource } from "./ports/random.js";
 import { WorktreeManager, type WorktreeInfo } from "./worktree.js";
 
 /**
@@ -80,6 +121,47 @@ function assertValidSessionId(id: string): void {
   throw new Error(
     `The session id "${id}" is not valid: a session id looks like s-<time>-<noise> and holds no path.`,
   );
+}
+
+/**
+ * The error a lookup raises for a session recorded by an earlier version.
+ *
+ * The log of such a session is neither migrated nor deleted, and this version
+ * does not open it (A-41).
+ */
+export class EarlierVersionSessionError extends Error {
+  /** The identifier of the session. */
+  readonly sessionId: string;
+
+  /**
+   * Builds the error.
+   *
+   * @param sessionId - The identifier of the session.
+   */
+  constructor(sessionId: string) {
+    super(
+      `The session ${sessionId} was recorded by an earlier version and cannot be opened.`,
+    );
+    this.name = "EarlierVersionSessionError";
+    this.sessionId = sessionId;
+  }
+}
+
+/**
+ * Refuses to touch a session an earlier version recorded (A-41).
+ *
+ * @param directory - The directory of the session.
+ * @param id - The identifier of the session.
+ * @param live - Whether the session is open in this process.
+ * @throws Error when the session was recorded by an earlier version.
+ */
+function assertNotEarlierVersion(
+  directory: string,
+  id: string,
+  live: boolean,
+): void {
+  if (live || !hasEarlierVersionEvent(directory)) return;
+  throw new EarlierVersionSessionError(id);
 }
 
 /**
@@ -123,6 +205,7 @@ export function readWorkspaceGitState(workspace: string): WorkspaceGitState {
 import {
   DEFAULT_LIMITS,
   type AgentKind,
+  type AgentStatus,
   type AgentUsageReport,
   type Limits,
   type ReportedUsage,
@@ -150,13 +233,35 @@ export interface AgentStartIntent {
 }
 
 /**
+ * What a turn needs beyond its text (FR-K-10.2).
+ */
+export interface AgentSendOptions {
+  /** The event that caused the input, for the event log (A-39). */
+  readonly cause?: number;
+  /** Whether the pending mail rides on this input; true by default. */
+  readonly attachMail?: boolean;
+  /** The mail numbers the input itself already carries as its text. */
+  readonly omitMail?: readonly number[];
+}
+
+/**
  * The handle of a running agent.
  */
 export interface AgentHandle {
   /** The canonical path of the agent. */
   readonly path: string;
-  /** Gives the agent something to work on. */
-  send(text: string): Promise<void>;
+  /**
+   * Gives the agent something to work on.
+   *
+   * @param text - What the agent is to do.
+   * @param reason - Why the input is sent, for the event log.
+   * @param options - The cause of the input and how it carries mail.
+   */
+  send(
+    text: string,
+    reason?: string,
+    options?: AgentSendOptions,
+  ): Promise<void>;
   /** Stops the turn the agent is running. */
   interrupt(): Promise<void>;
   /** Asks the agent to leave. */
@@ -210,6 +315,14 @@ export interface CreateSessionInput {
   readonly limits?: Partial<Limits>;
   /** Whether the user confirmed an unmanaged root (FR-P-2, A-10). */
   readonly confirmUnmanaged?: boolean;
+  /**
+   * The git state of the workspace, when the caller already knows it.
+   *
+   * A replay reads it from the recording instead of probing the workspace,
+   * which keeps a replay from running git. Every ordinary caller leaves it
+   * out and gets the probe, exactly as before.
+   */
+  readonly gitState?: WorkspaceGitState;
 }
 
 /**
@@ -241,10 +354,14 @@ export interface GlobalAdmission {
 export class Session {
   /** The identifier the session is known by. */
   readonly id: string;
+  /** The state the event log folds to; the only state the session holds. */
+  readonly #state: KernelState;
+  /** The metadata the snapshot seeded, for the fields an older log omits. */
+  readonly #metadataSeed: SessionMetadata;
   /** The tree of the agents. */
-  readonly tree = new AgentTree();
-  /** The mailboxes of the agents, by their canonical path. */
-  readonly mailboxes = new Map<string, Mailbox>();
+  readonly tree: AgentTree;
+  /** The views of the mailboxes, by their canonical path. */
+  readonly #mailboxViews = new Map<string, Mailbox>();
   /** The limits and the usage of the session. */
   readonly tracker: LimitTracker;
   /** The event log of the session. */
@@ -252,13 +369,146 @@ export class Session {
   /** The message board of the session (FR-B-1..FR-B-7). */
   readonly board: Board;
   /** The items that wait for the user. */
-  readonly decisions = new DecisionQueue();
+  readonly decisions: DecisionQueue;
   /** The layer that starts the agents of this session. */
   readonly starter: AgentStarter | undefined;
-  /** What the interface shows about the session. */
-  metadata: SessionMetadata;
-  /** The worktrees the agents of the session work in. */
-  readonly worktrees: WorktreeInfo[] = [];
+  /** The handles of the running agents, by their canonical path. */
+  readonly handles = new Map<string, AgentHandle>();
+  /** The agents whose `wait_agent` is waiting, by their canonical path. */
+  readonly #mailWaiters = new Set<string>();
+  /** The listeners that are called when the session has settled. */
+  readonly #settledListeners = new Set<() => void>();
+  /** Whether the session is being stopped, so nothing may be woken. */
+  #stopping = false;
+  /** When each agent last did something, for the idle unload (FR-R-6). */
+  readonly lastActivity = new Map<string, number>();
+  /** The clock of every timestamp of the session. */
+  readonly #clock: Clock;
+  /** The experiment profile the session runs under (S-8). */
+  readonly #profile: Profile;
+  /** The coordination policy the profile selects (FR-K-7, FR-K-8). */
+  readonly #policy: CoordinationPolicy;
+  /** The clock as a plain function, for the idle unload. */
+  readonly #now: () => number;
+  /** When the event this session applied last was written. */
+  #lastEventAt: number | null = null;
+  /** How many agent processes the whole daemon runs (A-1). */
+  readonly #globalAlive: () => number;
+  /** How many agent processes the whole daemon may run (A-1). */
+  readonly #globalLimit: () => number;
+
+  /**
+   * Builds a session.
+   *
+   * The state is built from the kernel's empty state, or is the state a
+   * recovery already folded from the log. The view objects share that state,
+   * so the fold and the views never hold two copies.
+   *
+   * @param id - The identifier the session is known by.
+   * @param metadata - What the interface shows about it.
+   * @param log - Where the events of the session are written.
+   * @param limits - The limits it starts with.
+   * @param starter - The layer that starts the agents, when there is one.
+   * @param clock - The clock every timestamp of the session comes from.
+   * @param global - The process counts of the whole daemon (A-1).
+   * @param profile - The experiment profile the session runs under (S-8).
+   * @param state - The folded state a recovery passes; empty otherwise.
+   * @param lastEventAt - When the last event of a restored log was written,
+   *   in milliseconds. A session created new passes nothing.
+   */
+  constructor(
+    id: string,
+    metadata: SessionMetadata,
+    log: EventLog,
+    limits: Limits,
+    starter?: AgentStarter,
+    clock: Clock = systemClock,
+    global: GlobalAdmission = {
+      alive: () => 0,
+      limit: () => Number.POSITIVE_INFINITY,
+    },
+    profile: Profile = DEFAULT_PROFILE,
+    state?: KernelState,
+    lastEventAt?: number,
+  ) {
+    this.id = id;
+    this.#metadataSeed = metadata;
+    this.log = log;
+    this.#lastEventAt = lastEventAt ?? null;
+    this.#clock = clock;
+    this.#profile = profile;
+    this.#policy = coordinationPolicyFor(profile);
+    this.#state = state ?? emptyKernelState(limits);
+    this.tree = new AgentTree(clock, this.#state.tree);
+    this.board = new Board({ state: this.#state.board });
+    this.tracker = new LimitTracker(
+      limits,
+      () => clock.now(),
+      this.#state.usage,
+    );
+    this.decisions = new DecisionQueue(clock, this.#state.decisions);
+    this.starter = starter;
+    this.#now = () => clock.now();
+    this.#globalAlive = global.alive;
+    this.#globalLimit = global.limit;
+    mailboxOf(this.#state.mailboxes, ROOT_PATH);
+  }
+
+  /**
+   * What the interface shows about the session.
+   *
+   * It is a projection of the folded state: a restart and a live session
+   * derive it the same way, and it is not itself mutable.
+   *
+   * @returns The fields the interface shows.
+   */
+  get metadata(): SessionMetadata {
+    const session = this.#state.session;
+    return {
+      ...baseMetadata(
+        this.id,
+        session,
+        this.#metadataSeed,
+        this.#state.decisions.items.size,
+        this.tracker.activeTimeMs,
+        this.usageReport(),
+      ),
+      ...markerMetadata(session),
+    };
+  }
+
+  /**
+   * The worktrees the agents of the session work in (FR-W-2, FR-W-5).
+   *
+   * It is a projection of the worktrees the tree folds, with the session
+   * facts the worktree events do not carry.
+   *
+   * @returns The worktrees, in the order they were recorded.
+   */
+  get worktrees(): readonly WorktreeInfo[] {
+    const workspace = this.#state.session.workspace;
+    return this.#state.tree.worktrees.map((tree) => ({
+      branch: tree.branch,
+      path: tree.path,
+      taskName: tree.path.split("/").pop() ?? "agent",
+      sessionId: this.id,
+      workspace,
+    }));
+  }
+
+  /**
+   * The mailboxes of the agents, by their canonical path.
+   *
+   * It is a read-only projection of the mailboxes the log folds.
+   *
+   * @returns The views of the mailboxes.
+   */
+  get mailboxes(): ReadonlyMap<string, Mailbox> {
+    for (const agentPath of this.#state.mailboxes.keys()) {
+      this.#mailboxView(agentPath);
+    }
+    return this.#mailboxViews;
+  }
 
   /**
    * Records a worktree the session's agents work in (FR-W-2, FR-W-5).
@@ -269,11 +519,7 @@ export class Session {
    * @param worktree - The worktree that was created.
    */
   addWorktree(worktree: WorktreeInfo): void {
-    const known = this.worktrees.findIndex(
-      (tree) => tree.path === worktree.path,
-    );
-    if (known === -1) this.worktrees.push(worktree);
-    else this.worktrees[known] = worktree;
+    recordWorktree(this.#state.tree, worktree.branch, worktree.path);
   }
 
   /**
@@ -292,55 +538,112 @@ export class Session {
    * @param worktreePath - Where the worktree lived.
    */
   removeWorktree(worktreePath: string): void {
-    const found = this.worktrees.findIndex(
-      (tree) => tree.path === worktreePath,
-    );
-    if (found !== -1) this.worktrees.splice(found, 1);
+    removeTreeWorktree(this.#state.tree, worktreePath);
   }
-  /** The handles of the running agents, by their canonical path. */
-  readonly handles = new Map<string, AgentHandle>();
-  /** When each agent last did something, for the idle unload (FR-R-6). */
-  readonly lastActivity = new Map<string, number>();
-  /** The clock, so that the tests can decide what time it is. */
-  readonly #now: () => number;
-  /** How many agent processes the whole daemon runs (A-1). */
-  readonly #globalAlive: () => number;
-  /** How many agent processes the whole daemon may run (A-1). */
-  readonly #globalLimit: () => number;
 
   /**
-   * Builds a session.
+   * Folds one event of the log into the live state (FR-K-2, S-5).
    *
-   * @param id - The identifier the session is known by.
-   * @param metadata - What the interface shows about it.
-   * @param log - Where the events of the session are written.
-   * @param limits - The limits it starts with.
-   * @param starter - The layer that starts the agents, when there is one.
-   * @param now - The clock, so that the tests can decide what time it is.
-   * @param global - The process counts of the whole daemon (A-1).
+   * This is the one runtime seam: the live path appends an event and then
+   * calls this, and a recovery folds the log through the same kernel
+   * functions. The state belongs to the kernel; this method delegates to it
+   * and does the one runtime-only side effect, waking the waits for mail.
+   *
+   * @param event - The event to read.
    */
-  constructor(
-    id: string,
-    metadata: SessionMetadata,
-    log: EventLog,
-    limits: Limits,
-    starter?: AgentStarter,
-    now: () => number = Date.now,
-    global: GlobalAdmission = {
-      alive: () => 0,
-      limit: () => Number.POSITIVE_INFINITY,
-    },
-  ) {
-    this.id = id;
-    this.metadata = metadata;
-    this.log = log;
-    this.board = new Board({ sink: log, now });
-    this.tracker = new LimitTracker(limits, now);
-    this.starter = starter;
-    this.#now = now;
-    this.#globalAlive = global.alive;
-    this.#globalLimit = global.limit;
-    this.mailboxes.set(ROOT_PATH, new Mailbox(ROOT_PATH));
+  apply(event: EventRecord): void {
+    const previousAt = this.#lastEventAt ?? undefined;
+    this.#lastEventAt = timeOf(event);
+    applyKernel(this.#state, event, previousAt);
+    this.#notifyMail(event);
+  }
+
+  /**
+   * Wakes the waits of a mailbox that a mail event changed.
+   *
+   * The waiters are not state: they are the promises of the calls that are
+   * blocked on the mailbox, and they stay in the runtime.
+   *
+   * @param event - The event that was folded.
+   */
+  #notifyMail(event: EventRecord): void {
+    if (event.type !== "mail.posted" && event.type !== "mail.delivered") {
+      return;
+    }
+    const recipient =
+      typeof event.data.recipient === "string"
+        ? event.data.recipient
+        : event.agent;
+    if (recipient !== undefined) this.#mailboxViews.get(recipient)?.notify();
+  }
+
+  /**
+   * Changes the state of an agent and records it (FR-T-2, FR-K-2).
+   *
+   * The event is written first and the tree is changed from it, so the live
+   * tree and a restart fold the same event.
+   *
+   * @param path - The canonical path of the agent.
+   * @param status - The state the agent is in.
+   * @param reason - Why the agent changed state, when the event carries one.
+   * @returns The event that was written.
+   */
+  setAgentStatus(
+    path: string,
+    status: AgentStatus,
+    reason?: string,
+  ): EventRecord {
+    const event = this.log.append("agent.status_changed", path, {
+      status,
+      ...(reason === undefined ? {} : { reason }),
+    });
+    this.apply(event);
+    return event;
+  }
+
+  /**
+   * Closes the handle of an agent and records a refusal as an event.
+   *
+   * The close is an effect on the outside world, so its failure is a result
+   * the log keeps rather than an exception the caller sees (FR-K-3): the
+   * `agent.exited` event carries the reason the close did not happen. The
+   * handle is forgotten by the caller whether the close worked or not.
+   *
+   * @param path - The canonical path of the agent.
+   * @param handle - The handle to close.
+   */
+  async closeHandle(path: string, handle: AgentHandle): Promise<void> {
+    try {
+      await handle.close();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log.append("agent.exited", path, {
+        reason: `The agent could not be closed: ${message}`,
+      });
+    }
+  }
+
+  /**
+   * Kills the handle of an agent and records a refusal as an event.
+   *
+   * The kill is the last resort when the graceful window overran, so its
+   * failure is a result the log keeps rather than an exception the caller
+   * sees (FR-K-3): the `agent.exited` event carries the reason the agent
+   * could not be killed. The caller still forgets the handle and goes on
+   * with the other agents.
+   *
+   * @param path - The canonical path of the agent.
+   * @param handle - The handle to kill.
+   */
+  killHandle(path: string, handle: AgentHandle): void {
+    try {
+      handle.kill?.();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log.append("agent.exited", path, {
+        reason: `The agent could not be killed: ${message}`,
+      });
+    }
   }
 
   /**
@@ -350,11 +653,291 @@ export class Session {
    * @returns The mailbox of the agent.
    */
   mailbox(path: string): Mailbox {
-    const known = this.mailboxes.get(path);
+    return this.#mailboxView(path);
+  }
+
+  /**
+   * The view of a mailbox, built when it is not there yet.
+   *
+   * The view shares the mailbox state the kernel folds; the waiters it holds
+   * are runtime bookkeeping and are not state.
+   *
+   * @param path - The canonical path of the agent.
+   * @returns The view of the mailbox.
+   */
+  #mailboxView(path: string): Mailbox {
+    const known = this.#mailboxViews.get(path);
     if (known) return known;
-    const created = new Mailbox(path);
-    this.mailboxes.set(path, created);
+    const created = new Mailbox(
+      path,
+      this.#clock,
+      mailboxOf(this.#state.mailboxes, path),
+    );
+    this.#mailboxViews.set(path, created);
     return created;
+  }
+
+  /**
+   * Waits for mail to reach a mailbox, or for the timeout to run out.
+   *
+   * The wait is woken by the mailbox itself rather than by polling: the time
+   * it takes from the mail being posted to this call returning does not
+   * depend on a polling interval.
+   *
+   * @param path - The canonical path of the agent.
+   * @param timeoutMs - How long to wait, in milliseconds.
+   */
+  async waitForMail(path: string, timeoutMs: number): Promise<void> {
+    this.#mailWaiters.add(path);
+    try {
+      const mailbox = this.mailbox(path);
+      if (mailbox.pendingCount > 0) return;
+      const arrival = mailbox.waitForArrival();
+      let timer!: TimerHandle;
+      await new Promise<void>((resolve) => {
+        // The two events are harmless to repeat: cancelling a timer that has
+        // already run, dropping a wait that has already settled and resolving
+        // the promise a second time all do nothing.
+        const finish = (): void => {
+          this.#clock.cancel(timer);
+          arrival.cancel();
+          resolve();
+        };
+        timer = this.#clock.schedule(finish, timeoutMs);
+        void arrival.promise.then(finish);
+      });
+    } finally {
+      this.#mailWaiters.delete(path);
+    }
+  }
+
+  /**
+   * Puts a piece of mail into a mailbox and records it (FR-C-1, FR-K-9).
+   *
+   * The `mail.posted` event carries the recipient, the kind, whether the mail
+   * waits for the next message boundary, whether it wakes an idle agent and
+   * why it was sent.
+   *
+   * @param recipient - The canonical path of the agent.
+   * @param kind - What sort of mail it is.
+   * @param payload - What the mail carries.
+   * @param recipientBusy - Whether the recipient is executing a turn.
+   * @param reason - Why the mail was sent.
+   * @param cause - The sequence number of the event that caused it (A-39).
+   * @returns The piece of mail and the event that was written for it.
+   * @throws Error when the fold did not put the mail into the mailbox.
+   */
+  postMail(
+    recipient: string,
+    kind: MailKind,
+    payload: unknown,
+    recipientBusy: boolean,
+    reason: string,
+    cause?: number,
+  ): { item: MailItem; event: EventRecord } {
+    const mailboxState = mailboxOf(this.#state.mailboxes, recipient);
+    const id = mailboxState.counter + 1;
+    const atBoundary = recipientBusy;
+    const wakes = !recipientBusy && MAIL_RULES[kind].wakesWhenIdle;
+    const event = this.log.append("mail.posted", recipient, {
+      recipient,
+      kind,
+      id,
+      payload,
+      atBoundary,
+      wakes,
+      reason,
+      ...(cause === undefined ? {} : { cause }),
+    });
+    this.apply(event);
+    const item = this.mailbox(recipient)
+      .peek()
+      .find((entry) => entry.id === id);
+    if (!item)
+      throw new Error(`The mail ${id} of ${recipient} was not folded.`);
+    return { item, event };
+  }
+
+  /**
+   * Records that mail was taken out of a mailbox (FR-C-3).
+   *
+   * @param path - The canonical path of the owner.
+   * @param items - The pieces of mail that were taken.
+   * @param cause - The event that caused the delivery (A-39).
+   */
+  deliver(path: string, items: readonly MailItem[], cause?: number): void {
+    if (items.length === 0) return;
+    const event = this.log.append("mail.delivered", path, {
+      recipient: path,
+      mail: items.map((item) => ({ id: item.id, kind: item.kind })),
+      ...(cause === undefined ? {} : { cause }),
+    });
+    this.apply(event);
+  }
+
+  /**
+   * Hands the pending mail to a turn that is starting (FR-K-10.2, FR-K-10.5).
+   *
+   * The mail the input already carries as its own text is left alone: it was
+   * never taken out of the mailbox, so it stays unread, but the input that
+   * carried it is recorded and the piece is not offered again.
+   *
+   * @param path - The canonical path of the agent.
+   * @param carried - The mail numbers the input itself carries.
+   * @returns The mail that rides on the input.
+   */
+  takeTurnMail(path: string, carried: readonly number[] = []): MailItem[] {
+    const prompted = new Set(carried);
+    const items = this.mailbox(path)
+      .peek()
+      .filter((item) => item.prompted !== true && !prompted.has(item.id));
+    if (items.length === 0) return [];
+    this.deliver(path, items);
+    return items;
+  }
+
+  /**
+   * Wakes an idle agent that holds waking mail (FR-K-10.1, FR-K-10.6).
+   *
+   * A task or a turn-ended notification wakes an agent that is not executing
+   * a turn. The wake is a turn, so it needs a free concurrency slot; when
+   * there is none the mail stays and a later turn end retries. A paused or
+   * ended session, a closed or crashed agent, an agent without a handle and
+   * an agent blocked in `wait_agent` are not woken; their mail is kept.
+   *
+   * @param path - The canonical path of the agent.
+   * @returns Whether a turn was started.
+   */
+  settleMail(path: string): boolean {
+    const handle = this.#wakeable(path);
+    if (!handle) return false;
+    const items = this.mailbox(path)
+      .peek()
+      .filter((item) => item.prompted !== true);
+    const trigger = items.find((item) => this.#policy.wakesIdle(item.kind));
+    if (!trigger) return false;
+    if (this.tracker.runningCount >= this.tracker.limits.concurrency) {
+      return false;
+    }
+    this.#wake(path, handle, items, trigger);
+    return true;
+  }
+
+  /**
+   * The handle of an agent that may be woken, or null (FR-K-10.6).
+   *
+   * @param path - The canonical path of the agent.
+   * @returns The handle to drive, or null when the agent must not be woken.
+   */
+  #wakeable(path: string): AgentHandle | null {
+    if (this.#stopping) return null;
+    const state = this.metadata.state;
+    if (state !== "idle" && state !== "running") return null;
+    if (this.#mailWaiters.has(path)) return null;
+    const node = this.tree.get(path);
+    if (!node || node.status === "running") return null;
+    if (node.status === "shutdown" || node.status === "crashed") return null;
+    return this.handles.get(path) ?? null;
+  }
+
+  /**
+   * Starts the woken turn and records the wake and the delivery.
+   *
+   * @param path - The canonical path of the agent.
+   * @param handle - The handle that drives the agent.
+   * @param items - The undelivered mail.
+   * @param trigger - The piece of mail that wakes the agent.
+   */
+  #wake(
+    path: string,
+    handle: AgentHandle,
+    items: readonly MailItem[],
+    trigger: MailItem,
+  ): void {
+    const cause = typeof trigger.seq === "number" ? trigger.seq : undefined;
+    const woken = this.log.append("mail.woken", path, {
+      recipient: path,
+      reason: trigger.reason ?? "mail_woken",
+      kind: trigger.kind,
+      ...(cause === undefined ? {} : { cause }),
+    });
+    this.apply(woken);
+    this.deliver(path, items, cause);
+    const text = wakeInputText(this.#profile, items, trigger);
+    void handle
+      .send(text, "mail_woken", {
+        ...(cause === undefined ? {} : { cause }),
+        attachMail: false,
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * Retries the wake of every agent that holds waking mail (FR-K-10.6).
+   *
+   * A turn end frees a concurrency slot and is the message boundary of a busy
+   * agent, so every turn end retries the wakes that were waiting.
+   */
+  settlePendingWakes(): void {
+    if (this.#stopping) return;
+    for (const node of this.tree.list()) this.settleMail(node.path);
+  }
+
+  /**
+   * Subscribes to the moment the session has settled.
+   *
+   * A session has settled when the runtime has finished everything a turn set
+   * in motion: the turn's own events, the notifications it posts to other
+   * agents, and every wake those notifications start. When the listener runs,
+   * no agent is running a turn and no turn is waiting to start; a turn a wake
+   * starts is already recorded as running by then.
+   *
+   * The listener is called once per settlement. The runtime announces at the
+   * end of every turn and wherever else an agent stops being `running` or
+   * `pending_init` without its turn reaching the end.
+   *
+   * @param listener - What to call when the session settles.
+   * @returns The function that unsubscribes the listener.
+   */
+  onSettled(listener: () => void): () => void {
+    this.#settledListeners.add(listener);
+    return () => {
+      this.#settledListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Tells every settled listener that the runtime has finished a turn.
+   *
+   * The runtime calls this as the last step of a turn, after
+   * {@link settlePendingWakes}, so a listener that asks whether the session
+   * is quiet gets the exact answer.
+   */
+  announceSettled(): void {
+    for (const listener of this.#settledListeners) listener();
+  }
+
+  /**
+   * Stops the session from waking anyone while it is shutting down.
+   *
+   * The state becomes `ended` only at the end of the stop, so a turn that
+   * ends during the window must not start another one (FR-K-10.6).
+   */
+  beginStop(): void {
+    this.#stopping = true;
+  }
+
+  /**
+   * Whether an agent is blocked in `wait_agent` (FR-K-10.1).
+   *
+   * Such an agent is not idle: the mail it waits for must reach it instead of
+   * waking it.
+   *
+   * @param path - The canonical path of the agent.
+   * @returns Whether the agent is waiting for mail.
+   */
+  isWaitingForMail(path: string): boolean {
+    return this.#mailWaiters.has(path);
   }
 
   /**
@@ -367,7 +950,108 @@ export class Session {
    * @throws BoardError when the name is not valid or the channel exists.
    */
   createBoardChannel(name: string, author: string): BoardChannelState {
-    return this.board.createChannel(name, author);
+    if (!isValidChannelName(name)) {
+      throw new BoardError(
+        "invalid_channel_name",
+        `A channel name may only hold lowercase letters, digits, underscores and dashes, at most 64 of them: ${name}`,
+      );
+    }
+    if (this.#state.board.channels.has(name)) {
+      throw new BoardError(
+        "channel_exists",
+        `There already is a channel called ${name}.`,
+      );
+    }
+    const createdAt = this.#clock.timestamp();
+    const event = this.log.append(
+      "board.channel_created",
+      author === "user" ? undefined : author,
+      { name, createdAt },
+    );
+    this.apply(event);
+    return { name, createdAt };
+  }
+
+  /**
+   * Subscribes an agent to a channel or a thread (FR-B-4).
+   *
+   * The event is written first and the board is folded from it, so the live
+   * board and a restart follow the same subscription event.
+   *
+   * @param agentPath - The canonical path of the agent.
+   * @param target - The channel to follow, the thread to follow, or both.
+   * @returns The subscriptions of the agent after the change.
+   * @throws BoardError when the target does not exist.
+   */
+  subscribeBoard(agentPath: string, target: BoardTarget): BoardSubscriptions {
+    if (target.channel === undefined && target.thread === undefined) {
+      throw new BoardError(
+        "no_target",
+        "Name a channel or a thread to subscribe to.",
+      );
+    }
+    this.#requireBoardChannel(target.channel);
+    this.#requireBoardThread(target.thread);
+    const event = this.log.append("board.subscribed", agentPath, {
+      ...(target.channel === undefined ? {} : { channel: target.channel }),
+      ...(target.thread === undefined ? {} : { thread: target.thread }),
+    });
+    this.apply(event);
+    return this.board.subscriptionsOf(agentPath);
+  }
+
+  /**
+   * Unsubscribes an agent from a channel or a thread (FR-B-4).
+   *
+   * @param agentPath - The canonical path of the agent.
+   * @param target - The channel to stop following, the thread to stop
+   *   following, or both.
+   * @returns The subscriptions of the agent after the change.
+   * @throws BoardError when neither a channel nor a thread is named.
+   */
+  unsubscribeBoard(agentPath: string, target: BoardTarget): BoardSubscriptions {
+    if (target.channel === undefined && target.thread === undefined) {
+      throw new BoardError(
+        "no_target",
+        "Name a channel or a thread to unsubscribe from.",
+      );
+    }
+    if (!this.#state.board.subscriptions.has(agentPath)) {
+      return this.board.subscriptionsOf(agentPath);
+    }
+    const event = this.log.append("board.unsubscribed", agentPath, {
+      ...(target.channel === undefined ? {} : { channel: target.channel }),
+      ...(target.thread === undefined ? {} : { thread: target.thread }),
+    });
+    this.apply(event);
+    return this.board.subscriptionsOf(agentPath);
+  }
+
+  /**
+   * Refuses a channel a subscription names that the board does not have.
+   *
+   * @param name - The channel name, when one is named.
+   * @throws BoardError when the channel does not exist.
+   */
+  #requireBoardChannel(name: string | undefined): void {
+    if (name !== undefined && !this.#state.board.channels.has(name)) {
+      throw new BoardError("no_channel", `There is no channel called ${name}.`);
+    }
+  }
+
+  /**
+   * Refuses a thread a subscription names that the board does not have.
+   *
+   * @param threadId - The thread number, when one is named.
+   * @throws BoardError when the thread does not exist.
+   */
+  #requireBoardThread(threadId: number | undefined): void {
+    if (threadId !== undefined && !this.#state.board.threads.has(threadId)) {
+      throw new BoardError(
+        "no_thread",
+        `There is no thread with the number ${threadId}.`,
+      );
+    }
   }
 
   /**
@@ -390,11 +1074,19 @@ export class Session {
         `There is no agent at ${mention} to notify.`,
       );
     }
-    const outcome = this.board.post(input);
-    for (const agentPath of outcome.notified) {
-      this.#deliverBoardMail(agentPath, outcome.post);
+    const post = composePost(this.#state.board, input, this.#clock.timestamp());
+    const event = this.log.append(
+      "board.post_created",
+      post.author === "user" ? undefined : post.author,
+      postEventData(post),
+    );
+    this.apply(event);
+    const stored = this.#state.board.posts.get(post.id) ?? post;
+    const notified = notifiedOf(this.#state.board, stored);
+    for (const agentPath of notified) {
+      this.#deliverBoardMail(agentPath, stored);
     }
-    return outcome;
+    return { post: stored, notified };
   }
 
   /**
@@ -414,13 +1106,24 @@ export class Session {
     sourceSeq?: number,
     about: string = ROOT_PATH,
   ): BoardPostOutcome["post"] {
-    return this.board.post({
-      author: about,
-      body: text,
-      channel: "runtime",
-      system: true,
-      ...(sourceSeq === undefined ? {} : { sourceSeq }),
-    }).post;
+    const post = composePost(
+      this.#state.board,
+      {
+        author: about,
+        body: text,
+        channel: "runtime",
+        system: true,
+        ...(sourceSeq === undefined ? {} : { sourceSeq }),
+      },
+      this.#clock.timestamp(),
+    );
+    const event = this.log.append(
+      "board.post_created",
+      post.author === "user" ? undefined : post.author,
+      postEventData(post),
+    );
+    this.apply(event);
+    return this.#state.board.posts.get(post.id) ?? post;
   }
 
   /**
@@ -432,7 +1135,8 @@ export class Session {
   #deliverBoardMail(agentPath: string, post: BoardPostOutcome["post"]): void {
     const node = this.tree.get(agentPath);
     if (!node) return;
-    this.mailbox(agentPath).post(
+    this.postMail(
+      agentPath,
       "board",
       {
         event: "board.post",
@@ -443,6 +1147,7 @@ export class Session {
         preview: previewOf(post.body),
       },
       node.status === "running",
+      "board_notification",
     );
   }
 
@@ -453,16 +1158,11 @@ export class Session {
    * @param error - Why the session failed, when it failed.
    */
   setState(state: SessionState, error?: string): void {
-    this.metadata = {
-      ...this.metadata,
-      state,
-      updatedAt: new Date().toISOString(),
-      ...(error ? { error } : {}),
-    };
-    this.log.append("session.state", undefined, {
+    const event = this.log.append("session.state_changed", undefined, {
       state,
       ...(error ? { error } : {}),
     });
+    this.apply(event);
   }
 
   /**
@@ -475,13 +1175,8 @@ export class Session {
    */
   markUnmanaged(reason: string): void {
     if (this.metadata.unmanaged === true) return;
-    this.metadata = {
-      ...this.metadata,
-      unmanaged: true,
-      unmanagedReason: reason,
-      updatedAt: new Date().toISOString(),
-    };
-    this.log.append("agent.unmanaged", ROOT_PATH, { reason });
+    const event = this.log.append("agent.unmanaged", ROOT_PATH, { reason });
+    this.apply(event);
     this.writeSnapshot();
   }
 
@@ -524,7 +1219,12 @@ export class Session {
    * @returns Whether the report paused the session.
    */
   recordUsage(path: string, usage: ReportedUsage): boolean {
-    this.tracker.recordUsage(path, usage);
+    const event = this.log.append("agent.usage", path, {
+      used: usage.used,
+      size: usage.size,
+      ...(usage.cost === undefined ? {} : { cost: { amount: usage.cost } }),
+    });
+    this.apply(event);
     this.touch(path);
     return this.checkBudget();
   }
@@ -547,12 +1247,6 @@ export class Session {
       `The session reached its ${reason} limit and was paused; ` +
       "the running turns were cancelled. Raise the limit with " +
       "session_set_limits to continue, or end the session.";
-    const pause: SessionPause = {
-      reason,
-      since: new Date(this.#now()).toISOString(),
-      summary,
-    };
-    this.metadata = { ...this.metadata, paused: pause };
     const pausedEvent = this.log.append("session.paused", undefined, {
       reason,
       summary,
@@ -560,9 +1254,12 @@ export class Session {
       usage: this.usageReport(),
       limits: this.tracker.limits,
     });
+    this.apply(pausedEvent);
     this.postRuntimeSummary(summary, pausedEvent.seq);
     for (const handle of this.handles.values()) {
-      void handle.interrupt().catch(() => undefined);
+      void handle.interrupt().catch((error: unknown) => {
+        this.recordEffectFailure("cancel", handle.path, error, handle.path);
+      });
     }
     this.setState("paused");
     this.writeSnapshot();
@@ -577,32 +1274,13 @@ export class Session {
   resumePaused(): boolean {
     if (this.metadata.state !== "paused") return false;
     if (this.tracker.exhausted) return false;
-    const { paused: _paused, ...rest } = this.metadata;
-    void _paused;
-    this.metadata = rest;
-    this.log.append("session.resumed", undefined, { reason: "limits_raised" });
+    const event = this.log.append("session.resumed", undefined, {
+      reason: "limits_raised",
+    });
+    this.apply(event);
     this.setState("idle");
     this.writeSnapshot();
     return true;
-  }
-
-  /**
-   * Records every unread piece of mail in the event log (FR-C-3).
-   *
-   * The record is what lets the next daemon put the unread mail back into the
-   * mailbox of the agent.
-   */
-  recordUnread(): void {
-    for (const [agentPath, mailbox] of this.mailboxes) {
-      for (const item of mailbox.peek()) {
-        this.log.append("mailbox.unread", agentPath, {
-          id: item.id,
-          kind: item.kind,
-          payload: item.payload,
-          at: item.at,
-        });
-      }
-    }
   }
 
   /**
@@ -640,18 +1318,38 @@ export class Session {
         reason: `The daemon may run ${this.#globalLimit()} agent processes.`,
       };
     }
-    const node = this.#addNode(admitted.parent, taskName);
-    if ("code" in node) return node;
-    const spawned = this.log.append("agent.spawned", node.path, {
-      kind: node.kind,
+    let path: string;
+    try {
+      path = this.tree.nextPath(admitted.parent.path, taskName);
+    } catch (error) {
+      return {
+        code: "unknown_agent_kind",
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    const spawned = this.log.append("agent.spawned", path, {
+      kind: admitted.parent.kind,
+      name: taskName,
       worktree,
     });
+    this.apply(spawned);
+    const node = this.tree.get(path);
+    if (!node) {
+      return {
+        code: "unknown_agent_kind",
+        reason: `The agent ${path} was not added.`,
+      };
+    }
     this.postRuntimeSummary(
       `The agent ${node.path} (${node.kind}) was spawned.`,
       spawned.seq,
       node.path,
     );
-    return this.#startChild(node, message, worktree);
+    return this.#startChild(
+      node,
+      wrapSpawnTask(this.#profile, message),
+      worktree,
+    );
   }
 
   /**
@@ -684,24 +1382,6 @@ export class Session {
   }
 
   /**
-   * Adds the node of a new child to the tree.
-   *
-   * @param parent - The node of the parent.
-   * @param taskName - The path segment the new agent gets.
-   * @returns The node of the new agent, or the code and reason of the refusal.
-   */
-  #addNode(parent: AgentNode, taskName: string): AgentNode | SpawnRefusal {
-    try {
-      return this.tree.addChild(parent.path, taskName, parent.kind);
-    } catch (error) {
-      return {
-        code: "unknown_agent_kind",
-        reason: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }
-
-  /**
    * Starts a node that was admitted and gives it its first task (FR-T-3).
    *
    * @param node - The node of the new agent.
@@ -715,14 +1395,14 @@ export class Session {
     worktree: boolean,
   ): Promise<{ path: string; status: string } | SpawnRefusal> {
     if (!this.starter) {
-      this.mailbox(node.path).post("task", { text: message }, false);
+      this.postMail(node.path, "task", { text: message }, false, "spawn_task");
       return { path: node.path, status: node.status };
     }
     try {
       const handle = await this.starter.start(
         {
           path: node.path,
-          kind: node.kind,
+          kind: node.kind as AgentKind,
           cwd: this.metadata.workspace,
           sessionId: this.id,
           ...(worktree ? { worktree: true } : {}),
@@ -731,20 +1411,26 @@ export class Session {
       );
       this.handles.set(node.path, handle);
       // The task description is the first input of the new agent (FR-T-3).
-      void handle.send(message).catch(() => undefined);
-      this.tree.setStatus(node.path, "running");
-      this.log.append("agent.status", node.path, { status: "running" });
+      void handle
+        .send(message, "spawn_task", { attachMail: false })
+        .catch(() => undefined);
+      this.setAgentStatus(node.path, "running");
       return { path: node.path, status: "running" };
     } catch (error) {
-      this.tree.setStatus(node.path, "errored");
-      this.log.append("agent.status", node.path, { status: "errored" });
+      const reason = effectFailureReason(error);
       const code = (error as { code?: unknown }).code;
+      if (code === "worktree_unavailable") {
+        this.recordEffectFailure("worktree", node.path, error, node.path);
+      }
+      this.setAgentStatus(node.path, "errored");
+      // The child stopped being pending_init without a turn to end.
+      this.announceSettled();
       return {
         code:
           code === "worktree_unavailable"
             ? "worktree_unavailable"
             : "start_failed",
-        reason: error instanceof Error ? error.message : String(error),
+        reason,
       };
     }
   }
@@ -756,15 +1442,164 @@ export class Session {
    * a list read from disk shows the numbers without replaying the log
    * (FR-L-3, FR-R-3).
    *
-   * @returns The path of the snapshot.
+   * @returns The path of the snapshot, or undefined when it could not be written.
    */
-  writeSnapshot(): string {
-    this.metadata = {
-      ...this.metadata,
-      activeTimeMs: this.tracker.activeTimeMs,
-      usage: this.usageReport(),
-    };
-    return writeSnapshot(path.dirname(this.log.file), this.metadata);
+  writeSnapshot(): string | undefined {
+    // The metadata getter already projects the active time and the usage, so
+    // the snapshot is written without touching the state. A failure is
+    // recorded as an event and swallowed: the snapshot is a cache of the
+    // event log, and the caller can go on (FR-L-3, D-38).
+    return writeSnapshotSafe(
+      path.dirname(this.log.file),
+      this.metadata,
+      (error) =>
+        this.recordEffectFailure("snapshot", this.log.directory, error),
+    );
+  }
+
+  /**
+   * Records the failure of a side effect (D-38).
+   *
+   * The event goes through the log's registry seam, and the append itself is
+   * guarded: a log that cannot take the event leaves the caller with the
+   * behaviour it had before. The one effect whose failure is not recorded is
+   * the discard of a worktree while the session is deleted, because the log
+   * is being deleted too (see {@link SessionManager.delete}).
+   *
+   * @param effect - Which kind of effect failed.
+   * @param target - The agent path, session id or session directory.
+   * @param error - What the effect failed with.
+   * @param agent - The agent the effect was for, when it was for one.
+   */
+  recordEffectFailure(
+    effect: EffectKind,
+    target: string,
+    error: unknown,
+    agent?: string,
+  ): void {
+    appendEffectFailure(
+      this.log,
+      effect,
+      target,
+      effectFailureReason(error),
+      agent,
+    );
+  }
+
+  /**
+   * Creates the channels every session starts with (FR-B-3, A-5).
+   *
+   * The creation is an event, so a restart folds the same channels.
+   */
+  openDefaultChannels(): void {
+    for (const name of DEFAULT_CHANNELS) {
+      if (this.#state.board.channels.has(name)) continue;
+      const createdAt = this.#clock.timestamp();
+      const event = this.log.append("board.channel_created", undefined, {
+        name,
+        createdAt,
+        default: true,
+      });
+      this.apply(event);
+    }
+  }
+
+  /**
+   * Holds the callback that releases a turn blocked on a pending item.
+   *
+   * The callback is runtime bookkeeping, not state; the item is already in
+   * the queue the request event folded.
+   *
+   * @param id - The number the request event gave the item.
+   * @param settle - Called with the answer when the user answers the item.
+   */
+  holdDecision(id: number, settle: (answer: PendingAnswer) => void): void {
+    this.decisions.hold(id, settle);
+  }
+
+  /**
+   * Answers a pending item (FR-P-9).
+   *
+   * The item is taken out of the live queue by the decision event its
+   * callback writes, and the fold applies that event before the callback
+   * returns. An item that has no callback in this process gets the same
+   * decision event written here, so the live queue stays equal to the folded
+   * one.
+   *
+   * @param id - The number of the item.
+   * @param answer - The answer the user gave, when there is one.
+   * @returns The item that was answered, or null when there was none.
+   */
+  answerDecision(id: number, answer: PendingAnswer = {}): PendingItem | null {
+    const item = this.decisions.get(id);
+    if (!item) return null;
+    const settle = this.decisions.takeSettler(id);
+    if (settle) {
+      settle(answer);
+    } else {
+      this.#decideWithoutSettler(item, answer);
+    }
+    return item;
+  }
+
+  /**
+   * Writes the decision event of an item that has no callback here.
+   *
+   * @param item - The item that was answered.
+   * @param answer - The answer the user gave.
+   */
+  #decideWithoutSettler(item: PendingItem, answer: PendingAnswer): void {
+    if (item.kind === "permission") {
+      const decided = this.log.append("permission.decided", item.agentPath, {
+        requestId: item.id,
+        rule: item.rule,
+        option: answer.option ?? null,
+        answer: answer.answer ?? null,
+        decidedBy: "user",
+      });
+      this.apply(decided);
+      return;
+    }
+    const accepted = answer.answer !== undefined;
+    const decided = this.log.append("question.decided", item.agentPath, {
+      requestId: item.id,
+      action: accepted ? "accept" : "decline",
+      ...(accepted ? { content: answer.answer } : {}),
+      decidedBy: "user",
+    });
+    this.apply(decided);
+  }
+
+  /**
+   * Releases every pending item of the session (FR-S-6).
+   *
+   * The settler of an item writes the decision event that takes it out of the
+   * queue; an item without a settler gets the same event written here, so the
+   * live queue stays equal to the folded one.
+   *
+   * @param answer - The answer every item is settled with.
+   */
+  releasePending(answer: PendingAnswer = {}): void {
+    for (const item of this.decisions.list()) item.settle(answer);
+    for (const item of this.decisions.list()) {
+      const decided =
+        item.kind === "permission"
+          ? this.log.append("permission.decided", item.agentPath, {
+              requestId: item.id,
+              rule: item.rule ?? "runtime",
+              option: null,
+              answer: null,
+              reason: "the session stopped",
+              decidedBy: "runtime",
+            })
+          : this.log.append("question.decided", item.agentPath, {
+              requestId: item.id,
+              action: "decline",
+              reason: "the session stopped",
+              decidedBy: "runtime",
+            });
+      this.apply(decided);
+    }
   }
 
   /**
@@ -785,8 +1620,10 @@ export interface SessionManagerOptions {
   readonly configDir: string;
   /** The layer that starts the agents, when there is one. */
   readonly starter?: AgentStarter;
-  /** The clock, so that the tests can decide what time it is. */
-  readonly now?: () => number;
+  /** The clock every timestamp of the manager comes from. */
+  readonly clock?: Clock;
+  /** The source of the random identifiers of the sessions. */
+  readonly random?: RandomSource;
   /** Looks a kind of agent up, to enforce the unmanaged rule (FR-P-2). */
   readonly resolveKind?: (
     kind: string,
@@ -797,6 +1634,13 @@ export interface SessionManagerOptions {
   readonly supportsResume?: (kind: string) => boolean;
   /** The manager of the worktrees, so a delete can check and discard them. */
   readonly worktrees?: WorktreeManager;
+  /**
+   * The hash of the experiment profile the sessions are created under
+   * (FR-K-7), recorded in every `session.created`.
+   */
+  readonly profileHash?: string;
+  /** The effective experiment profile the sessions run under (S-8). */
+  readonly profile?: Profile;
 }
 
 /**
@@ -818,8 +1662,10 @@ export class SessionManager {
   /** The layer that starts the agents, when there is one. */
   starter: AgentStarter | undefined;
 
-  /** The clock, so that the tests can decide what time it is. */
-  readonly #now: () => number;
+  /** The clock every timestamp of the manager comes from. */
+  readonly #clock: Clock;
+  /** The source of the random identifiers of the sessions. */
+  readonly #random: RandomSource;
   /** The sessions that are open, by their id. */
   readonly #sessions = new Map<string, Session>();
   /** Looks a kind of agent up, to enforce the unmanaged rule (FR-P-2). */
@@ -834,6 +1680,10 @@ export class SessionManager {
   readonly #supportsResume: ((kind: string) => boolean) | undefined;
   /** The manager of the worktrees (FR-W-5, FR-S-7). */
   readonly #worktrees: WorktreeManager;
+  /** The hash of the profile every new session records (FR-K-7). */
+  readonly #profileHash: string | undefined;
+  /** The profile every session runs under (S-8). */
+  readonly #profile: Profile;
 
   /**
    * Builds the manager.
@@ -843,12 +1693,15 @@ export class SessionManager {
   constructor(options: SessionManagerOptions) {
     this.#configDir = options.configDir;
     this.starter = options.starter;
-    this.#now = options.now ?? Date.now;
+    this.#clock = options.clock ?? systemClock;
+    this.#random = options.random ?? systemRandom;
     this.#resolveKind = options.resolveKind;
     this.#globalProcessLimit =
       options.globalProcessLimit ?? Number.POSITIVE_INFINITY;
     this.#supportsResume = options.supportsResume;
     this.#worktrees = options.worktrees ?? new WorktreeManager(this.#configDir);
+    this.#profileHash = options.profileHash;
+    this.#profile = options.profile ?? DEFAULT_PROFILE;
   }
 
   /**
@@ -921,9 +1774,9 @@ export class SessionManager {
     createPrivateDirectory(this.directory);
     const directory = path.join(this.directory, id);
     createPrivateDirectory(directory);
-    const log = new EventLog(directory);
+    const log = new EventLog(directory, this.#clock);
     const limits: Limits = { ...DEFAULT_LIMITS, ...input.limits };
-    const git = readWorkspaceGitState(input.workspace);
+    const git = input.gitState ?? readWorkspaceGitState(input.workspace);
     const metadata = this.#metadataFor(id, input, limits, adapter, git);
     const session = new Session(
       id,
@@ -931,22 +1784,39 @@ export class SessionManager {
       log,
       limits,
       this.starter,
-      this.#now,
+      this.#clock,
       this.#globalAdmission(),
+      this.#profile,
     );
     this.#sessions.set(id, session);
-    log.append("session.created", undefined, {
+    const created = log.append("session.created", undefined, {
       workspace: input.workspace,
       agentKind: input.agentKind,
       title: metadata.title,
       gitRepository: git.gitRepository,
       ...(git.branch === undefined ? {} : { branch: git.branch }),
+      limits: { ...limits },
+      ...(this.#profileHash === undefined
+        ? {}
+        : { profileHash: this.#profileHash }),
+      ...(metadata.unmanaged === true
+        ? {
+            unmanaged: true,
+            ...(metadata.unmanagedReason === undefined
+              ? {}
+              : { unmanagedReason: metadata.unmanagedReason }),
+          }
+        : {}),
     });
-    session.board.ensureDefaults(true);
-    const root = session.tree.addRoot(input.agentKind);
-    const spawned = log.append("agent.spawned", root.path, {
+    session.apply(created);
+    session.openDefaultChannels();
+    const spawned = log.append("agent.spawned", ROOT_PATH, {
       kind: input.agentKind,
+      name: "root",
     });
+    session.apply(spawned);
+    const root = session.tree.get(ROOT_PATH);
+    if (!root) throw new Error("The root agent was not added.");
     session.postRuntimeSummary(
       `The root agent ${root.path} (${input.agentKind}) was spawned.`,
       spawned.seq,
@@ -985,10 +1855,12 @@ export class SessionManager {
         session.log,
       );
       session.handles.set(root.path, handle);
-      // The root was started but no turn is running: the agent is idle.
-      session.tree.setStatus(root.path, "completed");
+      // The root was started but no turn is running: the agent is idle. The
+      // `session.state_changed` event is what moves the root out of pending_init.
       session.touch(root.path);
       session.setState("idle");
+      // The root left pending_init; no turn has run yet.
+      session.announceSettled();
     } catch (error) {
       const code = (error as { code?: number }).code;
       const reason =
@@ -997,13 +1869,19 @@ export class SessionManager {
           : error instanceof Error
             ? error.message
             : String(error);
-      session.tree.setStatus(root.path, "errored");
       session.setState("error", reason);
-      session.log.append("session.state", undefined, {
-        state: "error",
-        reason,
-        code: code ?? null,
-      });
+      const stateEvent = session.log.append(
+        "session.state_changed",
+        undefined,
+        {
+          state: "error",
+          reason,
+          code: code ?? null,
+        },
+      );
+      session.apply(stateEvent);
+      // The root left pending_init because its start failed.
+      session.announceSettled();
     }
   }
 
@@ -1065,8 +1943,8 @@ export class SessionManager {
       agentKind: input.agentKind,
       workspace: input.workspace,
       state: "starting",
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: this.#clock.timestamp(),
+      updatedAt: this.#clock.timestamp(),
       pendingCount: 0,
       gitRepository: git.gitRepository,
       ...(git.branch === undefined ? {} : { branch: git.branch }),
@@ -1082,8 +1960,8 @@ export class SessionManager {
    * @returns The id.
    */
   #newId(): string {
-    const stamp = this.#now().toString(36);
-    const noise = randomUUID().slice(0, 8);
+    const stamp = this.#clock.now().toString(36);
+    const noise = this.#random.uuid().slice(0, 8);
     return `s-${stamp}-${noise}`;
   }
 
@@ -1112,7 +1990,10 @@ export class SessionManager {
       return found;
     }
     for (const id of ids) {
-      const metadata = readSnapshot(path.join(this.directory, id));
+      const sessionDir = path.join(this.directory, id);
+      // A session of the previous version is no longer listed (A-41).
+      if (hasEarlierVersionEvent(sessionDir)) continue;
+      const metadata = readSnapshot(sessionDir);
       if (metadata) found.push(metadata);
     }
     return found.sort((left, right) =>
@@ -1131,16 +2012,40 @@ export class SessionManager {
   }
 
   /**
+   * Says why a session with an id cannot be used.
+   *
+   * A session of the previous version is not opened at all (A-41), so a call
+   * that names one is told that rather than that the session does not exist.
+   *
+   * @param id - The identifier the session is known by.
+   * @returns The message the caller shows.
+   */
+  missingSessionMessage(id: string): string {
+    if (
+      isValidSessionId(id) &&
+      hasEarlierVersionEvent(path.join(this.directory, id))
+    ) {
+      return `The session ${id} was recorded by an earlier version and cannot be opened.`;
+    }
+    return `There is no session with the id ${id}.`;
+  }
+
+  /**
    * The snapshot of a session.
    *
    * @param id - The identifier the session is known by.
    * @returns What the interface shows about it, or null when there is none.
+   * @throws Error when the session was recorded by an earlier version (A-41).
    */
   snapshot(id: string): SessionMetadata | null {
     const live = this.#sessions.get(id);
     if (live) return live.metadata;
     if (!isValidSessionId(id)) return null;
-    return readSnapshot(path.join(this.directory, id));
+    const sessionDir = path.join(this.directory, id);
+    if (hasEarlierVersionEvent(sessionDir)) {
+      throw new EarlierVersionSessionError(id);
+    }
+    return readSnapshot(sessionDir);
   }
 
   /**
@@ -1170,14 +2075,16 @@ export class SessionManager {
   setLimits(id: string, changes: Partial<Limits>): Limits | null {
     const session = this.#sessions.get(id);
     if (!session) return null;
-    const limits = session.tracker.setLimits(changes);
-    session.metadata = { ...session.metadata, limits: { ...limits } };
-    session.log.append("session.limits", undefined, { limits });
+    const limits = { ...session.tracker.limits, ...changes };
+    const event = session.log.append("session.limits_changed", undefined, {
+      limits,
+    });
+    session.apply(event);
     // Raising a limit is the way out of the paused state (FR-R-5): when the
     // session is no longer over budget, it goes back to idle with its agents.
     if (session.metadata.state === "paused") session.resumePaused();
     session.writeSnapshot();
-    return limits;
+    return session.tracker.limits;
   }
 
   /**
@@ -1215,16 +2122,19 @@ export class SessionManager {
   async stop(id: string): Promise<boolean> {
     const session = this.#sessions.get(id);
     if (!session) return false;
-    for (const handle of session.handles.values()) {
-      await handle.interrupt().catch(() => undefined);
-      await handle.close().catch(() => undefined);
+    session.beginStop();
+    for (const [agentPath, handle] of session.handles) {
+      await handle.interrupt().catch((error: unknown) => {
+        session.recordEffectFailure("cancel", agentPath, error, agentPath);
+      });
+      await session.closeHandle(agentPath, handle);
     }
     session.handles.clear();
-    session.decisions.answerAll({});
-    session.recordUnread();
+    session.releasePending();
     this.#clearRecordPids(session, "session_stopped");
     session.setState("ended");
     session.writeSnapshot();
+    session.announceSettled();
     return true;
   }
 
@@ -1265,60 +2175,62 @@ export class SessionManager {
       session.writeSnapshot();
       return;
     }
+    session.beginStop();
     const handles = [...session.handles.entries()];
     await Promise.all(
-      handles.map(([, handle]) => handle.interrupt().catch(() => undefined)),
+      handles.map(([agentPath, handle]) =>
+        handle.interrupt().catch((error: unknown) => {
+          session.recordEffectFailure("cancel", agentPath, error, agentPath);
+        }),
+      ),
     );
-    const timedOut = await this.#closeWithin(handles, timeoutMs);
+    const timedOut = await this.#closeWithin(session, handles, timeoutMs);
     if (timedOut) {
-      for (const [, handle] of handles) handle.kill?.();
+      for (const [agentPath, handle] of handles) {
+        session.killHandle(agentPath, handle);
+      }
     }
     session.handles.clear();
-    session.decisions.answerAll({});
-    const interruptedAt = new Date(this.#now()).toISOString();
+    session.releasePending();
     for (const node of session.tree.list()) {
       if (!ALIVE_STATUSES.includes(node.status)) continue;
-      session.tree.setStatus(node.path, "interrupted");
-      session.log.append("agent.status", node.path, {
-        status: "interrupted",
-        reason,
-      });
+      session.setAgentStatus(node.path, "interrupted", reason);
     }
-    session.recordUnread();
-    session.metadata = {
-      ...session.metadata,
-      interrupted: true,
-      interruptedAt,
-    };
     session.setState("idle");
-    session.log.append("daemon.stopped", undefined, { reason });
+    const stopped = session.log.append("daemon.stopped", undefined, { reason });
+    session.apply(stopped);
     this.#clearRecordPids(session, reason);
     session.writeSnapshot();
+    session.announceSettled();
   }
 
   /**
    * Closes the handles of a session within one overall window.
    *
+   * @param session - The session whose handles are closed.
    * @param handles - The handles to close.
    * @param timeoutMs - How long they have to leave.
    * @returns Whether the window ran out with a handle still open.
    */
   async #closeWithin(
+    session: Session,
     handles: readonly [string, AgentHandle][],
     timeoutMs: number,
   ): Promise<boolean> {
     if (handles.length === 0) return false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer!: TimerHandle;
     const closed = Promise.all(
-      handles.map(([, handle]) => handle.close().catch(() => undefined)),
+      handles.map(([agentPath, handle]) =>
+        session.closeHandle(agentPath, handle),
+      ),
     ).then(() => false);
     const timeout = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(true), timeoutMs);
+      timer = this.#clock.schedule(() => resolve(true), timeoutMs);
     });
     try {
       return await Promise.race([closed, timeout]);
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
+      this.#clock.cancel(timer);
     }
   }
 
@@ -1349,13 +2261,16 @@ export class SessionManager {
   /**
    * Opens a session that was persisted by an earlier daemon (FR-L-8).
    *
-   * The caller rebuilds the tree from the event log; this puts the session
+   * The caller folds the event log into the state; this puts the session
    * back into the manager so that the server tier can use it.
    *
    * @param id - The identifier the session is known by.
    * @param metadata - What the snapshot says about it.
    * @param log - Its event log.
    * @param limits - The limits it runs with.
+   * @param state - The folded state a recovery passes; empty otherwise.
+   * @param lastEventAt - When the last event of the log was written, in
+   *   milliseconds, so the session does not have to read the log to learn it.
    * @returns The restored session.
    */
   restore(
@@ -1363,6 +2278,8 @@ export class SessionManager {
     metadata: SessionMetadata,
     log: EventLog,
     limits: Limits,
+    state?: KernelState,
+    lastEventAt?: number,
   ): Session {
     const session = new Session(
       id,
@@ -1370,8 +2287,11 @@ export class SessionManager {
       log,
       limits,
       this.starter,
-      this.#now,
+      this.#clock,
       this.#globalAdmission(),
+      this.#profile,
+      state,
+      lastEventAt,
     );
     this.#sessions.set(id, session);
     return session;
@@ -1413,12 +2333,11 @@ export class SessionManager {
     resumed: boolean;
     mode: "load" | "fresh";
   } {
+    const event = session.log.append("agent.resumed", ROOT_PATH, {
+      mode: "load",
+    });
+    session.apply(event);
     session.setState("idle");
-    session.metadata = {
-      ...session.metadata,
-      interrupted: false,
-      updatedAt: new Date(this.#now()).toISOString(),
-    };
     session.writeSnapshot();
     return { resumed: true, mode: "load" };
   }
@@ -1443,12 +2362,20 @@ export class SessionManager {
     }
     if (!this.starter) {
       session.setState("idle");
+      session.announceSettled();
       return { resumed: false, mode: "fresh" };
     }
-    const handle = await this.starter.start(intent, session.log);
+    const handle = await this.starter
+      .start(intent, session.log)
+      .catch((error: unknown) => {
+        session.recordEffectFailure("resume", session.id, error, ROOT_PATH);
+        throw error;
+      });
     const outcome = this.#resumedWith(session, handle, "fresh");
     session.touch(ROOT_PATH);
-    void handle.send(this.#digest(session)).catch(() => undefined);
+    void handle
+      .send(this.#digest(session), "resume_digest", { attachMail: false })
+      .catch(() => undefined);
     return outcome;
   }
 
@@ -1488,17 +2415,12 @@ export class SessionManager {
     mode: "load" | "fresh",
   ): { resumed: boolean; mode: "load" | "fresh" } {
     session.handles.set(ROOT_PATH, handle);
-    session.tree.setStatus(ROOT_PATH, "completed");
-    session.metadata = {
-      ...session.metadata,
-      interrupted: false,
-      resumeMode: mode,
-      updatedAt: new Date(this.#now()).toISOString(),
-    };
-    session.log.append("agent.status", ROOT_PATH, { status: "completed" });
-    session.log.append("agent.resumed", ROOT_PATH, { mode });
+    session.setAgentStatus(ROOT_PATH, "completed");
+    const resumed = session.log.append("agent.resumed", ROOT_PATH, { mode });
+    session.apply(resumed);
     session.setState("idle");
     session.writeSnapshot();
+    session.announceSettled();
     return { resumed: true, mode };
   }
 
@@ -1519,23 +2441,14 @@ export class SessionManager {
       .slice(-20)
       .map((event) => `${event.seq} ${event.type} ${event.agent ?? ""}`.trim());
     return truncateText(
-      [
-        "# Restart digest",
-        "This session was interrupted when the daemon stopped and has been",
-        "started again as a fresh root. Here is what happened before.",
-        `- Working directory: ${session.metadata.workspace}`,
-        `- Agent kind: ${session.metadata.agentKind}`,
-        `- Tree: ${tree}`,
-        `- Recent activity: ${recent.join("; ")}`,
-        "",
-        "## Recent conversation",
-        "",
-        ...conversationDigestLines(events),
-        "",
-        "## Message board highlights",
-        "",
-        ...boardDigestLines(events),
-      ].join("\n"),
+      renderResumeDigest(resumeDigestTemplate(this.#profile), {
+        workspace: session.metadata.workspace,
+        agentKind: session.metadata.agentKind,
+        tree,
+        recent: recent.join("; "),
+        conversation: conversationDigestLines(events).join("\n"),
+        board: boardDigestLines(events).join("\n"),
+      }),
     ) as string;
   }
 
@@ -1565,7 +2478,7 @@ export class SessionManager {
    * @param now - The current time, for the tests.
    * @returns The canonical paths of the agents that were unloaded.
    */
-  async unloadIdleAgents(now: number = this.#now()): Promise<string[]> {
+  async unloadIdleAgents(now: number = this.#clock.now()): Promise<string[]> {
     const unloaded: string[] = [];
     for (const session of this.#sessions.values()) {
       const window = this.idleUnloadWindow(session);
@@ -1591,7 +2504,7 @@ export class SessionManager {
     const unloaded: string[] = [];
     for (const [path, handle] of session.handles) {
       if (!this.#isIdleLongEnough(session, path, window, now)) continue;
-      await handle.close().catch(() => undefined);
+      await session.closeHandle(path, handle);
       session.handles.delete(path);
       this.#forgetProcess(session, path);
       session.log.append("agent.unloaded", path, { reason: "idle" });
@@ -1663,8 +2576,9 @@ export class SessionManager {
   async delete(id: string, force = false): Promise<boolean> {
     assertValidSessionId(id);
     const session = this.#sessions.get(id);
-    const metadata =
-      session?.metadata ?? readSnapshot(path.join(this.directory, id));
+    const sessionDir = path.join(this.directory, id);
+    assertNotEarlierVersion(sessionDir, id, session !== undefined);
+    const metadata = session?.metadata ?? readSnapshot(sessionDir);
     if (!metadata) return false;
     if (metadata.state !== "ended") {
       throw new Error(
@@ -1689,6 +2603,9 @@ export class SessionManager {
    */
   async #discardWorktrees(session: Session | undefined): Promise<void> {
     if (!session) return;
+    // A failure here is not recorded as `runtime.effect_failed`: the log of
+    // the session is deleted right after this call, so there is nowhere to
+    // write the event. This is D-38's one exception.
     for (const worktree of session.worktrees.slice()) {
       await this.#worktrees.discard(worktree);
       session.removeWorktree(worktree.path);
@@ -1714,6 +2631,77 @@ export class SessionManager {
     }
     return changed;
   }
+}
+
+/**
+ * The core fields of the metadata, as the fold and the snapshot seed it.
+ *
+ * @param id - The identifier the session is known by.
+ * @param session - The metadata the fold built.
+ * @param seed - The metadata the snapshot seeded.
+ * @param pendingCount - How many items wait for the user.
+ * @param activeTimeMs - How long the session has been active.
+ * @param usage - The usage of the session and its agents.
+ * @returns The core metadata.
+ */
+function baseMetadata(
+  id: string,
+  session: SessionStateData,
+  seed: SessionMetadata,
+  pendingCount: number,
+  activeTimeMs: number,
+  usage: SessionUsageReport,
+): SessionMetadata {
+  return {
+    id,
+    title: session.title || seed.title,
+    agentKind: session.agentKind || seed.agentKind,
+    workspace: session.workspace || seed.workspace,
+    state:
+      session.state === "starting"
+        ? seed.state
+        : (session.state as SessionState),
+    createdAt: session.createdAt || seed.createdAt,
+    updatedAt: session.updatedAt || seed.updatedAt,
+    pendingCount,
+    gitRepository: session.gitRepository,
+    activeTimeMs,
+    usage,
+    limits: { ...session.limits } as unknown as Limits,
+  };
+}
+
+/**
+ * The optional markers of the metadata the fold set.
+ *
+ * @param session - The metadata the fold built.
+ * @returns The markers that are set.
+ */
+function markerMetadata(session: SessionStateData): Partial<SessionMetadata> {
+  const fields: Record<string, unknown> = {};
+  if (session.branch !== undefined) fields.branch = session.branch;
+  if (session.error !== undefined) fields.error = session.error;
+  if (session.interrupted !== undefined) {
+    fields.interrupted = session.interrupted;
+  }
+  if (session.interruptedAt !== undefined) {
+    fields.interruptedAt = session.interruptedAt;
+  }
+  if (session.unmanaged !== undefined) fields.unmanaged = session.unmanaged;
+  if (session.unmanagedReason !== undefined) {
+    fields.unmanagedReason = session.unmanagedReason;
+  }
+  if (session.paused !== undefined) {
+    fields.paused = {
+      reason: session.paused.reason as SessionPause["reason"],
+      since: session.paused.since,
+      summary: session.paused.summary,
+    };
+  }
+  if (session.resumeMode !== undefined) {
+    fields.resumeMode = session.resumeMode as "load" | "fresh";
+  }
+  return fields as Partial<SessionMetadata>;
 }
 
 /**

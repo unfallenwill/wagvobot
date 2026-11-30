@@ -92,10 +92,15 @@ describe("the tools in a session", () => {
       agentKind: "codex",
       workspace: "/tmp",
     });
-    const child = session.tree.addChild("/root", "child", "codex");
+    session.apply(
+      session.log.append("agent.spawned", "/root/child", {
+        kind: "codex",
+        name: "child",
+      }),
+    );
     return {
       session,
-      child: child.path,
+      child: "/root/child",
       context: {
         identity: { sessionId: session.id, agentPath: "/root" },
         session,
@@ -316,20 +321,33 @@ describe("the lifecycle tools on a running agent", () => {
       context,
     );
     actions.length = 0;
-    session.tree.setStatus("/root/worker", "completed");
+    session.setAgentStatus("/root/worker", "completed");
     await findAgentTool("followup_task")?.call(
       { target: "/root/worker", message: "more" },
       context,
     );
     expect(actions).toEqual(["send:/root/worker:more"]);
     actions.length = 0;
-    session.tree.setStatus("/root/worker", "running");
+    session.setAgentStatus("/root/worker", "running");
     await findAgentTool("followup_task")?.call(
       { target: "/root/worker", message: "later" },
       context,
     );
     expect(actions).toEqual([]);
-    expect(session.mailbox("/root/worker").unreadCount).toBe(2);
+    // The idle follow-up was the text of its turn and is delivered; only the
+    // task queued for the busy agent is still unread (FR-K-10.1).
+    expect(session.mailbox("/root/worker").unreadCount).toBe(1);
+    expect(
+      session.log
+        .readAll()
+        .some(
+          (event) =>
+            event.type === "mail.delivered" &&
+            event.agent === "/root/worker" &&
+            Array.isArray(event.data.mail) &&
+            event.data.mail.length === 1,
+        ),
+    ).toBe(true);
   });
 
   it("interrupts and closes the handle of a descendant", async () => {

@@ -25,6 +25,8 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { Readable, Writable } from "node:stream";
+import { systemClock } from "../port-defaults/index.js";
+import type { Clock, TimerHandle } from "../ports/clock.js";
 import {
   client,
   ndJsonStream,
@@ -43,6 +45,7 @@ import {
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { DEFAULT_SHUTDOWN_PLAN } from "./adapter.js";
+import { launchEnvironment } from "./agent-env.js";
 import { toEvent } from "./events.js";
 import type {
   AcpEvent,
@@ -101,6 +104,14 @@ export interface AcpConnectionOptions {
   readonly cwd: string;
   /** The environment of the agent process, on top of the one of the daemon. */
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * Whether `env` is the whole environment of the agent.
+   *
+   * The daemon leaves it false, so the agent inherits the daemon's
+   * environment. An evaluation run sets it true, so that only the whitelisted
+   * environment and the adapter's own variables reach the agent.
+   */
+  readonly envOnly?: boolean;
   /** How long a request may take before it is given up on. */
   readonly requestTimeoutMs?: number;
   /** How long the handshake may take; the adapter of Codex is downloaded on
@@ -120,6 +131,8 @@ export interface AcpConnectionOptions {
   ) => Promise<ElicitationDecision>;
   /** Called with every piece of standard error the agent writes. */
   readonly onStderr?: (text: string) => void;
+  /** The clock and timers of the connection (design S-3). */
+  readonly clock?: Clock;
 }
 
 /**
@@ -268,15 +281,23 @@ export class SpawnedAgentProcess implements AgentProcess {
   readonly #exit: Promise<ExitInfo>;
   /** Resolves the exit promise. */
   #resolveExit!: (info: ExitInfo) => void;
+  /** The clock the exit window is measured on. */
+  readonly #clock: Clock;
 
   /**
    * Watches the process of an agent.
    *
    * @param child - The spawned process that runs the agent.
    * @param onStderr - Called with every piece of standard error.
+   * @param clock - The clock the exit window is measured on.
    */
-  constructor(child: ChildProcess, onStderr?: (text: string) => void) {
+  constructor(
+    child: ChildProcess,
+    onStderr?: (text: string) => void,
+    clock: Clock = systemClock,
+  ) {
     this.#child = child;
+    this.#clock = clock;
     this.#exit = new Promise<ExitInfo>((resolve) => {
       this.#resolveExit = resolve;
     });
@@ -376,14 +397,14 @@ export class SpawnedAgentProcess implements AgentProcess {
    * @returns Whether the process left in time.
    */
   async waitForExit(timeoutMs: number): Promise<boolean> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer!: TimerHandle;
     const timeout = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), timeoutMs);
+      timer = this.#clock.schedule(() => resolve(false), timeoutMs);
     });
     try {
       return await Promise.race([this.#exit.then(() => true), timeout]);
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
+      this.#clock.cancel(timer);
     }
   }
 
@@ -417,6 +438,7 @@ function messageOf(error: unknown): string {
  * @param promise - The promise to wait for.
  * @param timeoutMs - How long to wait, in milliseconds.
  * @param message - The message of the rejection.
+ * @param clock - The clock the timeout is measured on.
  * @returns The promise, or a rejection when the time is up.
  * @template T - The type the promise settles with.
  */
@@ -424,12 +446,15 @@ function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
   message: string,
+  clock: Clock,
 ): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer!: TimerHandle;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    timer = clock.schedule(() => reject(new Error(message)), timeoutMs);
   });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([promise, timeout]).finally(() => {
+    clock.cancel(timer);
+  });
 }
 
 /**
@@ -601,6 +626,8 @@ export class AcpConnection {
   readonly #sessions = new Map<string, SessionState>();
   /** The waiters for a session state to reach a value. */
   readonly #waiters = new Set<StateWaiter>();
+  /** The clock and timers of the connection (design S-3). */
+  readonly #clock: Clock;
   /** Whether the connection was closed. */
   #closed = false;
   /** Settles when the connection is closed. */
@@ -622,14 +649,18 @@ export class AcpConnection {
     }
     const child = spawn(command, options.command.slice(1), {
       cwd: options.cwd,
-      env: { ...process.env, ...options.env },
+      env: launchEnvironment(options.env, options.envOnly),
       stdio: ["pipe", "pipe", "pipe"],
       // The agent leads its own process group, so that one signal reaches the
       // launcher, the adapter and the agent itself (FR-L-7).
       detached: process.platform !== "win32",
       windowsHide: true,
     });
-    const agent = new SpawnedAgentProcess(child, options.onStderr);
+    const agent = new SpawnedAgentProcess(
+      child,
+      options.onStderr,
+      options.clock,
+    );
     const streams: AcpConnectionStreams = {
       output: Writable.toWeb(
         child.stdin as Writable,
@@ -659,6 +690,7 @@ export class AcpConnection {
   ) {
     this.#process = agent;
     this.#options = options;
+    this.#clock = options.clock ?? systemClock;
     this.#closedSeen = new Promise<ExitInfo>((resolve) => {
       this.#resolveClosed = resolve;
     });
@@ -1046,12 +1078,12 @@ export class AcpConnection {
         sessionId,
         test,
         settle: (met) => {
-          clearTimeout(timer);
+          this.#clock.cancel(timer);
           this.#waiters.delete(waiter);
           resolve(met);
         },
       };
-      const timer = setTimeout(() => {
+      const timer = this.#clock.schedule(() => {
         this.#waiters.delete(waiter);
         resolve(false);
       }, timeoutMs);
@@ -1143,6 +1175,7 @@ export class AcpConnection {
       pending,
       limit,
       `The agent did not answer ${method} within ${limit} ms.`,
+      this.#clock,
     );
   }
 

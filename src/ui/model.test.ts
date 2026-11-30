@@ -67,7 +67,9 @@ describe("reading values", () => {
     expect(eventTypeOf(event(1, "agent.agent.message", "/root"))).toBe(
       "agent.message",
     );
-    expect(eventTypeOf(event(1, "agent.status", "/root"))).toBe("agent.status");
+    expect(eventTypeOf(event(1, "agent.status_changed", "/root"))).toBe(
+      "agent.status_changed",
+    );
   });
 
   it("reads the text of an event", () => {
@@ -85,7 +87,9 @@ describe("reading values", () => {
 describe("system notes", () => {
   it("describes every note type", () => {
     expect(
-      systemNoteOf(event(1, "agent.status", "/root", { status: "running" })),
+      systemNoteOf(
+        event(1, "agent.status_changed", "/root", { status: "running" }),
+      ),
     ).toContain("running");
     expect(
       systemNoteOf(
@@ -93,7 +97,9 @@ describe("system notes", () => {
       ),
     ).toContain("completed");
     expect(
-      systemNoteOf(event(3, "session.state", undefined, { state: "idle" })),
+      systemNoteOf(
+        event(3, "session.state_changed", undefined, { state: "idle" }),
+      ),
     ).toContain("idle");
     expect(
       systemNoteOf(event(4, "session.paused", undefined, { summary: "spent" })),
@@ -101,33 +107,47 @@ describe("system notes", () => {
     expect(
       systemNoteOf(event(5, "agent.unmanaged", "/root", { reason: "no mode" })),
     ).toContain("no mode");
-    expect(systemNoteOf(event(6, "permission.requested", "/root"))).toContain(
-      "permission request",
-    );
+    expect(
+      systemNoteOf(event(6, "permission.requested", "/root")),
+    ).toBeUndefined();
     expect(systemNoteOf(event(7, "permission.decided", "/root"))).toContain(
       "answered",
     );
+    expect(
+      systemNoteOf(
+        event(7, "permission.decided", "/root", { decidedBy: "user" }),
+      ),
+    ).toContain("answered");
+    expect(
+      systemNoteOf(
+        event(7, "permission.decided", "/root", { decidedBy: "rule" }),
+      ),
+    ).toBeUndefined();
+    expect(
+      systemNoteOf(
+        event(7, "permission.decided", "/root", {
+          decidedBy: "collaboration tool",
+        }),
+      ),
+    ).toBeUndefined();
     expect(systemNoteOf(event(8, "agent.message", "/root"))).toBeUndefined();
   });
 
   it("falls back when a note carries no value", () => {
-    expect(systemNoteOf(event(1, "agent.status", undefined))).toContain(
+    expect(systemNoteOf(event(1, "agent.status_changed", undefined))).toContain(
       "The agent is unknown",
     );
     expect(systemNoteOf(event(2, "agent.turn_ended", undefined))).toContain(
       "unknown",
     );
-    expect(systemNoteOf(event(3, "session.state", undefined))).toContain(
-      "unknown",
-    );
+    expect(
+      systemNoteOf(event(3, "session.state_changed", undefined)),
+    ).toContain("unknown");
     expect(systemNoteOf(event(4, "session.paused", undefined))).toBe(
       "The session was paused.",
     );
     expect(systemNoteOf(event(5, "agent.unmanaged", "/root"))).toContain(
       "no reason given",
-    );
-    expect(systemNoteOf(event(6, "permission.requested", undefined))).toContain(
-      "an agent",
     );
     expect(systemNoteOf(event(7, "permission.decided", undefined))).toContain(
       "an agent",
@@ -157,7 +177,7 @@ describe("the conversation", () => {
     const conversation = buildConversation(
       [
         event(1, "agent.message.delta", "/root", { text: "one" }),
-        event(2, "agent.status", "/root", { status: "running" }),
+        event(2, "agent.status_changed", "/root", { status: "running" }),
         event(3, "agent.message.delta", "/root", { text: "two" }),
       ],
       "/root",
@@ -177,7 +197,7 @@ describe("the conversation", () => {
           text: "other",
           target: "/root/a",
         }),
-        event(3, "session.state", undefined, { state: "running" }),
+        event(3, "session.state_changed", undefined, { state: "running" }),
         event(4, "agent.message", "/root/a", { text: "not mine" }),
         event(5, "message.user", undefined, { text: "everywhere" }),
       ],

@@ -16,15 +16,21 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import {
   AGENT_TOOLS,
-  agentDepth,
-  agentToolsFor,
+  agentToolsForAgent,
   type AgentToolDefinition,
+  type AgentToolResult,
 } from "../runtime/agent-tools.js";
 import {
   agentEnvironmentText,
   parentPathOf,
 } from "../runtime/agent-environment.js";
+import {
+  openingParagraph,
+  toolDescription,
+  toolEnabled,
+} from "../runtime/profile.js";
 import type { RuntimeState } from "../runtime/state.js";
+import type { Session } from "../runtime/session.js";
 import type { TokenStore } from "../runtime/tokens.js";
 
 /**
@@ -63,13 +69,37 @@ export function tokenFromRequest(request: Request): string | undefined {
 }
 
 /**
+ * Applies the profile to the tools an agent is shown (FR-K-7, S-8).
+ *
+ * A tool the profile disables is left out, and a description the profile
+ * names replaces the one the code carries. A regular run without a profile
+ * gets the built-in list and text unchanged.
+ *
+ * @param state - The resident state of the runtime.
+ * @param tools - The tools the agent may use.
+ * @returns The tools the agent is shown.
+ */
+function describedTools(
+  state: RuntimeState,
+  tools: readonly AgentToolDefinition[],
+): readonly AgentToolDefinition[] {
+  return tools
+    .filter((tool) => toolEnabled(state.profile, tool.name))
+    .map((tool) => ({
+      ...tool,
+      description: toolDescription(state.profile, tool.name, tool.description),
+    }));
+}
+
+/**
  * The tools the caller of a request may see (FR-T-3).
  *
  * The token names the session and the canonical path; the tree gives the
  * depth. An agent at the depth limit cannot have descendants, so the three
  * tools that manage them are left out of the list it sees. A token that is
  * not in force still gets the whole list, so that a call is answered with the
- * sentence that says the token is not valid instead of "unknown tool".
+ * sentence that says the token is not valid instead of "unknown tool". The
+ * profile may hide more tools and change their descriptions (S-8).
  *
  * @param state - The resident state of the runtime.
  * @param token - The token the request carried.
@@ -80,12 +110,12 @@ function toolsForRequest(
   token: string | undefined,
 ): readonly AgentToolDefinition[] {
   const identity = state.tokens.resolve(token);
-  if (!identity) return AGENT_TOOLS;
+  if (!identity) return describedTools(state, AGENT_TOOLS);
   const session = state.sessions.get(identity.sessionId);
-  if (!session) return AGENT_TOOLS;
-  return agentToolsFor(
-    agentDepth(session, identity.agentPath),
-    session.tracker.limits.depth,
+  if (!session) return describedTools(state, AGENT_TOOLS);
+  return describedTools(
+    state,
+    agentToolsForAgent(session, identity.agentPath, state.coordination),
   );
 }
 
@@ -111,11 +141,16 @@ function instructionsForRequest(
   if (!session) return undefined;
   const node = session.tree.get(identity.agentPath);
   const limits = session.tracker.limits;
-  const tools = agentToolsFor(
-    agentDepth(session, identity.agentPath),
-    limits.depth,
-  ).map((tool) => tool.name);
-  const extra = state.config.team.instructions;
+  const tools = agentToolsForAgent(
+    session,
+    identity.agentPath,
+    state.coordination,
+  )
+    .filter((tool) => toolEnabled(state.profile, tool.name))
+    .map((tool) => tool.name);
+  const root = identity.agentPath === "/root";
+  const extra =
+    openingParagraph(state.profile, root) ?? state.config.team.instructions;
   return agentEnvironmentText({
     path: identity.agentPath,
     parent: node?.parent ?? parentPathOf(identity.agentPath),
@@ -176,11 +211,36 @@ export function createAgentMcpServer(
         const adapter = options.state.registry.get(
           identity.agentPath.split("/")[1] ?? "",
         );
-        const result = await tool.call(args as Record<string, unknown>, {
-          identity,
+        const called = session.log.append(
+          "runtime.tool_called",
+          identity.agentPath,
+          {
+            tool: tool.name,
+            arguments: args as Record<string, unknown>,
+          },
+        );
+        // A tool that throws must not take the request down with it: the
+        // failure is recorded as the result of the call, with the sequence
+        // number of `runtime.tool_called` as its cause (FR-K-3, A-39), and the caller
+        // gets an MCP error result instead of a protocol failure.
+        let result: AgentToolResult;
+        try {
+          result = await tool.call(args as Record<string, unknown>, {
+            identity,
+            session,
+            matchPermission: adapter?.mapPermission ?? (() => "unrecognised"),
+            policy: options.state.coordination,
+          });
+        } catch (error) {
+          result = failedToolResult(error);
+        }
+        recordToolReturned(
           session,
-          matchPermission: adapter?.mapPermission ?? (() => "unrecognised"),
-        });
+          identity.agentPath,
+          tool.name,
+          result,
+          called.seq,
+        );
         return {
           content: [{ type: "text", text: result.text }] as {
             type: "text";
@@ -196,6 +256,61 @@ export function createAgentMcpServer(
     );
   }
   return server;
+}
+
+/**
+ * The answer of a collaboration tool that threw.
+ *
+ * The text and the structured answer carry the message the error named, so
+ * that the caller and the `runtime.tool_returned` event both say why the call failed.
+ *
+ * @param error - What the tool threw.
+ * @returns The answer to return and to record.
+ */
+function failedToolResult(error: unknown): AgentToolResult {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    text: message,
+    structured: { code: "tool_failed", message },
+    isError: true,
+  };
+}
+
+/**
+ * Records the return of a collaboration tool.
+ *
+ * @param session - The session the caller belongs to.
+ * @param agentPath - The canonical path of the caller.
+ * @param tool - The name of the tool.
+ * @param result - What the tool answered.
+ * @param cause - The sequence number of the `runtime.tool_called` event (A-39).
+ */
+function recordToolReturned(
+  session: Session,
+  agentPath: string,
+  tool: string,
+  result: AgentToolResult,
+  cause: number,
+): void {
+  const errorCode = errorCodeOf(result.structured);
+  session.log.append("runtime.tool_returned", agentPath, {
+    tool,
+    result: result.structured ?? { text: result.text },
+    ...(errorCode === undefined ? {} : { errorCode }),
+    isError: result.isError === true,
+    cause,
+  });
+}
+
+/**
+ * The error code a structured tool answer carries, when it carries one.
+ *
+ * @param structured - The structured answer of the tool.
+ * @returns The code, or undefined when the answer names none.
+ */
+function errorCodeOf(structured: Record<string, unknown> | undefined): unknown {
+  if (!structured) return undefined;
+  return structured.code ?? structured.error;
 }
 
 /**

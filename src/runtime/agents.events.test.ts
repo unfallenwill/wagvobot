@@ -3,15 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decisionOfQuestion } from "./agents.js";
-import { matchPermissionOptions } from "./acp/adapter.js";
 import { messageTextOf } from "./acp/events.js";
 import type { PendingItem } from "./decisions.js";
 import type { EventRecord } from "./events.js";
 import { ROOT_PATH } from "./tree.js";
 import type { Session } from "./session.js";
-import { createRuntimeState, type RuntimeState } from "./state.js";
-import { projectRoot } from "../config.js";
-import type { AgentAdapter } from "./types.js";
+import { createScriptedState } from "./testing/scripted-runtime.js";
+import type { RuntimeState } from "./state.js";
 
 const directories: string[] = [];
 
@@ -41,38 +39,19 @@ const LIFECYCLE_TYPES = new Set([
   "agent.spawned",
   "agent.started",
   "agent.session_loaded",
-  "agent.ask_first",
+  "agent.ask_first_applied",
   "agent.unmanaged",
-  "agent.worktree",
-  "agent.status",
+  "agent.worktree_changed",
+  "agent.status_changed",
   "agent.turn_ended",
   "agent.resumed",
   "agent.unloaded",
+  "agent.prompt.opening",
+  "agent.prompt.sent",
+  "agent.prompt.returned",
+  "agent.turn_started",
+  "agent.exited",
 ]);
-
-/**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @param mode - The behaviour of the scripted agent.
- * @returns A stand-in for a real agent.
- */
-function fakeAdapter(mode: string): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-        ...(mode ? [mode] : []),
-      ],
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
 
 /**
  * A session with the scripted agent behind it.
@@ -85,8 +64,7 @@ async function sessionWithFakeAgent(): Promise<{
 }> {
   const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-events-"));
   directories.push(directory);
-  const state = createRuntimeState({ configDir: directory, withAgents: true });
-  state.registry.addCustom("codex", fakeAdapter(""));
+  const { state } = createScriptedState({ configDir: directory });
   const session = await state.sessions.create({
     agentKind: "codex",
     workspace: directory,
@@ -318,7 +296,7 @@ describe("a question of an agent", () => {
       data: { message: "Which cache should I use?" },
     });
 
-    session.decisions.answer(item.id, { answer: { cache: "redis" } });
+    session.answerDecision(item.id, { answer: { cache: "redis" } });
     await running;
 
     expect(session.decisions.size).toBe(0);
@@ -338,7 +316,7 @@ describe("a question of an agent", () => {
     const childPath = await spawnWorker(session);
     const { running, item } = await startQuestion(session, childPath);
 
-    session.decisions.answer(item.id, {});
+    session.answerDecision(item.id, {});
     await running;
 
     expect(eventOfType(session, "question.decided")).toMatchObject({
@@ -354,7 +332,7 @@ describe("a question of an agent", () => {
     const childPath = await spawnWorker(session);
     const { running, item } = await startQuestion(session, childPath);
 
-    session.decisions.answer(item.id, { option: "cancel" });
+    session.answerDecision(item.id, { option: "cancel" });
     await running;
 
     expect(eventOfType(session, "question.decided")).toMatchObject({

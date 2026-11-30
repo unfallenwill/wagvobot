@@ -2,13 +2,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { matchPermissionOptions } from "./acp/adapter.js";
 import { RuntimeFacade } from "./runtime.js";
 import type { Session } from "./session.js";
 import { createRuntimeState } from "./state.js";
+import { createScriptedState } from "./testing/scripted-runtime.js";
 import { ROOT_PATH } from "./tree.js";
-import { projectRoot } from "../config.js";
-import type { AgentAdapter } from "./types.js";
 
 const directories: string[] = [];
 
@@ -17,28 +15,6 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-/**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @returns A stand-in for a real agent.
- */
-function fakeAdapter(): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-      ],
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
 
 /**
  * Waits for the authoritative message of an agent to be written.
@@ -69,11 +45,7 @@ describe("the Markdown export of a session", () => {
   it("holds every section of FR-U-11 with its content", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-export-"));
     directories.push(directory);
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
-    state.registry.addCustom("codex", fakeAdapter());
+    const { state } = createScriptedState({ configDir: directory });
     const facade = new RuntimeFacade(state);
     const session = await state.sessions.create({
       agentKind: "codex",
@@ -98,50 +70,58 @@ describe("the Markdown export of a session", () => {
     expect(toChild.isError).toBeUndefined();
     await waitForMessages(session, child.path, 2);
 
-    session.tree.setWorktree(
-      child.path,
-      "wagvobot/s/worker",
-      "/var/tmp/wagvobot-s/worker",
+    session.apply(
+      session.log.append("agent.worktree_changed", child.path, {
+        action: "create",
+        branch: "wagvobot/s/worker",
+        path: "/tmp/wagvobot-s/worker",
+      }),
     );
-    session.decisions.add(
-      {
-        sessionId: session.id,
-        agentPath: child.path,
-        kind: "permission",
+    session.apply(
+      session.log.append("permission.requested", child.path, {
         title: "Run rm -rf build",
+        kind: "execute",
+        pending: true,
+        pendingId: 1,
+        sessionId: session.id,
         description: "The agent asks to delete the build directory.",
         context: { command: "rm -rf build" },
         options: {
           verbatim: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
         },
         rule: "ask",
-      },
-      () => undefined,
+      }),
     );
-    session.decisions.add(
-      {
+    session.holdDecision(1, () => undefined);
+    session.apply(
+      session.log.append("question.requested", child.path, {
+        message: "Which cache?",
+        mode: "form",
+        pending: true,
+        pendingId: 2,
         sessionId: session.id,
-        agentPath: child.path,
-        kind: "question",
         title: "Which cache?",
         description: "The agent asks which cache to use.",
         context: { type: "object" },
         fields: { cache: "string" },
-      },
-      () => undefined,
+      }),
     );
-    session.metadata = {
-      ...session.metadata,
-      unmanaged: true,
-      unmanagedReason: "The fake adapter cannot be governed.",
-      interrupted: true,
-      interruptedAt: "2026-11-28T00:00:00.000Z",
-      paused: {
+    session.holdDecision(2, () => undefined);
+    session.apply(
+      session.log.append("agent.unmanaged", ROOT_PATH, {
+        reason: "The fake adapter cannot be governed.",
+      }),
+    );
+    const stopped = session.log.append("daemon.stopped", undefined, {
+      reason: "test",
+    });
+    session.apply(stopped);
+    session.apply(
+      session.log.append("session.paused", undefined, {
         reason: "tokens",
-        since: "2026-11-28T00:00:00.000Z",
         summary: "The token limit was reached.",
-      },
-    };
+      }),
+    );
 
     const answer = facade.sessionExport(session.id);
     expect(answer.isError).toBeUndefined();
@@ -157,7 +137,7 @@ describe("the Markdown export of a session", () => {
     expect(markdown).toContain("- Pending items: 2");
     expect(markdown).toContain("- Unmanaged: yes");
     expect(markdown).toContain("- Paused: tokens since");
-    expect(markdown).toContain("- Interrupted at: 2026-11-28T00:00:00.000Z");
+    expect(markdown).toContain(`- Interrupted at: ${stopped.ts}`);
 
     // The conversation with the root: the user message and the final reply.
     expect(markdown).toContain("## Conversation with the root");
@@ -184,7 +164,7 @@ describe("the Markdown export of a session", () => {
     // The worktree and the pending items.
     expect(markdown).toContain("## Worktrees");
     expect(markdown).toContain("branch `wagvobot/s/worker`");
-    expect(markdown).toContain("`/var/tmp/wagvobot-s/worker`");
+    expect(markdown).toContain("`/tmp/wagvobot-s/worker`");
     expect(markdown).toContain("## Pending items");
     expect(markdown).toContain("Run rm -rf build");
     expect(markdown).toContain("- Options:");

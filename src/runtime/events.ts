@@ -27,6 +27,13 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import {
+  EVENT_SCHEMAS,
+  type EventData,
+  type EventKey,
+} from "./kernel/events/registry.js";
+import { systemClock } from "./port-defaults/index.js";
+import type { Clock } from "./ports/clock.js";
 import type { SessionMetadata } from "./types.js";
 
 /** The name of the event log inside the session directory. */
@@ -115,14 +122,18 @@ export class EventLog {
   #seq: number;
   /** The file descriptor of the log. */
   #fd: number | null = null;
+  /** The clock every timestamp of the log comes from. */
+  readonly #clock: Clock;
 
   /**
    * Opens the log of a session, creating it when it is not there yet.
    *
    * @param directory - The directory of the session.
+   * @param clock - The clock the event timestamps come from.
    */
-  constructor(directory: string) {
+  constructor(directory: string, clock: Clock = systemClock) {
     this.directory = directory;
+    this.#clock = clock;
     this.file = path.join(directory, EVENT_LOG_NAME);
     createPrivateDirectory(directory);
     if (!existsSync(this.file)) {
@@ -144,20 +155,25 @@ export class EventLog {
   /**
    * Appends an event to the log.
    *
-   * @param type - The kind of event, as in the table of FR-L-2.
+   * The name has to be one of the registry, and the data has to satisfy the
+   * schema of that name (FR-K-9). A name the registry does not hold cannot be
+   * passed: the parameter is typed as a registry key.
+   *
+   * @param type - The kind of event, one of the registry.
    * @param agent - The agent the event is about, when it is about one.
-   * @param data - What the event carries.
+   * @param data - What the event carries; its type comes from the schema.
    * @returns The event that was written.
    */
-  append(
-    type: string,
+  append<K extends EventKey>(
+    type: K,
     agent: string | undefined,
-    data: Record<string, unknown> = {},
+    data: EventData<K>,
   ): EventRecord {
+    EVENT_SCHEMAS[type].parse(data);
     this.#seq += 1;
     const event: EventRecord = {
       seq: this.#seq,
-      ts: new Date().toISOString(),
+      ts: this.#clock.timestamp(),
       type,
       ...(agent ? { agent } : {}),
       data,
@@ -295,6 +311,85 @@ export function writeSnapshot(
   renameSync(temporary, file);
   chmodSync(file, FILE_MODE);
   return file;
+}
+
+/**
+ * Writes the metadata snapshot of a session, swallowing a failure.
+ *
+ * The snapshot is only a cache of what the event log already holds, so a
+ * failure to write it must not bring down the caller (FR-L-3). The failure is
+ * handed to `onFailure` so that the runtime can record it as
+ * `runtime.effect_failed` (D-38); the caller keeps the log and can go on. The
+ * returned path tells the caller whether the write worked.
+ *
+ * @param directory - The directory of the session.
+ * @param metadata - The metadata to write.
+ * @param onFailure - Called with the failure before it is swallowed.
+ * @returns The path of the snapshot, or undefined when it could not be written.
+ */
+export function writeSnapshotSafe(
+  directory: string,
+  metadata: SessionMetadata,
+  onFailure?: (error: unknown) => void,
+): string | undefined {
+  try {
+    return writeSnapshot(directory, metadata);
+  } catch (error) {
+    onFailure?.(error);
+    return undefined;
+  }
+}
+
+/**
+ * The event names the previous version wrote and this one does not.
+ *
+ * The seven names S-12 settled are joined by the legacy `mailbox.unread`
+ * record, which the current version no longer writes. A log that holds any of
+ * them was written by an earlier version.
+ */
+export const EARLIER_VERSION_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "session.state",
+  "session.limits",
+  "agent.status",
+  "agent.worktree",
+  "agent.ask_first",
+  "tool.called",
+  "tool.returned",
+  "mailbox.unread",
+]);
+
+/**
+ * Whether the event log of a session was written by an earlier version.
+ *
+ * The log is read once and the scan stops at the first old name. A directory
+ * without a log has no event of the previous format, so it is not refused
+ * here; the caller decides from what else the directory holds.
+ *
+ * @param directory - The directory of the session.
+ * @returns Whether the log holds an event of the previous format.
+ */
+export function hasEarlierVersionEvent(directory: string): boolean {
+  let content: string;
+  try {
+    content = readFileSync(path.join(directory, EVENT_LOG_NAME), "utf-8");
+  } catch {
+    return false;
+  }
+  for (const line of content.split("\n")) {
+    if (!line.trim()) continue;
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      // The last line was cut in half by a crash: nothing follows it.
+      break;
+    }
+    const type = (event as { type?: unknown } | null)?.type;
+    if (typeof type === "string" && EARLIER_VERSION_EVENT_TYPES.has(type)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

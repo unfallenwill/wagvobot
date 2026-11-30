@@ -16,6 +16,7 @@
     "src/daemon.ts",
     "src/server.ts",
     "src/config.ts",
+    "src/eval/**/*.ts",
     "src/runtime/**/*.ts",
     "src/server/**/*.ts"
   ],

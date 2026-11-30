@@ -6,6 +6,7 @@ import { findAgentTool } from "./agent-tools.js";
 import { SessionManager } from "./session.js";
 import { matchPermissionOptions } from "./acp/adapter.js";
 import type { AgentToolContext } from "./agent-tools.js";
+import { createVirtualClock } from "./testing/virtual-clock.js";
 
 const directories: string[] = [];
 
@@ -40,8 +41,18 @@ async function session(): Promise<{
     agentKind: "codex",
     workspace: "/tmp",
   });
-  const child = created.tree.addChild("/root", "child", "codex");
-  created.tree.addChild(child.path, "grandchild", "codex");
+  created.apply(
+    created.log.append("agent.spawned", "/root/child", {
+      kind: "codex",
+      name: "child",
+    }),
+  );
+  created.apply(
+    created.log.append("agent.spawned", "/root/child/grandchild", {
+      kind: "codex",
+      name: "grandchild",
+    }),
+  );
   return {
     session: created,
     context: {
@@ -55,8 +66,14 @@ async function session(): Promise<{
 describe("the edges of the tools", () => {
   it("refuses a spawn when the session has no room", async () => {
     const { session: created, context } = await session();
-    created.tracker.setLimits({ concurrency: 1, livingAgents: 2 });
-    created.tracker.beginTurn("/root");
+    created.apply(
+      created.log.append("session.limits_changed", undefined, {
+        limits: { ...created.tracker.limits, concurrency: 1, livingAgents: 2 },
+      }),
+    );
+    created.apply(
+      created.log.append("agent.turn_started", "/root", { reason: "test" }),
+    );
     const answer = await findAgentTool("spawn_agent")?.call(
       { task_name: "worker", message: "do it" },
       context,
@@ -92,7 +109,13 @@ describe("the edges of the tools", () => {
 
   it("waits for something that arrives", async () => {
     const { session: created, context } = await session();
-    created.mailbox("/root").post("message", { from: "/root/child" }, false);
+    created.postMail(
+      "/root",
+      "message",
+      { from: "/root/child" },
+      false,
+      "test",
+    );
     const answer = await findAgentTool("wait_agent")?.call(
       { timeout_ms: 10_000 },
       context,
@@ -103,9 +126,13 @@ describe("the edges of the tools", () => {
 
   it("says that the runtime sent something", async () => {
     const { session: created, context } = await session();
-    created
-      .mailbox("/root")
-      .post("reminder", { text: "the budget is low" }, false);
+    created.postMail(
+      "/root",
+      "reminder",
+      { text: "the budget is low" },
+      false,
+      "test",
+    );
     const answer = await findAgentTool("wait_agent")?.call(
       { timeout_ms: 10_000 },
       context,
@@ -116,7 +143,15 @@ describe("the edges of the tools", () => {
   it("says that nothing arrived", async () => {
     const { session: created, context } = await session();
     // The wait is made short, so that the test does not depend on the clock.
-    created.tracker.setLimits({ waitAgentMinMs: 1, waitAgentDefaultMs: 1 });
+    created.apply(
+      created.log.append("session.limits_changed", undefined, {
+        limits: {
+          ...created.tracker.limits,
+          waitAgentMinMs: 1,
+          waitAgentDefaultMs: 1,
+        },
+      }),
+    );
     const answer = await findAgentTool("wait_agent")?.call({}, context);
     expect(String(answer?.text)).toContain("Nothing arrived");
   });
@@ -125,5 +160,81 @@ describe("the edges of the tools", () => {
     const { context } = await session();
     const answer = await findAgentTool("send_message")?.call({}, context);
     expect(answer?.isError).toBe(true);
+  });
+
+  it("does not offer the input's own mail as news", async () => {
+    const clock = createVirtualClock(0);
+    const manager = new SessionManager({ configDir: scratch(), clock });
+    const created = await manager.create({
+      agentKind: "codex",
+      workspace: "/tmp",
+    });
+    const context: AgentToolContext = {
+      identity: { sessionId: created.id, agentPath: "/root" },
+      session: created,
+      matchPermission: matchPermissionOptions,
+    };
+    const posted = created.postMail(
+      "/root",
+      "message",
+      { from: "user", text: "please look" },
+      false,
+      "user_message",
+    );
+    created.apply(
+      created.log.append("agent.turn_started", "/root", {
+        reason: "user_message",
+      }),
+    );
+    created.apply(
+      created.log.append("agent.prompt.sent", "/root", {
+        text: "please look",
+        reason: "user_message",
+        mail: [posted.item.id],
+      }),
+    );
+
+    let settled = false;
+    const first = Promise.resolve(
+      findAgentTool("wait_agent")?.call({ timeout_ms: 10_000 }, context),
+    ).then((answer) => {
+      settled = true;
+      return answer;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    await clock.advance(10_000);
+    const answer = await first;
+    expect(String(answer?.text)).toContain("Nothing arrived");
+    expect(String(answer?.text)).not.toContain("please look");
+    expect(
+      created.log.readAll().some((event) => event.type === "mail.delivered"),
+    ).toBe(false);
+
+    const second = findAgentTool("wait_agent")?.call(
+      { timeout_ms: 10_000 },
+      context,
+    );
+    created.postMail(
+      "/root",
+      "message",
+      { from: "/root/child", text: "done" },
+      false,
+      "test",
+    );
+    const arrived = await second;
+    expect(String(arrived?.text)).toContain("/root/child");
+    expect(String(arrived?.text)).toContain("done");
+    const delivered = created.log
+      .readAll()
+      .filter((event) => event.type === "mail.delivered");
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.data.mail).toEqual([{ id: 2, kind: "message" }]);
+    expect(
+      created
+        .mailbox("/root")
+        .peek()
+        .map((item) => item.id),
+    ).toEqual([posted.item.id]);
   });
 });

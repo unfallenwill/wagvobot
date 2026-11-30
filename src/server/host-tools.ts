@@ -218,10 +218,7 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
         };
       }
       const target = String(args.path);
-      const node = session.tree.setStatus(
-        target,
-        args.action === "close" ? "shutdown" : "interrupted",
-      );
+      const node = session.tree.get(target);
       if (!node) {
         return {
           text: `There is no agent at ${target}.`,
@@ -229,11 +226,12 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
           isError: true,
         };
       }
-      session.log.append("agent.status", target, { status: node.status });
+      const status = args.action === "close" ? "shutdown" : "interrupted";
+      session.setAgentStatus(target, status);
       if (args.action === "close") {
         const handle = session.handles.get(target);
         if (handle) {
-          await handle.close().catch(() => undefined);
+          await session.closeHandle(target, handle);
           session.handles.delete(target);
         }
         const worktree = await closeWorktree(facade, session, target);
@@ -292,11 +290,12 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
         };
       }
       if (args.action === "keep") {
-        session.log.append("agent.worktree", target, {
+        const kept = session.log.append("agent.worktree_changed", target, {
           action: "keep",
           branch: node.worktree.branch,
           path: node.worktree.path,
         });
+        session.apply(kept);
         return {
           text: `The worktree of ${target} is kept.`,
           structured: { path: target, discarded: false },
@@ -409,7 +408,7 @@ const HOST_TOOL_DEFINITIONS: readonly HostToolDefinition[] = [
           isError: true,
         };
       }
-      const answered = session.decisions.answer(Number(args.request_id), {
+      const answered = session.answerDecision(Number(args.request_id), {
         ...(typeof args.option === "string" ? { option: args.option } : {}),
         ...(args.answer && typeof args.answer === "object"
           ? { answer: args.answer as Record<string, unknown> }
@@ -936,17 +935,14 @@ async function closeWorktree(
     };
   }
   const cleanup = await facade.state.worktrees.cleanup(info);
-  session.log.append("agent.worktree", target, {
+  const event = session.log.append("agent.worktree_changed", target, {
     action: cleanup.removed ? "remove" : "keep",
     branch: info.branch,
     path: info.path,
     changedFiles: cleanup.changedFiles,
     ...(cleanup.reason === undefined ? {} : { reason: cleanup.reason }),
   });
-  if (cleanup.removed) {
-    session.tree.clearWorktree(target);
-    session.removeWorktree(info.path);
-  }
+  session.apply(event);
   return {
     removed: cleanup.removed,
     branch: info.branch,
@@ -977,11 +973,12 @@ async function discardWorktree(
 ): Promise<WorktreeOutcome> {
   const info = session.findWorktree(attached.path);
   if (!info) {
-    session.log.append("agent.worktree", target, {
+    const event = session.log.append("agent.worktree_changed", target, {
       action: "discard",
       branch: attached.branch,
       path: attached.path,
     });
+    session.apply(event);
     return {
       removed: false,
       branch: attached.branch,
@@ -990,7 +987,7 @@ async function discardWorktree(
     };
   }
   const result = await facade.state.worktrees.discard(info);
-  session.log.append("agent.worktree", target, {
+  const event = session.log.append("agent.worktree_changed", target, {
     action: "discard",
     branch: info.branch,
     path: info.path,
@@ -998,10 +995,7 @@ async function discardWorktree(
     changedFiles: result.changedFiles,
     ...(result.reason === undefined ? {} : { reason: result.reason }),
   });
-  if (result.removed) {
-    session.tree.clearWorktree(target);
-    session.removeWorktree(info.path);
-  }
+  session.apply(event);
   return {
     removed: result.removed,
     branch: info.branch,
@@ -1053,6 +1047,24 @@ export function toCallToolResult(answer: OperationResult): CallToolResult {
 }
 
 /**
+ * The answer of a host tool that threw.
+ *
+ * The structured answer names a stable code and carries the message, so that
+ * a host reads the failure the same way it reads the tool's own refusals.
+ *
+ * @param error - What the tool threw.
+ * @returns The answer to give instead of the exception.
+ */
+function hostToolFailure(error: unknown): OperationResult {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    text: message,
+    structured: { error: "tool_failed", message },
+    isError: true,
+  };
+}
+
+/**
  * Registers the host-side tools on an MCP server.
  *
  * @param server - The server to register them on.
@@ -1071,8 +1083,15 @@ export function registerHostTools(
     server.registerTool(
       tool.name,
       { description: tool.description, inputSchema: tool.inputSchema },
-      async (args: Record<string, unknown>) =>
-        toCallToolResult(await tool.call(args, facade)),
+      async (args: Record<string, unknown>) => {
+        // A tool that throws must not escape the invocation boundary: the
+        // failure is answered as a structured error, like every refusal.
+        try {
+          return toCallToolResult(await tool.call(args, facade));
+        } catch (error) {
+          return toCallToolResult(hostToolFailure(error));
+        }
+      },
     );
   }
   return server;

@@ -18,6 +18,7 @@ import {
   createPrivateDirectory,
   readSnapshot,
   writeSnapshot,
+  writeSnapshotSafe,
 } from "./events.js";
 import type { SessionMetadata } from "./types.js";
 
@@ -63,8 +64,8 @@ function metadata(id: string): SessionMetadata {
 describe("the event log", () => {
   it("appends an event and numbers it", () => {
     const log = new EventLog(scratch());
-    const first = log.append("session.created", undefined, { a: 1 });
-    const second = log.append("agent.spawned", "/root", { b: 2 });
+    const first = log.append("session.created", undefined, {});
+    const second = log.append("agent.spawned", "/root", {});
     expect(first.seq).toBe(1);
     expect(second.seq).toBe(2);
     expect(log.lastSeq).toBe(2);
@@ -75,11 +76,11 @@ describe("the event log", () => {
     const log = new EventLog(scratch());
     log.append("session.created", undefined, {});
     log.append("agent.spawned", "/root", {});
-    log.append("agent.status", "/root", { status: "running" });
+    log.append("agent.status_changed", "/root", { status: "running" });
     expect(log.readAll().map((event) => event.type)).toEqual([
       "session.created",
       "agent.spawned",
-      "agent.status",
+      "agent.status_changed",
     ]);
   });
 
@@ -87,7 +88,7 @@ describe("the event log", () => {
     const log = new EventLog(scratch());
     log.append("session.created", undefined, {});
     log.append("agent.spawned", "/root", {});
-    log.append("agent.status", "/root", {});
+    log.append("agent.status_changed", "/root", {});
     expect(log.list(1, 10).map((event) => event.seq)).toEqual([2, 3]);
     expect(log.list(2, 1).map((event) => event.seq)).toEqual([3]);
   });
@@ -158,6 +159,15 @@ describe("the metadata snapshot", () => {
     writeSnapshot(directory, metadata("s-1"));
     expect(readdirSync(directory)).toEqual(["meta.json"]);
   });
+
+  it("swallows a snapshot write that fails", () => {
+    const directory = scratch();
+    const occupied = path.join(directory, "occupied");
+    writeFileSync(occupied, "not a directory");
+    const session = path.join(occupied, "session");
+    expect(() => writeSnapshotSafe(session, metadata("s-1"))).not.toThrow();
+    expect(writeSnapshotSafe(session, metadata("s-1"))).toBeUndefined();
+  });
 });
 
 describe("the permissions of the configuration directory", () => {
@@ -206,7 +216,7 @@ describe("the permissions of the configuration directory", () => {
 describe("the edges of the event log", () => {
   it("leaves a value that is not text alone", () => {
     const log = new EventLog(scratch());
-    log.append("agent.spawned", "/root", { count: 3, flag: true });
+    log.append("agent.other", "/root", { count: 3, flag: true });
     expect(log.list(0, 10)[0].data).toEqual({ count: 3, flag: true });
   });
 

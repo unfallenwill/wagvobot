@@ -7,7 +7,7 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import express from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeState } from "../runtime/state.js";
 import { agentEndpointHandler, tokenFromRequest } from "./agent-server.js";
 
@@ -119,6 +119,74 @@ describe("the endpoint of the agents", () => {
       });
       expect(JSON.stringify(answer.content)).toContain("budget_exhausted");
     } finally {
+      await client.close();
+      await endpoint.close();
+    }
+  });
+
+  it("records a tool that throws and answers with an error", async () => {
+    const endpoint = await startEndpoint();
+    const listed = endpoint.state.sessions.list()[0];
+    if (!listed) throw new Error("the endpoint created no session");
+    const session = endpoint.state.sessions.get(listed.id);
+    if (!session) throw new Error("the endpoint session is missing");
+    const spawn = vi
+      .spyOn(session, "spawn")
+      .mockRejectedValue(new Error("the spawner exploded"));
+    const client = new Client({ name: "test", version: "1.0.0" });
+    try {
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(endpoint.url), {
+          requestInit: {
+            headers: { authorization: `Bearer ${endpoint.token}` },
+          },
+        }),
+      );
+      const answer = await client.callTool({
+        name: "spawn_agent",
+        arguments: { task_name: "child", message: "do the thing" },
+      });
+      expect(answer.isError).toBe(true);
+      expect(answer.structuredContent).toMatchObject({
+        code: "tool_failed",
+        message: "the spawner exploded",
+      });
+      const events = session.log.readAll();
+      const called = events.find(
+        (event) =>
+          event.type === "runtime.tool_called" &&
+          event.data.tool === "spawn_agent",
+      );
+      const returned = events
+        .filter(
+          (event) =>
+            event.type === "runtime.tool_returned" &&
+            event.data.tool === "spawn_agent",
+        )
+        .at(-1);
+      expect(called).toBeDefined();
+      expect(returned?.data).toMatchObject({
+        tool: "spawn_agent",
+        errorCode: "tool_failed",
+        isError: true,
+        cause: called?.seq,
+      });
+      expect(JSON.stringify(returned?.data.result)).toContain(
+        "the spawner exploded",
+      );
+      // A rejection that is not an Error is recorded the same way.
+      spawn.mockRejectedValue("the spawner vanished");
+      const again = await client.callTool({
+        name: "spawn_agent",
+        arguments: { task_name: "child", message: "do the thing" },
+      });
+      expect(again.isError).toBe(true);
+      expect(again.structuredContent).toMatchObject({
+        code: "tool_failed",
+        message: "the spawner vanished",
+      });
+    } finally {
+      spawn.mockRestore();
       await client.close();
       await endpoint.close();
     }
@@ -313,7 +381,12 @@ describe("the environment of the caller", () => {
     const id = endpoint.state.sessions.list()[0]?.id ?? "";
     const session = endpoint.state.sessions.get(id);
     expect(session).not.toBeNull();
-    session?.tree.addChild("/root", "child", "codex");
+    session?.apply(
+      session.log.append("agent.spawned", "/root/child", {
+        kind: "codex",
+        name: "child",
+      }),
+    );
     const childToken = endpoint.state.tokens.issue(id, "/root/child");
     const client = new Client({ name: "test", version: "1.0.0" });
     try {

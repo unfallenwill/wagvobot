@@ -107,7 +107,13 @@ describe("the host tools refuse what is not there", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    session.tree.setWorktree("/root", "wagvobot/s/auth", "/tmp/wt");
+    session.apply(
+      session.log.append("agent.worktree_changed", "/root", {
+        action: "create",
+        branch: "wagvobot/s/auth",
+        path: "/tmp/wt",
+      }),
+    );
     const worktree = HOST_TOOLS.find((tool) => tool.name === "agent_worktree");
     const kept = await worktree?.call(
       { session_id: session.id, path: "/root", action: "keep" },
@@ -130,7 +136,24 @@ describe("the host tools refuse what is not there", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    session.tree.setWorktree("/root", "wagvobot/s/auth", "/tmp/wt");
+    session.apply(
+      session.log.append("agent.worktree_changed", "/root", {
+        action: "create",
+        branch: "wagvobot/s/auth",
+        path: "/tmp/wt",
+      }),
+    );
+    // Keep the worktree on the agent but drop it from the session's list, so
+    // that the close path meets an agent whose worktree is not recorded.
+    session.removeWorktree("/tmp/wt");
+    session.handles.set("/root", {
+      path: "/root",
+      send: async () => undefined,
+      interrupt: async () => undefined,
+      close: async () => {
+        throw new Error("the handle was already gone");
+      },
+    });
     const action = HOST_TOOLS.find((tool) => tool.name === "agent_action");
     const answer = await action?.call(
       { session_id: session.id, path: "/root", action: "close" },
@@ -138,6 +161,101 @@ describe("the host tools refuse what is not there", () => {
     );
     expect(answer?.isError).toBeUndefined();
     expect(answer?.text).toContain("is kept");
+  });
+
+  it("records a close that failed as an exited event", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
+    directories.push(directory);
+    const state = createRuntimeState({ configDir: directory });
+    const facade = new RuntimeFacade(state);
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: os.tmpdir(),
+    });
+    const action = HOST_TOOLS.find((tool) => tool.name === "agent_action");
+    session.handles.set("/root", {
+      path: "/root",
+      send: async () => undefined,
+      interrupt: async () => undefined,
+      close: async () => {
+        throw new Error("the handle was already gone");
+      },
+    });
+    const answer = await action?.call(
+      { session_id: session.id, path: "/root", action: "close" },
+      facade,
+    );
+    expect(answer?.isError).toBeUndefined();
+    const first = session.log
+      .readAll()
+      .find(
+        (event) => event.type === "agent.exited" && event.agent === "/root",
+      );
+    expect(first?.data.reason).toContain("could not be closed");
+    expect(first?.data.reason).toContain("the handle was already gone");
+    // A close that rejects with something other than an Error is recorded.
+    session.handles.set("/root", {
+      path: "/root",
+      send: async () => undefined,
+      interrupt: async () => undefined,
+      close: async () => {
+        throw "the handle vanished";
+      },
+    });
+    await action?.call(
+      { session_id: session.id, path: "/root", action: "close" },
+      facade,
+    );
+    const reasons = session.log
+      .readAll()
+      .filter(
+        (event) => event.type === "agent.exited" && event.agent === "/root",
+      )
+      .map((event) => event.data.reason);
+    expect(reasons.at(-1)).toContain("the handle vanished");
+  });
+
+  it("discards a worktree the session no longer records", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-tools-"));
+    directories.push(directory);
+    const state = createRuntimeState({ configDir: directory });
+    const facade = new RuntimeFacade(state);
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: os.tmpdir(),
+    });
+    session.apply(
+      session.log.append("agent.worktree_changed", "/root", {
+        action: "create",
+        branch: "wagvobot/s/auth",
+        path: "/tmp/wt",
+      }),
+    );
+    // The tree still carries the worktree, but the session's record of it is
+    // gone, so the discard has nothing to remove.
+    session.removeWorktree("/tmp/wt");
+    const worktree = HOST_TOOLS.find((tool) => tool.name === "agent_worktree");
+    const answer = await worktree?.call(
+      { session_id: session.id, path: "/root", action: "discard" },
+      facade,
+    );
+    expect(answer?.isError).toBeUndefined();
+    expect(answer?.structured).toMatchObject({
+      path: "/root",
+      discarded: true,
+      removed: false,
+      branch: "wagvobot/s/auth",
+    });
+    const discarded = session.log
+      .readAll()
+      .filter((event) => event.type === "agent.worktree_changed")
+      .at(-1);
+    expect(discarded?.data).toMatchObject({
+      action: "discard",
+      branch: "wagvobot/s/auth",
+      path: "/tmp/wt",
+    });
+    expect(discarded?.data.removed).toBeUndefined();
   });
 
   it("answers a question of a user with the fields", async () => {
@@ -149,18 +267,22 @@ describe("the host tools refuse what is not there", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    const pending = session.decisions.add(
-      {
+    session.apply(
+      session.log.append("question.requested", "/root", {
+        message: "Which cache?",
+        mode: "form",
+        pending: true,
+        pendingId: 1,
         sessionId: session.id,
-        agentPath: "/root",
-        kind: "question",
         title: "Which cache?",
         description: "The agent asks",
         context: null,
         fields: { cache: "string" },
-      },
-      () => undefined,
+      }),
     );
+    session.holdDecision(1, () => undefined);
+    const pending = session.decisions.get(1);
+    if (!pending) throw new Error("the question was not folded");
     const list = HOST_TOOLS.find((tool) => tool.name === "decision_list");
     const listed = await list?.call({ session_id: session.id }, facade);
     expect(String(listed?.text)).toContain("1 item");

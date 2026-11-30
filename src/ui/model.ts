@@ -467,22 +467,33 @@ export function systemNoteOf(event: EventView): string | undefined {
 
 /**
  * The note of every event type that the conversation shows as a system note.
+ *
+ * A permission request is not a note by itself, and a decision the runtime
+ * made by a rule or by a collaboration tool is not shown either: the old
+ * conversation showed one note only when the user answered (A-27).
  */
-const NOTE_MAKERS: Readonly<Record<string, (event: EventView) => string>> = {
-  "agent.status": (event) =>
+const NOTE_MAKERS: Readonly<
+  Record<string, (event: EventView) => string | undefined>
+> = {
+  "agent.status_changed": (event) =>
     `${event.agent ?? "The agent"} is ${String(event.data.status ?? "unknown")}.`,
   "agent.turn_ended": (event) =>
     `${event.agent ?? "The agent"} ended its turn (${String(event.data.status ?? "unknown")}).`,
-  "session.state": (event) =>
+  "session.state_changed": (event) =>
     `The session is ${String(event.data.state ?? "unknown")}.`,
   "session.paused": (event) =>
     String(event.data.summary ?? "The session was paused."),
   "agent.unmanaged": (event) =>
     `The agent is unmanaged: ${String(event.data.reason ?? "no reason given")}.`,
-  "permission.requested": (event) =>
-    `A permission request arrived from ${event.agent ?? "an agent"}.`,
-  "permission.decided": (event) =>
-    `A permission request of ${event.agent ?? "an agent"} was answered.`,
+  // A request is not a note by itself: the old conversation showed one only
+  // when the user answered (A-27).
+  "permission.requested": () => undefined,
+  "permission.decided": (event) => {
+    const decidedBy = event.data.decidedBy;
+    // A legacy event carries no `decidedBy`; it is the user's answer.
+    if (decidedBy !== undefined && decidedBy !== "user") return undefined;
+    return `A permission request of ${event.agent ?? "an agent"} was answered.`;
+  },
 };
 
 /**

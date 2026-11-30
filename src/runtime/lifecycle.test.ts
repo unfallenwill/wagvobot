@@ -1,16 +1,26 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readAgentRecords, writeAgentRecords } from "./agent-record.js";
-import { matchPermissionOptions } from "./acp/adapter.js";
 import { SNAPSHOT_NAME } from "./events.js";
 import { projectRoot } from "../config.js";
 import { createProbeCache, writeProbeCache } from "./probe/cache.js";
 import { recoverState, cmdlineMatches } from "./recovery.js";
+import { restoreUsage, type UsageState } from "./kernel/limits.js";
 import { RuntimeFacade } from "./runtime.js";
 import { createRuntimeState } from "./state.js";
-import type { AgentAdapter } from "./types.js";
+import {
+  createScriptedState,
+  scriptedAdapter,
+} from "./testing/scripted-runtime.js";
+import type { FakeAgentTraceEntry } from "./testing/fake-agent.js";
 import type { AgentHandle } from "./session.js";
 import type { ProbeReport } from "./probe/types.js";
 import type { RuntimeState } from "./state.js";
@@ -56,31 +66,8 @@ interface FakeHandleBehaviours {
   readonly kill?: () => void;
 }
 
-/**
- * The adapter of the scripted agent, in the place of a real one.
- *
- * @param mode - The behaviour of the scripted agent.
- * @param trace - Where the agent writes what it receives.
- * @returns A stand-in for a real agent, driven by the mode.
- */
-function fakeAdapter(mode = "", trace?: string): AgentAdapter {
-  return {
-    kind: "codex",
-    title: "Fake Agent",
-    launch: {
-      argv: [
-        path.join(projectRoot(), "node_modules", ".bin", "tsx"),
-        path.join(projectRoot(), "src", "runtime", "testing", "fake-agent.ts"),
-        ...(mode ? [mode] : []),
-      ],
-      ...(trace ? { env: { WAGVOBOT_FAKE_AGENT_TRACE: trace } } : {}),
-    },
-    askFirst: { source: "launch_env", modeId: "default" },
-    mapPermission: matchPermissionOptions,
-    shutdown: { eofGraceMs: 200, termGraceMs: 500, killGraceMs: 1000 },
-    isInstalled: () => true,
-  };
-}
+/** The messages each scripted agent recorded, by the trace it was given. */
+const traces = new Map<string, FakeAgentTraceEntry[]>();
 
 /**
  * A resident state with the scripted agent behind codex.
@@ -93,14 +80,19 @@ function stateWithFake(
   directory: string,
   options: FakeStateOptions = {},
 ): RuntimeState {
-  const state = createRuntimeState({
+  const trace = options.trace;
+  if (trace !== undefined) traces.set(trace, []);
+  const { state } = createScriptedState({
     configDir: directory,
-    ...(options.withAgents === false ? {} : { withAgents: true }),
+    withAgents: options.withAgents !== false,
+    ...(options.mode ? { mode: options.mode } : {}),
+    ...(trace === undefined
+      ? {}
+      : {
+          onTrace: (entry: FakeAgentTraceEntry) =>
+            traces.get(trace)?.push(entry),
+        }),
   });
-  state.registry.addCustom(
-    "codex",
-    fakeAdapter(options.mode ?? "", options.trace),
-  );
   return state;
 }
 
@@ -139,14 +131,10 @@ function markResumeSupported(state: RuntimeState, kind = "codex"): void {
  * @returns The recorded entries.
  */
 function readTrace(trace: string): { method: string; params: unknown }[] {
-  try {
-    return readFileSync(trace, "utf-8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { method: string; params: unknown });
-  } catch {
-    return [];
-  }
+  return (traces.get(trace) ?? []).map((entry) => ({
+    method: entry.method,
+    params: entry.params,
+  }));
 }
 
 /**
@@ -200,7 +188,8 @@ describe("the graceful stop of the daemon (FR-L-7)", () => {
     expect(
       events.some(
         (event) =>
-          event.type === "agent.status" && event.data.reason === "daemon_stop",
+          event.type === "agent.status_changed" &&
+          event.data.reason === "daemon_stop",
       ),
     ).toBe(true);
     expect(
@@ -428,26 +417,86 @@ describe("continuing a session (FR-S-5, FR-L-8)", () => {
     });
     await second.sessions.shutdownAll({ timeoutMs: 5000 });
   });
+
+  it("takes the digest template from the profile file (S-8)", async () => {
+    const directory = scratch();
+    const trace = path.join(directory, "trace-digest-profile.jsonl");
+    const first = stateWithFake(directory);
+    const created = await first.sessions.create({
+      agentKind: "codex",
+      workspace: directory,
+    });
+    created.log.append("message.user", "/root", {
+      target: "/root",
+      text: "hello before the stop",
+      from: "user",
+    });
+    await first.sessions.shutdownAll({ timeoutMs: 5000 });
+
+    const profiles = path.join(directory, "profiles");
+    mkdirSync(profiles, { recursive: true });
+    writeFileSync(
+      path.join(profiles, "default.json"),
+      JSON.stringify({
+        prompts: {
+          resumeDigest: [
+            "# Custom digest",
+            "workspace={workspace}",
+            "## Recent conversation",
+            "{conversation}",
+            "## Message board highlights",
+            "{board}",
+          ].join("\n"),
+        },
+      }),
+    );
+
+    const second = stateWithFake(directory, { trace });
+    recoverState(second);
+    const answer = await new RuntimeFacade(second).sessionResume(created.id);
+    expect(answer.structured.mode).toBe("fresh");
+    await vi.waitFor(() => {
+      const prompt = readTrace(trace).find(
+        (entry) => entry.method === "session/prompt",
+      );
+      expect(prompt).toBeDefined();
+      const text = JSON.stringify(prompt?.params);
+      expect(text).toContain("# Custom digest");
+      expect(text).toContain(`workspace=${directory}`);
+      expect(text).toContain("hello before the stop");
+    });
+    await second.sessions.shutdownAll({ timeoutMs: 5000 });
+  });
 });
 
 describe("the unread mail across a restart (FR-C-3)", () => {
-  it("records the unread mail and puts it back", async () => {
+  it("keeps the unread mail in the per-piece records and puts it back", async () => {
     const directory = scratch();
     const first = createRuntimeState({ configDir: directory });
     const created = await first.sessions.create({
       agentKind: "codex",
       workspace: directory,
     });
-    created.mailbox("/root").post("message", { text: "unread hello" }, false);
-    created
-      .mailbox("/root/child")
-      .post("turn_ended", { agent: "/root/child", status: "completed" }, false);
+    created.postMail(
+      "/root",
+      "message",
+      { text: "unread hello" },
+      false,
+      "test",
+    );
+    created.postMail(
+      "/root/child",
+      "turn_ended",
+      { agent: "/root/child", status: "completed" },
+      false,
+      "test",
+    );
 
     await first.sessions.shutdownAll({ timeoutMs: 5000 });
 
     expect(
       created.log.readAll().filter((event) => event.type === "mailbox.unread"),
-    ).toHaveLength(2);
+    ).toHaveLength(0);
 
     const second = createRuntimeState({ configDir: directory });
     const report = recoverState(second);
@@ -470,9 +519,13 @@ describe("a full stop and restart cycle (FR-C-3, FR-L-8)", () => {
       agentKind: "codex",
       workspace: directory,
     });
-    created
-      .mailbox("/root")
-      .post("message", { text: "keep me", from: "user" }, false);
+    created.postMail(
+      "/root",
+      "message",
+      { text: "keep me", from: "user" },
+      false,
+      "test",
+    );
 
     await first.sessions.shutdownAll({ timeoutMs: 5000 });
 
@@ -584,12 +637,9 @@ describe("an agent that cannot be governed (FR-P-2)", () => {
 
   it("marks the session unmanaged when the mode cannot be confirmed", async () => {
     const directory = scratch();
-    const state = createRuntimeState({
-      configDir: directory,
-      withAgents: true,
-    });
+    const { state } = createScriptedState({ configDir: directory });
     state.registry.addCustom("codex", {
-      ...fakeAdapter(""),
+      ...scriptedAdapter(),
       askFirst: { source: "mode", modeId: "workspace-write" },
     });
     const session = await state.sessions.create({
@@ -693,6 +743,55 @@ describe("the edges of the graceful stop", () => {
     expect(session.metadata.state).toBe("idle");
   });
 
+  it("records a kill that throws and keeps shutting down the other agents", async () => {
+    const directory = scratch();
+    const state = createRuntimeState({ configDir: directory });
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: directory,
+    });
+    let otherKilled = false;
+    session.handles.set(
+      "/root",
+      fakeHandle("/root", {
+        close: () => new Promise<void>(() => {}),
+        kill: () => {
+          throw new Error("no such process");
+        },
+      }),
+    );
+    session.handles.set(
+      "/root/child",
+      fakeHandle("/root/child", {
+        close: () => new Promise<void>(() => {}),
+        kill: () => {
+          throw "gone";
+        },
+      }),
+    );
+    session.handles.set(
+      "/root/other",
+      fakeHandle("/root/other", {
+        close: () => new Promise<void>(() => {}),
+        kill: () => {
+          otherKilled = true;
+        },
+      }),
+    );
+
+    await state.sessions.shutdownAll({ timeoutMs: 10 });
+
+    expect(otherKilled).toBe(true);
+    expect(session.handles.size).toBe(0);
+    expect(session.metadata.state).toBe("idle");
+    const reasons = session.log
+      .readAll()
+      .filter((event) => event.type === "agent.exited")
+      .map((event) => event.data.reason);
+    expect(reasons).toContain("The agent could not be killed: no such process");
+    expect(reasons).toContain("The agent could not be killed: gone");
+  });
+
   it("leaves an ended session alone and keeps an unknown record status", async () => {
     const directory = scratch();
     const state = createRuntimeState({ configDir: directory });
@@ -745,8 +844,10 @@ describe("the edges of continuing a session", () => {
       agentKind: "codex",
       workspace: directory,
     });
-    session.tracker.setLimits({ maxTokens: 1 });
-    session.tracker.addUsage("/root", 5, 0);
+    state.sessions.setLimits(session.id, { maxTokens: 1 });
+    session.apply(
+      session.log.append("agent.usage", "/root", { used: 5, size: 0, cost: 0 }),
+    );
     session.setState("paused");
 
     const outcome = await state.sessions.resume(session.id);
@@ -776,7 +877,9 @@ describe("the edges of continuing a session", () => {
       agentKind: "codex",
       workspace: directory,
     });
-    session.metadata = { ...session.metadata, interrupted: true };
+    session.apply(
+      session.log.append("daemon.stopped", undefined, { reason: "test" }),
+    );
 
     const outcome = await state.sessions.resume(session.id);
 
@@ -824,7 +927,9 @@ describe("the edges of continuing a session", () => {
         throw new Error("the root cannot start");
       },
     });
-    session.metadata = { ...session.metadata, interrupted: true };
+    session.apply(
+      session.log.append("daemon.stopped", undefined, { reason: "test" }),
+    );
 
     const answer = await new RuntimeFacade(state).sessionResume(session.id);
 
@@ -850,7 +955,9 @@ describe("the edges of continuing a session", () => {
         close: async () => undefined,
       }),
     });
-    session.metadata = { ...session.metadata, interrupted: true };
+    session.apply(
+      session.log.append("daemon.stopped", undefined, { reason: "test" }),
+    );
 
     const answer = await new RuntimeFacade(state).sessionSend(
       session.id,
@@ -909,11 +1016,11 @@ describe("the edges of the idle unload", () => {
     expect(state.sessions.idleUnloadWindow(off)).toBeNull();
     const start = Date.now();
     session.touch("/root");
-    session.tree.setStatus("/root", "running");
+    session.setAgentStatus("/root", "running");
     session.handles.set("/root", fakeHandle("/root"));
     session.handles.set("/root/ghost", fakeHandle("/root/ghost"));
     expect(await state.sessions.unloadIdleAgents(start + 10_000)).toEqual([]);
-    session.tree.setStatus("/root", "completed");
+    session.setAgentStatus("/root", "completed");
     expect(await state.sessions.unloadIdleAgents(start)).toEqual([]);
     expect(await state.sessions.unloadIdleAgents(start + 10_000)).toEqual([
       "/root",
@@ -940,6 +1047,30 @@ describe("the edges of spawning", () => {
     const failed = await session.spawn("/root", "child", "do it");
     expect("code" in failed && failed.code).toBe("start_failed");
     expect(session.tree.get("/root/child")?.status).toBe("errored");
+  });
+
+  it("records the errored status of a start that fails", async () => {
+    const directory = scratch();
+    const state = createRuntimeState({ configDir: directory });
+    const session = await state.sessions.create({
+      agentKind: "codex",
+      workspace: directory,
+    });
+    state.sessions.setStarter({
+      start: async () => {
+        throw new Error("the agent exploded");
+      },
+    });
+    const failed = await session.spawn("/root", "child", "do it");
+    expect("code" in failed && failed.code).toBe("start_failed");
+    const status = session.log
+      .readAll()
+      .find(
+        (event) =>
+          event.type === "agent.status_changed" &&
+          event.agent === "/root/child",
+      );
+    expect(status?.data).toMatchObject({ status: "errored" });
   });
 
   it("queues the task when there is no layer to start agents", async () => {
@@ -1013,9 +1144,13 @@ describe("the accounting across a restart (FR-R-3, FR-R-4)", () => {
       cost: { amount: 0.75 },
     });
     created.recordUsage("/root", { used: 80, size: 200, cost: 0.75 });
-    created.tracker.beginTurn("/root");
+    created.apply(
+      created.log.append("agent.turn_started", "/root", { reason: "test" }),
+    );
     now += 5_000;
-    created.tracker.endTurn("/root");
+    created.apply(
+      created.log.append("agent.turn_ended", "/root", { status: "completed" }),
+    );
     created.writeSnapshot();
     expect(created.tracker.totals).toEqual({
       tokens: 80,
@@ -1061,12 +1196,27 @@ describe("the accounting across a restart (FR-R-3, FR-R-4)", () => {
       agentKind: "codex",
       workspace: directory,
     });
-    created.recordUsage("/root", { used: 30, size: 100, cost: 0.1 });
+    // The accounting is written to the snapshot only, so the log carries no
+    // `agent.usage` event and the snapshot is the seed the recovery uses.
+    restoreUsage(created.tracker.state as UsageState, {
+      agents: [
+        {
+          path: "/root",
+          tokens: 30,
+          cost: 0.1,
+          reported: true,
+          context: { used: 30, size: 100 },
+        },
+      ],
+    });
     created.writeSnapshot();
 
     const second = createRuntimeState({ configDir: directory });
     recoverState(second);
     const restored = second.sessions.get(created.id);
+    expect(
+      created.log.readAll().some((event) => event.type === "agent.usage"),
+    ).toBe(false);
     expect(restored?.tracker.totals).toEqual({
       tokens: 30,
       cost: 0.1,

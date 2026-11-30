@@ -9,9 +9,17 @@ import {
   DEFAULT_CHANNELS,
   MAX_POST_BYTES,
   PREVIEW_LENGTH,
+  composePost,
+  notifiedOf,
+  postEventData,
   previewOf,
-  rebuildBoard,
 } from "./board.js";
+import {
+  applyBoardEvent,
+  emptyBoard,
+  rebuildBoardState,
+  type BoardState,
+} from "./kernel/board.js";
 import { matchPermissionOptions } from "./acp/adapter.js";
 import { EventLog, type EventRecord } from "./events.js";
 import { recoverState } from "./recovery.js";
@@ -52,7 +60,12 @@ async function sessionWithChild(): Promise<{
     agentKind: "codex",
     workspace: os.tmpdir(),
   });
-  const node = session.tree.addChild("/root", "child", "codex");
+  session.apply(
+    session.log.append("agent.spawned", "/root/child", {
+      kind: "codex",
+      name: "child",
+    }),
+  );
   return {
     session,
     context: {
@@ -60,7 +73,7 @@ async function sessionWithChild(): Promise<{
       session,
       matchPermission: matchPermissionOptions,
     },
-    child: node.path,
+    child: "/root/child",
   };
 }
 
@@ -288,7 +301,7 @@ describe("pagination and search", () => {
 describe("subscriptions and mentions", () => {
   it("notifies a channel subscriber about a new thread, without waking it", async () => {
     const { session, child } = await sessionWithChild();
-    session.board.subscribe(child, { channel: "general" });
+    session.subscribeBoard(child, { channel: "general" });
     const created = session.postToBoard({
       author: "user",
       channel: "general",
@@ -310,7 +323,7 @@ describe("subscriptions and mentions", () => {
       channel: "general",
       body: "root",
     }).post;
-    session.board.subscribe(child, { thread: root.id });
+    session.subscribeBoard(child, { thread: root.id });
     session.postToBoard({
       author: "/root",
       channel: "general",
@@ -372,6 +385,18 @@ describe("subscriptions and mentions", () => {
     ).toThrow(BoardError);
   });
 
+  it("refuses a subscription to a target it does not have", async () => {
+    const { session, child } = await sessionWithChild();
+    expect(() => session.subscribeBoard(child, { channel: "nowhere" })).toThrow(
+      BoardError,
+    );
+    expect(() => session.subscribeBoard(child, { thread: 999 })).toThrow(
+      BoardError,
+    );
+    expect(() => session.subscribeBoard(child, {})).toThrow(BoardError);
+    expect(() => session.unsubscribeBoard(child, {})).toThrow(BoardError);
+  });
+
   it("unsubscribes again", async () => {
     const { session, child } = await sessionWithChild();
     const root = session.postToBoard({
@@ -379,8 +404,8 @@ describe("subscriptions and mentions", () => {
       channel: "general",
       body: "root",
     }).post;
-    session.board.subscribe(child, { channel: "general", thread: root.id });
-    const left = session.board.unsubscribe(child, {
+    session.subscribeBoard(child, { channel: "general", thread: root.id });
+    const left = session.unsubscribeBoard(child, {
       channel: "general",
       thread: root.id,
     });
@@ -478,51 +503,6 @@ describe("the board across a restart", () => {
       "a design thread",
       "a reply",
     ]);
-  });
-
-  it("turns a legacy runtime-channel event into a post", async () => {
-    const directory = scratch();
-    const first = createRuntimeState({ configDir: directory });
-    const session = await first.sessions.create({
-      agentKind: "codex",
-      workspace: os.tmpdir(),
-    });
-    session.log.append("session.paused", undefined, {
-      channel: "runtime",
-      summary: "the legacy summary",
-    });
-
-    const second = createRuntimeState({ configDir: directory });
-    recoverState(second);
-    const restored = second.sessions.get(session.id);
-    const threads =
-      restored?.board.listThreads("runtime", undefined, 100).items ?? [];
-    expect(
-      threads.filter((thread) => thread.preview === "the legacy summary"),
-    ).toHaveLength(1);
-  });
-
-  it("does not duplicate a summary that is both a post and a legacy event", async () => {
-    const directory = scratch();
-    const first = createRuntimeState({ configDir: directory });
-    const session = await first.sessions.create({
-      agentKind: "codex",
-      workspace: os.tmpdir(),
-    });
-    const paused = session.log.append("session.paused", undefined, {
-      channel: "runtime",
-      summary: "the same summary",
-    });
-    session.postRuntimeSummary("the same summary", paused.seq);
-
-    const second = createRuntimeState({ configDir: directory });
-    recoverState(second);
-    const restored = second.sessions.get(session.id);
-    const threads =
-      restored?.board.listThreads("runtime", undefined, 100).items ?? [];
-    expect(
-      threads.filter((thread) => thread.preview === "the same summary"),
-    ).toHaveLength(1);
   });
 });
 
@@ -637,107 +617,171 @@ describe("the board tools of the agents", () => {
 });
 
 describe("the edges of the board", () => {
+  /** The time every applied event carries in this block. */
+  const TS = "2026-01-01T00:00:00.000Z";
+  let sequence = 0;
+
+  /**
+   * A board and the state its events fold into.
+   *
+   * @returns The board view and the mutable state the kernel folds.
+   */
+  function boardWithState(): { board: Board; state: BoardState } {
+    const state = emptyBoard();
+    return { board: new Board({ state }), state };
+  }
+
+  /**
+   * Folds a channel-creation event into a board state.
+   *
+   * @param state - The board state the event changes.
+   * @param name - The channel the event creates.
+   */
+  function addChannel(state: BoardState, name: string): void {
+    sequence += 1;
+    applyBoardEvent(state, {
+      seq: sequence,
+      ts: TS,
+      type: "board.channel_created",
+      data: { name, createdAt: TS },
+    });
+  }
+
+  /**
+   * Composes a post and folds its event into a board state.
+   *
+   * @param state - The state to fold into.
+   * @param input - What to post.
+   * @returns The post that was written.
+   */
+  function addPost(
+    state: BoardState,
+    input: Parameters<typeof composePost>[1],
+  ) {
+    const post = composePost(state, input, TS);
+    sequence += 1;
+    applyBoardEvent(state, {
+      seq: sequence,
+      ts: TS,
+      type: "board.post_created",
+      agent: post.author === "user" ? undefined : post.author,
+      data: postEventData(post),
+    });
+    return post;
+  }
+
+  it("keeps the defaults and notifies nobody of a system post", () => {
+    const { board, state } = boardWithState();
+    addChannel(state, "general");
+    addChannel(state, "runtime");
+    addChannel(state, "general");
+    expect(board.channelCount).toBe(DEFAULT_CHANNELS.length);
+    const post = addPost(state, {
+      author: "/root",
+      channel: "general",
+      body: "runtime note",
+      system: true,
+    });
+    expect(notifiedOf(state, post)).toEqual([]);
+  });
+
   it("restores a runtime post without a default channel", () => {
-    const board = new Board();
-    const post = board.restoreRuntimePost("boot", 7, "2026-01-01T00:00:00Z");
-    expect(post.channel).toBe("runtime");
+    const { board, state } = boardWithState();
+    applyBoardEvent(state, {
+      seq: 1,
+      ts: TS,
+      type: "board.post_created",
+      agent: "user",
+      data: {
+        post: 1,
+        thread: 1,
+        channel: "runtime",
+        author: "user",
+        body: "boot",
+        time: TS,
+      },
+    });
     expect(board.listThreads("runtime").items[0]?.preview).toBe("boot");
   });
 
   it("refuses a post without a target and a body that is too long", () => {
-    const board = new Board();
-    board.ensureDefaults(false);
-    expect(() => board.post({ author: "user", body: "x" })).toThrow(BoardError);
+    const { state } = boardWithState();
+    addChannel(state, "general");
+    expect(() => composePost(state, { author: "user", body: "x" }, TS)).toThrow(
+      BoardError,
+    );
     expect(() =>
-      board.post({
-        author: "/root",
-        channel: "general",
-        body: "x".repeat(MAX_POST_BYTES + 1),
-      }),
+      composePost(
+        state,
+        {
+          author: "/root",
+          channel: "general",
+          body: "x".repeat(MAX_POST_BYTES + 1),
+        },
+        TS,
+      ),
     ).toThrow(BoardError);
   });
 
   it("drops empty mentions and mentions of the author", () => {
-    const board = new Board();
-    board.ensureDefaults(false);
-    const post = board.post({
+    const { state } = boardWithState();
+    addChannel(state, "general");
+    const post = addPost(state, {
       author: "/root",
       channel: "general",
       body: "hello",
       mentions: ["", "/root", "/root/child"],
-    }).post;
+    });
     expect(post.mentions).toEqual(["/root/child"]);
   });
 
-  it("lets an agent that never subscribed unsubscribe", () => {
-    const board = new Board();
-    board.ensureDefaults(false);
-    expect(board.unsubscribe("/nobody", { channel: "general" })).toEqual({
+  it("lets an agent that never subscribed unsubscribe from nothing", () => {
+    const { board } = boardWithState();
+    expect(board.subscriptionsOf("/nobody")).toEqual({
       channels: [],
       threads: [],
     });
-    expect(() => board.unsubscribe("/root", {})).toThrow(BoardError);
     expect(() => board.readThread(999)).toThrow(BoardError);
     expect(() => board.readPost(999)).toThrow(BoardError);
   });
 
   it("ignores malformed post events and creates a missing channel", () => {
-    const board = new Board();
-    board.ensureDefaults(false);
+    const { board, state } = boardWithState();
+    addChannel(state, "general");
+    addChannel(state, "runtime");
     const event = (seq: number, data: Record<string, unknown>) =>
       ({
         seq,
-        ts: "2026-01-01T00:00:00Z",
+        ts: TS,
         type: "board.post_created",
         data,
       }) as EventRecord;
-    board.apply(
+    applyBoardEvent(
+      state,
       event(1, { post: "1", thread: 1, channel: "a", author: "u", body: "b" }),
     );
-    board.apply(
+    applyBoardEvent(
+      state,
       event(2, { post: 3, thread: 0, channel: "a", author: "u", body: "b" }),
     );
-    board.apply(
+    applyBoardEvent(
+      state,
       event(3, { post: 4, thread: 4, channel: 7, author: "u", body: "b" }),
     );
-    board.apply(
+    applyBoardEvent(
+      state,
       event(4, { post: 5, thread: 5, channel: "a", author: 7, body: "b" }),
     );
-    board.apply(
+    applyBoardEvent(
+      state,
       event(5, { post: 6, thread: 6, channel: "a", author: "u", body: 7 }),
     );
-    board.apply(
+    applyBoardEvent(
+      state,
       event(7, { post: 8, thread: 8, channel: "auto", author: "u", body: "b" }),
     );
     expect(board.postCount).toBe(1);
     expect(board.readPost(8).channel).toBe("auto");
-  });
-
-  it("reads every shape of a legacy runtime summary", () => {
-    const board = new Board();
-    board.ensureDefaults(false);
-    const legacy = (seq: number, data: Record<string, unknown>) =>
-      ({
-        seq,
-        ts: "2026-01-01T00:00:00Z",
-        type: "session.paused",
-        data: { channel: "runtime", ...data },
-      }) as EventRecord;
-    board.post({ author: "user", channel: "runtime", body: "already here" });
-    rebuildBoard({ board }, [
-      legacy(1, { text: "the text summary" }),
-      legacy(2, { message: "the message summary" }),
-      legacy(3, {}),
-      legacy(4, { summary: "already here" }),
-    ]);
-    const previews = board
-      .listThreads("runtime", undefined, 100)
-      .items.map((thread) => thread.preview);
-    expect(previews).toContain("the text summary");
-    expect(previews).toContain("the message summary");
-    expect(
-      previews.filter((preview) => preview === "already here"),
-    ).toHaveLength(1);
   });
 
   it("pages the tools with the cursor they return", async () => {
@@ -780,30 +824,57 @@ describe("the edges of the board", () => {
 
 describe("rebuilding a board directly", () => {
   it("ignores malformed events and duplicate posts", () => {
-    const board = new Board();
-    board.ensureDefaults(false);
-    const event = (seq: number, type: string, data: Record<string, unknown>) =>
-      ({ seq, ts: new Date().toISOString(), type, data }) as EventRecord;
-    board.apply(event(1, "board.channel_created", { name: "Bad Name" }));
-    board.apply(event(2, "board.channel_created", { name: "design" }));
-    board.apply(
-      event(3, "board.post_created", {
+    const state = emptyBoard();
+    const board = new Board({ state });
+    const ts = "2026-01-01T00:00:00.000Z";
+    applyBoardEvent(state, {
+      seq: 1,
+      ts,
+      type: "board.channel_created",
+      data: { name: "general" },
+    });
+    applyBoardEvent(state, {
+      seq: 2,
+      ts,
+      type: "board.channel_created",
+      data: { name: "runtime" },
+    });
+    applyBoardEvent(state, {
+      seq: 3,
+      ts,
+      type: "board.channel_created",
+      data: { name: "Bad Name" },
+    });
+    applyBoardEvent(state, {
+      seq: 4,
+      ts,
+      type: "board.channel_created",
+      data: { name: "design" },
+    });
+    applyBoardEvent(state, {
+      seq: 5,
+      ts,
+      type: "board.post_created",
+      data: {
         post: 1,
         thread: 1,
         channel: "design",
         author: "user",
         body: "hello",
-      }),
-    );
-    board.apply(
-      event(4, "board.post_created", {
+      },
+    });
+    applyBoardEvent(state, {
+      seq: 6,
+      ts,
+      type: "board.post_created",
+      data: {
         post: 1,
         thread: 1,
         channel: "design",
         author: "user",
         body: "duplicate",
-      }),
-    );
+      },
+    });
     expect(board.channelCount).toBe(3);
     expect(board.postCount).toBe(1);
     expect(board.readPost(1).body).toBe("hello");
@@ -822,19 +893,13 @@ describe("rebuilding a board directly", () => {
       author: "user",
       body: "restored",
     });
-    log.append("session.paused", undefined, {
-      channel: "runtime",
-      summary: "legacy",
-    });
-    const board = new Board();
-    rebuildBoard({ board }, log.readAll());
+    const state = emptyBoard();
+    const board = new Board({ state });
+    rebuildBoardState(state, log.readAll(), "2026-01-01T00:00:00.000Z");
     expect(board.listChannels().items.map((entry) => entry.name)).toContain(
       "design",
     );
     expect(board.readPost(1).body).toBe("restored");
-    expect(board.listThreads("runtime", undefined, 100).items[0]?.preview).toBe(
-      "legacy",
-    );
     log.close();
   });
 });

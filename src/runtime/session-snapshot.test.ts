@@ -38,22 +38,39 @@ describe("the snapshot of a session", () => {
       agentKind: "codex",
       workspace: os.tmpdir(),
     });
-    session.tree.setStatus("/root", "running");
-    const child = session.tree.addChild("/root", "auth", "codex");
-    session.tree.setStatus(child.path, "completed");
-    session.tree.setWorktree(
-      child.path,
-      "wagvobot/s/auth",
-      "/var/tmp/wagvobot/auth",
+    session.apply(
+      session.log.append("agent.status_changed", "/root", {
+        status: "running",
+      }),
+    );
+    session.apply(
+      session.log.append("agent.spawned", "/root/auth", {
+        kind: "codex",
+        name: "auth",
+      }),
+    );
+    const childPath = "/root/auth";
+    session.apply(
+      session.log.append("agent.status_changed", childPath, {
+        status: "completed",
+      }),
+    );
+    session.apply(
+      session.log.append("agent.worktree_changed", childPath, {
+        action: "create",
+        branch: "wagvobot/s/auth",
+        path: "/tmp/wagvobot/auth",
+      }),
     );
     session.recordUsage("/root", { used: 10, size: 100, cost: 0.5 });
     session.lastActivity.set("/root", 900);
-    const item = session.decisions.add(
-      {
-        sessionId: session.id,
-        agentPath: "/root",
-        kind: "permission",
+    session.apply(
+      session.log.append("permission.requested", "/root", {
         title: "Delete the build directory",
+        kind: "execute",
+        pending: true,
+        pendingId: 1,
+        sessionId: session.id,
         description: "The agent asks to delete it.",
         context: { command: "rm -rf build" },
         options: {
@@ -66,17 +83,19 @@ describe("the snapshot of a session", () => {
           verbatim: [],
         },
         rule: "delete",
-      },
-      () => undefined,
+      }),
     );
+    session.holdDecision(1, () => undefined);
+    const item = session.decisions.get(1);
+    if (!item) throw new Error("the pending item was not folded");
 
     const snapshot = buildSessionSnapshot(session.metadata, session);
 
-    expect(snapshot.session).toBe(session.metadata);
-    expect(snapshot.session.pendingCount).toBe(0);
+    expect(snapshot.session).toEqual(session.metadata);
+    expect(snapshot.session.pendingCount).toBe(1);
     expect(snapshot.agents.map((agent) => agent.path)).toEqual([
       "/root",
-      child.path,
+      childPath,
     ]);
     const root = snapshot.agents[0];
     expect(root).toMatchObject({
