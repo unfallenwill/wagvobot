@@ -129,18 +129,19 @@ async function deterministicRun(
     clock: createVirtualClock(0),
     random: fixedRandom(),
   });
+  // The root waits before the child runs, so the notice reaches the waiting
+  // root instead of waking it (FR-K-10.1).
+  const waiting = scenario.call("/root", "wait_agent", { timeout_ms: 10_000 });
+  await vi.waitFor(() => {
+    expect(scenario.session.isWaitingForMail("/root")).toBe(true);
+  });
   const spawned = await scenario.call("/root", "spawn_agent", {
     task_name: "child",
     message: "answer the question\n@delay 20",
   });
   expect(spawned.isError).toBe(false);
   await waitForTurns(scenario, "/root/child", 1);
-  await vi.waitFor(() => {
-    expect(scenario.session.mailbox("/root").unreadCount).toBe(1);
-  });
-  const answer = await scenario.call("/root", "wait_agent", {
-    timeout_ms: 10_000,
-  });
+  const answer = await waiting;
   expect(answer.isError).toBe(false);
   return scenario.events();
 }

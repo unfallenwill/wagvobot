@@ -49,6 +49,7 @@ import {
   type PendingItem,
 } from "./decisions.js";
 import { LimitTracker } from "./limits.js";
+import { wakeInputText } from "./mail-delivery.js";
 import {
   MAIL_RULES,
   Mailbox,
@@ -190,6 +191,18 @@ export interface AgentStartIntent {
 }
 
 /**
+ * What a turn needs beyond its text (FR-K-10.2).
+ */
+export interface AgentSendOptions {
+  /** The event that caused the input, for the event log (A-39). */
+  readonly cause?: number;
+  /** Whether the pending mail rides on this input; true by default. */
+  readonly attachMail?: boolean;
+  /** The mail numbers the input itself already carries as its text. */
+  readonly omitMail?: readonly number[];
+}
+
+/**
  * The handle of a running agent.
  */
 export interface AgentHandle {
@@ -200,8 +213,13 @@ export interface AgentHandle {
    *
    * @param text - What the agent is to do.
    * @param reason - Why the input is sent, for the event log.
+   * @param options - The cause of the input and how it carries mail.
    */
-  send(text: string, reason?: string): Promise<void>;
+  send(
+    text: string,
+    reason?: string,
+    options?: AgentSendOptions,
+  ): Promise<void>;
   /** Stops the turn the agent is running. */
   interrupt(): Promise<void>;
   /** Asks the agent to leave. */
@@ -314,6 +332,10 @@ export class Session {
   readonly starter: AgentStarter | undefined;
   /** The handles of the running agents, by their canonical path. */
   readonly handles = new Map<string, AgentHandle>();
+  /** The agents whose `wait_agent` is waiting, by their canonical path. */
+  readonly #mailWaiters = new Set<string>();
+  /** Whether the session is being stopped, so nothing may be woken. */
+  #stopping = false;
   /** When each agent last did something, for the idle unload (FR-R-6). */
   readonly lastActivity = new Map<string, number>();
   /** The clock of every timestamp of the session. */
@@ -625,22 +647,27 @@ export class Session {
    * @param timeoutMs - How long to wait, in milliseconds.
    */
   async waitForMail(path: string, timeoutMs: number): Promise<void> {
-    const mailbox = this.mailbox(path);
-    if (mailbox.unreadCount > 0) return;
-    const arrival = mailbox.waitForArrival();
-    let timer!: TimerHandle;
-    await new Promise<void>((resolve) => {
-      // The two events are harmless to repeat: cancelling a timer that has
-      // already run, dropping a wait that has already settled and resolving
-      // the promise a second time all do nothing.
-      const finish = (): void => {
-        this.#clock.cancel(timer);
-        arrival.cancel();
-        resolve();
-      };
-      timer = this.#clock.schedule(finish, timeoutMs);
-      void arrival.promise.then(finish);
-    });
+    this.#mailWaiters.add(path);
+    try {
+      const mailbox = this.mailbox(path);
+      if (mailbox.unreadCount > 0) return;
+      const arrival = mailbox.waitForArrival();
+      let timer!: TimerHandle;
+      await new Promise<void>((resolve) => {
+        // The two events are harmless to repeat: cancelling a timer that has
+        // already run, dropping a wait that has already settled and resolving
+        // the promise a second time all do nothing.
+        const finish = (): void => {
+          this.#clock.cancel(timer);
+          arrival.cancel();
+          resolve();
+        };
+        timer = this.#clock.schedule(finish, timeoutMs);
+        void arrival.promise.then(finish);
+      });
+    } finally {
+      this.#mailWaiters.delete(path);
+    }
   }
 
   /**
@@ -688,6 +715,154 @@ export class Session {
     if (!item)
       throw new Error(`The mail ${id} of ${recipient} was not folded.`);
     return { item, event };
+  }
+
+  /**
+   * Records that mail was taken out of a mailbox (FR-C-3).
+   *
+   * @param path - The canonical path of the owner.
+   * @param items - The pieces of mail that were taken.
+   * @param cause - The event that caused the delivery (A-39).
+   */
+  deliver(path: string, items: readonly MailItem[], cause?: number): void {
+    if (items.length === 0) return;
+    const event = this.log.append("mail.delivered", path, {
+      recipient: path,
+      mail: items.map((item) => ({ id: item.id, kind: item.kind })),
+      ...(cause === undefined ? {} : { cause }),
+    });
+    this.apply(event);
+  }
+
+  /**
+   * Hands the pending mail to a turn that is starting (FR-K-10.2, FR-K-10.5).
+   *
+   * The mail the input already carries as its own text is left alone: it was
+   * never taken out of the mailbox, so it stays unread, but the input that
+   * carried it is recorded and the piece is not offered again.
+   *
+   * @param path - The canonical path of the agent.
+   * @param carried - The mail numbers the input itself carries.
+   * @returns The mail that rides on the input.
+   */
+  takeTurnMail(path: string, carried: readonly number[] = []): MailItem[] {
+    const prompted = new Set(carried);
+    const items = this.mailbox(path)
+      .peek()
+      .filter((item) => item.prompted !== true && !prompted.has(item.id));
+    if (items.length === 0) return [];
+    this.deliver(path, items);
+    return items;
+  }
+
+  /**
+   * Wakes an idle agent that holds waking mail (FR-K-10.1, FR-K-10.6).
+   *
+   * A task or a turn-ended notification wakes an agent that is not executing
+   * a turn. The wake is a turn, so it needs a free concurrency slot; when
+   * there is none the mail stays and a later turn end retries. A paused or
+   * ended session, a closed or crashed agent, an agent without a handle and
+   * an agent blocked in `wait_agent` are not woken; their mail is kept.
+   *
+   * @param path - The canonical path of the agent.
+   * @returns Whether a turn was started.
+   */
+  settleMail(path: string): boolean {
+    const handle = this.#wakeable(path);
+    if (!handle) return false;
+    const items = this.mailbox(path)
+      .peek()
+      .filter((item) => item.prompted !== true);
+    const trigger = items.find((item) => MAIL_RULES[item.kind].wakesWhenIdle);
+    if (!trigger) return false;
+    if (this.tracker.runningCount >= this.tracker.limits.concurrency) {
+      return false;
+    }
+    this.#wake(path, handle, items, trigger);
+    return true;
+  }
+
+  /**
+   * The handle of an agent that may be woken, or null (FR-K-10.6).
+   *
+   * @param path - The canonical path of the agent.
+   * @returns The handle to drive, or null when the agent must not be woken.
+   */
+  #wakeable(path: string): AgentHandle | null {
+    if (this.#stopping) return null;
+    const state = this.metadata.state;
+    if (state !== "idle" && state !== "running") return null;
+    if (this.#mailWaiters.has(path)) return null;
+    const node = this.tree.get(path);
+    if (!node || node.status === "running") return null;
+    if (node.status === "shutdown" || node.status === "crashed") return null;
+    return this.handles.get(path) ?? null;
+  }
+
+  /**
+   * Starts the woken turn and records the wake and the delivery.
+   *
+   * @param path - The canonical path of the agent.
+   * @param handle - The handle that drives the agent.
+   * @param items - The undelivered mail.
+   * @param trigger - The piece of mail that wakes the agent.
+   */
+  #wake(
+    path: string,
+    handle: AgentHandle,
+    items: readonly MailItem[],
+    trigger: MailItem,
+  ): void {
+    const cause = typeof trigger.seq === "number" ? trigger.seq : undefined;
+    const woken = this.log.append("mail.woken", path, {
+      recipient: path,
+      reason: trigger.reason ?? "mail_woken",
+      kind: trigger.kind,
+      ...(cause === undefined ? {} : { cause }),
+    });
+    this.apply(woken);
+    this.deliver(path, items, cause);
+    const text = wakeInputText(this.#profile, items, trigger);
+    void handle
+      .send(text, "mail_woken", {
+        ...(cause === undefined ? {} : { cause }),
+        attachMail: false,
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * Retries the wake of every agent that holds waking mail (FR-K-10.6).
+   *
+   * A turn end frees a concurrency slot and is the message boundary of a busy
+   * agent, so every turn end retries the wakes that were waiting.
+   */
+  settlePendingWakes(): void {
+    if (this.#stopping) return;
+    for (const node of this.tree.list()) this.settleMail(node.path);
+  }
+
+  /**
+   * Stops the session from waking anyone while it is shutting down.
+   *
+   * The state becomes `ended` only at the end of the stop, so a turn that
+   * ends during the window must not start another one (FR-K-10.6).
+   */
+  beginStop(): void {
+    this.#stopping = true;
+  }
+
+  /**
+   * Whether an agent is blocked in `wait_agent` (FR-K-10.1).
+   *
+   * Such an agent is not idle: the mail it waits for must reach it instead of
+   * waking it.
+   *
+   * @param path - The canonical path of the agent.
+   * @returns Whether the agent is waiting for mail.
+   */
+  isWaitingForMail(path: string): boolean {
+    return this.#mailWaiters.has(path);
   }
 
   /**
@@ -1180,7 +1355,9 @@ export class Session {
       );
       this.handles.set(node.path, handle);
       // The task description is the first input of the new agent (FR-T-3).
-      void handle.send(message, "spawn_task").catch(() => undefined);
+      void handle
+        .send(message, "spawn_task", { attachMail: false })
+        .catch(() => undefined);
       this.setAgentStatus(node.path, "running");
       return { path: node.path, status: "running" };
     } catch (error) {
@@ -1850,6 +2027,7 @@ export class SessionManager {
   async stop(id: string): Promise<boolean> {
     const session = this.#sessions.get(id);
     if (!session) return false;
+    session.beginStop();
     for (const [agentPath, handle] of session.handles) {
       await handle.interrupt().catch((error: unknown) => {
         session.recordEffectFailure("cancel", agentPath, error, agentPath);
@@ -1902,6 +2080,7 @@ export class SessionManager {
       session.writeSnapshot();
       return;
     }
+    session.beginStop();
     const handles = [...session.handles.entries()];
     await Promise.all(
       handles.map(([agentPath, handle]) =>
@@ -2095,7 +2274,7 @@ export class SessionManager {
     const outcome = this.#resumedWith(session, handle, "fresh");
     session.touch(ROOT_PATH);
     void handle
-      .send(this.#digest(session), "resume_digest")
+      .send(this.#digest(session), "resume_digest", { attachMail: false })
       .catch(() => undefined);
     return outcome;
   }

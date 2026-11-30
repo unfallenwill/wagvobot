@@ -110,6 +110,10 @@ export interface TurnEndedEvent {
   readonly status: string;
   /** What a worktree agent hands over, when it has a worktree. */
   readonly worktree?: TurnEndedHandoff;
+  /** The last message of a turn that ended normally (FR-K-10.3). */
+  readonly lastMessage?: string;
+  /** Whether the last message was cut short at the size limit (FR-L-4). */
+  readonly truncated?: boolean;
   /** The sequence number of the `agent.turn_ended` event (A-39). */
   readonly cause?: number;
 }
@@ -133,6 +137,10 @@ export interface TurnEndedNotification {
     readonly status: string;
     /** What a worktree agent hands over, when it has a worktree. */
     readonly worktree?: TurnEndedHandoff;
+    /** The last message of a turn that ended normally (FR-K-10.3). */
+    readonly lastMessage?: string;
+    /** Whether the last message was cut short at the size limit (FR-L-4). */
+    readonly truncated?: boolean;
   };
   /** Whether the recipient is executing a turn when the notice is posted. */
   readonly busy: boolean;
@@ -289,6 +297,12 @@ export class RootTreePolicy implements CoordinationPolicy {
           agent: event.agent,
           status: event.status,
           ...(event.worktree === undefined ? {} : { worktree: event.worktree }),
+          ...(event.lastMessage === undefined
+            ? {}
+            : { lastMessage: event.lastMessage }),
+          ...(event.truncated === undefined
+            ? {}
+            : { truncated: event.truncated }),
         },
         busy,
         wakes: !busy,

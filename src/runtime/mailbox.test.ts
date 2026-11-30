@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { KernelEvent } from "./kernel/event.js";
-import { applyMailEvent, emptyMailboxes, mailboxOf } from "./kernel/mailbox.js";
+import {
+  applyMailboxEvent,
+  applyMailEvent,
+  emptyMailboxes,
+  mailboxOf,
+} from "./kernel/mailbox.js";
 import { MAIL_RULES, Mailbox, type MailKind } from "./mailbox.js";
 
 const KINDS: MailKind[] = [
@@ -154,6 +159,56 @@ describe("the mailbox", () => {
     const mailbox = mailboxOfEvents([posted(1, "task", {}, false, true)]);
     expect(mailbox.peek()).toHaveLength(1);
     expect(mailbox.unreadCount).toBe(1);
+  });
+});
+
+/**
+ * An input event that records the mail it carried.
+ *
+ * @param seq - The number of the event.
+ * @param agent - The agent the input went to.
+ * @param mail - The mail numbers the input carried.
+ * @returns The logged input.
+ */
+function promptEvent(
+  seq: number,
+  agent: string | undefined,
+  mail: unknown,
+): KernelEvent {
+  return {
+    seq,
+    ts: "2026-01-01T00:00:00.000Z",
+    type: "agent.prompt.sent",
+    ...(agent === undefined ? {} : { agent }),
+    data: { mail },
+  };
+}
+
+describe("the mail an input already carried", () => {
+  it("marks the piece as prompted and leaves it unread", () => {
+    const mailbox = mailboxOfEvents([
+      posted(1, "task", { text: "do it" }, false, true),
+      promptEvent(2, "/root", [1]),
+    ]);
+    const item = mailbox.peek()[0];
+    expect(item?.prompted).toBe(true);
+    expect(item?.read).toBe(false);
+    expect(mailbox.unreadCount).toBe(1);
+  });
+
+  it("ignores an input with no agent, no mailbox or no usable number", () => {
+    const state = emptyMailboxes();
+    mailboxOf(state, "/root");
+    expect(applyMailEvent(state, promptEvent(1, undefined, [1]))).toBe(true);
+    expect(applyMailEvent(state, promptEvent(2, "/nobody", [1]))).toBe(true);
+    expect(applyMailEvent(state, promptEvent(3, "/root", ["x", 0]))).toBe(true);
+    expect(mailboxOf(state, "/root").unread).toHaveLength(0);
+    const mailbox = { unread: [], counter: 0 };
+    expect(applyMailboxEvent(mailbox, promptEvent(4, "/root", [1]))).toBe(true);
+    expect(applyMailboxEvent(mailbox, promptEvent(5, "/root", undefined))).toBe(
+      true,
+    );
+    expect(mailbox.unread).toHaveLength(0);
   });
 });
 

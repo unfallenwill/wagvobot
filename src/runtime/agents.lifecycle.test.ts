@@ -60,7 +60,9 @@ describe("a turn of an agent", () => {
     const running = handle?.send("hello");
     expect(session.tracker.runningCount).toBe(1);
     await running;
-    expect(session.tracker.runningCount).toBe(0);
+    // The slot of the child is free again; a wake of the idle root may hold
+    // one of its own (FR-K-10.1), so the child is what this test pins.
+    expect(session.tracker.state.running.has(child.path)).toBe(false);
     await manager.stop(session.id);
   });
 

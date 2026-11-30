@@ -126,6 +126,21 @@ describe("onTurnEnded", () => {
     });
   });
 
+  it("carries the last message and the truncation flag (FR-K-10.3)", () => {
+    const [notice] = policy.onTurnEnded(state(TREE), {
+      agent: "/root/child",
+      status: "completed",
+      lastMessage: "all done",
+      truncated: true,
+    });
+    expect(notice?.payload).toEqual({
+      agent: "/root/child",
+      status: "completed",
+      lastMessage: "all done",
+      truncated: true,
+    });
+  });
+
   it("leaves the cause out when the event has none", () => {
     const [notice] = policy.onTurnEnded(state(TREE), {
       agent: "/root/child",

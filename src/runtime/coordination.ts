@@ -75,5 +75,6 @@ export function postTurnEnded(
       notice.reason,
       notice.cause,
     );
+    session.settleMail(notice.recipient);
   }
 }

@@ -177,13 +177,24 @@ describe("the message of the user to an agent", () => {
     await vi.waitFor(() => {
       expect(session.tree.get(child.path)?.status).toBe("completed");
     });
-    // The message to a child is copied to the root, which is not woken by it.
-    const copies = session
-      .mailbox("/root")
-      .peek()
-      .filter((mail) => mail.kind === "direct_copy");
+    // The message to a child is copied to the root, which is not woken by the
+    // copy (FR-K-10.5); the root is woken by the child's turn-ended notice
+    // (FR-K-10.1), and the copy rides on that wake.
+    const events = session.log.readAll();
+    const copies = events.filter(
+      (event) =>
+        event.type === "mail.posted" && event.data.kind === "direct_copy",
+    );
     expect(copies).toHaveLength(1);
-    expect(copies[0]?.wakes).toBe(false);
+    expect(copies[0]?.data).toMatchObject({
+      recipient: "/root",
+      wakes: false,
+      reason: "direct_message_copy",
+    });
+    const woken = events.find(
+      (event) => event.type === "mail.woken" && event.agent === "/root",
+    );
+    expect(woken?.data.kind).toBe("turn_ended");
     await state.sessions.stop(session.id);
   });
 });

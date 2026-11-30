@@ -38,6 +38,18 @@ export interface MailItem {
   readonly atBoundary: boolean;
   /** Whether the mail wakes an idle agent. */
   readonly wakes: boolean;
+  /** The sequence number of the `mail.posted` event, when the fold knows it. */
+  readonly seq?: number;
+  /** Why the mail was sent, when the posting event carries it. */
+  readonly reason?: string;
+  /**
+   * Whether the mail was already handed over as the text of an input.
+   *
+   * Such a piece is still unread, because the runtime did not take it out of
+   * the mailbox with `mail.delivered`; it must not wake the agent a second
+   * time and must not ride on a later input.
+   */
+  prompted?: boolean;
   /** Whether the mail was read. */
   read: boolean;
 }
@@ -151,7 +163,47 @@ export function applyMailEvent(
     applyDelivered(state, event);
     return true;
   }
+  if (event.type === "agent.prompt.sent") {
+    applyPrompted(state, event);
+    return true;
+  }
   return false;
+}
+
+/**
+ * Marks the mail an input already carried as prompted.
+ *
+ * The runtime leaves such a piece unread, because it was not taken with
+ * `mail.delivered`; the mark keeps it from waking the agent again or riding on
+ * a later input.
+ *
+ * @param state - The mailboxes to change.
+ * @param event - The input event.
+ */
+function applyPrompted(state: MailboxesState, event: KernelEvent): void {
+  if (event.agent === undefined) return;
+  const mailbox = state.get(event.agent);
+  if (!mailbox) return;
+  markPrompted(mailbox, event.data.mail);
+}
+
+/**
+ * Marks the mail of one mailbox that an input already carried.
+ *
+ * @param mailbox - The mailbox to change.
+ * @param ids - The mail numbers the input carried.
+ */
+function markPrompted(mailbox: MailboxState, ids: unknown): void {
+  if (!Array.isArray(ids)) return;
+  const carried = new Set(
+    ids.filter(
+      (id): id is number => typeof id === "number" && Number.isInteger(id),
+    ),
+  );
+  if (carried.size === 0) return;
+  for (const item of mailbox.unread) {
+    if (carried.has(item.id)) item.prompted = true;
+  }
 }
 
 /**
@@ -183,6 +235,10 @@ export function receivePostedMail(
     at: event.ts,
     atBoundary: event.data.atBoundary === true,
     wakes: event.data.wakes === true,
+    seq: event.seq,
+    ...(typeof event.data.reason === "string"
+      ? { reason: event.data.reason }
+      : {}),
     read: false,
   });
 }
@@ -226,6 +282,10 @@ export function applyMailboxEvent(
   }
   if (event.type === "mail.delivered") {
     takeDeliveredMail(mailbox, event);
+    return true;
+  }
+  if (event.type === "agent.prompt.sent") {
+    markPrompted(mailbox, event.data.mail);
     return true;
   }
   return false;

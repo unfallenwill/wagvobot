@@ -23,6 +23,7 @@ import {
   type CoordinationPolicy,
   type CoordinationState,
 } from "./kernel/policy.js";
+import { formatMailLine } from "./mail-delivery.js";
 import type { Session } from "./session.js";
 import { isValidTaskName, type AgentNode } from "./tree.js";
 import type { TokenIdentity } from "./tokens.js";
@@ -704,7 +705,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       }
       const text = String(args.message ?? "");
       const busy = node.status === "running";
-      context.session.postMail(
+      const posted = context.session.postMail(
         target,
         "task",
         { text, from },
@@ -720,10 +721,13 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       // An idle agent starts at once (FR-T-13); a busy one gets the task at
       // its next message boundary.
       if (!busy) {
-        void context.session.handles
-          .get(target)
-          ?.send(text, "followup_task")
-          .catch(() => undefined);
+        const handle = context.session.handles.get(target);
+        if (handle) {
+          // The task is the input itself, so it counts as delivered now and
+          // must not also be treated as waiting waking mail.
+          context.session.deliver(target, [posted.item], posted.event.seq);
+          void handle.send(text, "followup_task").catch(() => undefined);
+        }
       }
       return success(`The task went to ${target}.`, { target, queued: busy });
     },
@@ -731,7 +735,7 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
   {
     name: "wait_agent",
     description:
-      "Waits until your own mailbox has something new and tells you who sent it. Returns the summary of what arrived, without the content of the messages. The timeout is between 10 seconds and 1 hour and is 30 seconds when none is given; a timeout that is out of range is an error.",
+      "Waits until your own mailbox has something new and tells you who sent it, with the content of every piece that arrived. The timeout is between 10 seconds and 1 hour and is 30 seconds when none is given; a timeout that is out of range is an error.",
     inputSchema: z.object({
       timeout_ms: z.number().optional().describe("How long to wait."),
     }),
@@ -773,7 +777,9 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       return success(
         senders.length === 0
           ? "Nothing arrived before the time was up."
-          : `Something arrived from ${senders.join(", ")}.`,
+          : `Something arrived from ${senders.join(", ")}.\n\n${items
+              .map(formatMailLine)
+              .join("\n")}`,
         { senders },
       );
     },

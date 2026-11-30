@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MailItem } from "../../runtime/mailbox.js";
+import { DEFAULT_WAKE_UP } from "../../runtime/profile.js";
 import {
   Scenario,
   type ScenarioEvent,
@@ -141,7 +142,10 @@ describe("scenario 3: spawning a child", () => {
       status: "running",
     });
     await waitForTurns(scenario, "/root/child", 1);
-    await waitForMail(scenario, "/root", "turn_ended");
+    // The idle root is woken by the turn-ended notice (FR-K-10.1), so the
+    // notice is delivered into the root's woken turn instead of staying in
+    // the mailbox.
+    await waitForTurns(scenario, "/root", 1);
     expect(scenario.session.tree.get("/root/child")?.status).toBe("completed");
     expect(since(scenario, at).map((event) => event.type)).toEqual([
       "tool.called",
@@ -166,6 +170,22 @@ describe("scenario 3: spawning a child", () => {
       "agent.message",
       "agent.turn_ended",
       "mail.posted",
+      "mail.woken",
+      "mail.delivered",
+      "agent.status",
+      "agent.turn_started",
+      "agent.prompt.sent",
+      "agent.thought",
+      "agent.message.delta",
+      "agent.tool_call",
+      "agent.tool_call",
+      "agent.usage",
+      "agent.other",
+      "agent.message.delta",
+      "agent.prompt.returned",
+      "agent.status",
+      "agent.message",
+      "agent.turn_ended",
     ]);
     const answer2 = await scenario.call("/root", "list_agents");
     expect(answer2.structured.agents).toEqual([
@@ -280,7 +300,96 @@ describe("scenario 3: spawning a child", () => {
 });
 
 describe("scenario 4: a child turn ending while the parent is busy and idle", () => {
-  it("queues the notice while the parent is busy", async () => {
+  /**
+   * The turn-ended notice posted to the root since a mark.
+   *
+   * @param scenario - The scenario to read.
+   * @param at - The mark.
+   * @returns The event, or undefined when there is none.
+   */
+  function notice(scenario: Scenario, at: number): ScenarioEvent | undefined {
+    return since(scenario, at).find(
+      (event) =>
+        event.type === "mail.posted" && event.data.kind === "turn_ended",
+    );
+  }
+
+  /**
+   * The first input of the child since a mark.
+   *
+   * @param scenario - The scenario to read.
+   * @param at - The mark.
+   * @returns The event, or undefined when there is none.
+   */
+  function childPrompt(
+    scenario: Scenario,
+    at: number,
+  ): ScenarioEvent | undefined {
+    return since(scenario, at).find(
+      (event) =>
+        event.type === "agent.prompt.sent" && event.agent === "/root/child",
+    );
+  }
+
+  /**
+   * Asserts the wake the notice produced (FR-K-10.1, FR-K-10.2).
+   *
+   * @param scenario - The scenario to read.
+   * @param at - The mark.
+   * @param lastMessage - The message the child's turn ended with.
+   */
+  function expectWoken(
+    scenario: Scenario,
+    at: number,
+    lastMessage: string,
+  ): void {
+    const events = since(scenario, at);
+    const raw = scenario.session.log.readAll();
+    const mail = raw.find(
+      (event) =>
+        event.type === "mail.posted" &&
+        event.data.kind === "turn_ended" &&
+        event.agent === "/root",
+    );
+    const woken = raw.find(
+      (event) => event.type === "mail.woken" && event.agent === "/root",
+    );
+    expect(woken?.data).toMatchObject({
+      recipient: "/root",
+      kind: "turn_ended",
+      reason: "child_turn_ended",
+      cause: mail?.seq,
+    });
+    const delivered = events.find(
+      (event) => event.type === "mail.delivered" && event.agent === "/root",
+    );
+    expect(delivered?.data).toMatchObject({
+      recipient: "/root",
+      mail: [expect.objectContaining({ kind: "turn_ended" })],
+    });
+    expect(
+      events.find(
+        (event) =>
+          event.type === "agent.turn_started" &&
+          event.agent === "/root" &&
+          event.data.reason === "mail_woken",
+      ),
+    ).toBeDefined();
+    const prompt = events.find(
+      (event) =>
+        event.type === "agent.prompt.sent" &&
+        event.agent === "/root" &&
+        event.data.reason === "mail_woken",
+    );
+    const text = String(prompt?.data.text);
+    expect(text).toContain(DEFAULT_WAKE_UP);
+    expect(text).toContain("Wake reason: child_turn_ended");
+    expect(text).toContain("/root/child");
+    expect(text).toContain("completed");
+    expect(text).toContain(`Last message: ${lastMessage}`);
+  }
+
+  it("queues the notice while the parent is busy and wakes it at the turn end", async () => {
     const scenario = await start();
     await scenario.clientFor("/root");
     await scenario.hostCall("session_send", {
@@ -297,38 +406,25 @@ describe("scenario 4: a child turn ending while the parent is busy and idle", ()
     expect(answer.isError).toBe(false);
     await waitForTurns(scenario, "/root/child", 1);
     expect(scenario.session.tree.get("/root")?.status).toBe("running");
-    const notice = await waitForMail(scenario, "/root", "turn_ended");
-    expect(notice).toMatchObject({ atBoundary: true, wakes: false });
-    const events = since(scenario, at);
-    const posted = events.find(
-      (event) =>
-        event.type === "mail.posted" && event.data.kind === "turn_ended",
-    );
-    expect(posted?.data).toMatchObject({
+    const queued = await waitForMail(scenario, "/root", "turn_ended");
+    expect(queued).toMatchObject({ atBoundary: true, wakes: false });
+    expect(notice(scenario, at)?.data).toMatchObject({
       recipient: "/root",
       kind: "turn_ended",
       atBoundary: true,
       wakes: false,
       reason: "child_turn_ended",
     });
-    const sent = events.find(
-      (event) =>
-        event.type === "agent.prompt.sent" && event.agent === "/root/child",
-    );
-    expect(sent?.data).toMatchObject({
+    expect(childPrompt(scenario, at)?.data).toMatchObject({
       text: "child is quick\n@delay 50",
       reason: "spawn_task",
     });
-    const started = events.find(
-      (event) =>
-        event.type === "agent.turn_started" && event.agent === "/root/child",
-    );
-    expect(started?.data).toMatchObject({ reason: "spawn_task" });
-    expect(events.some((event) => event.type === "mail.woken")).toBe(false);
-    await waitForTurns(scenario, "/root", 1);
+    // The busy parent is woken after its current turn ends (FR-K-10.1).
+    await waitForTurns(scenario, "/root", 2);
+    expectWoken(scenario, at, "Working on: child is quickImplemented.\n");
   });
 
-  it("marks the notice as waking while the parent is idle", async () => {
+  it("wakes an idle parent at once when the notice arrives", async () => {
     const scenario = await start();
     const at = mark(scenario);
     await scenario.call("/root", "spawn_agent", {
@@ -336,38 +432,22 @@ describe("scenario 4: a child turn ending while the parent is busy and idle", ()
       message: "child is quick",
     });
     await waitForTurns(scenario, "/root/child", 1);
-    expect(scenario.session.tree.get("/root")?.status).toBe("completed");
-    const notice = await waitForMail(scenario, "/root", "turn_ended");
-    expect(notice).toMatchObject({ atBoundary: false, wakes: true });
-    const events = since(scenario, at);
-    const posted = events.find(
-      (event) =>
-        event.type === "mail.posted" && event.data.kind === "turn_ended",
-    );
-    expect(posted?.data).toMatchObject({
+    // The idle root is woken as soon as the turn-ended notice arrives
+    // (FR-K-10.1), and the notice is delivered into the woken turn.
+    await waitForTurns(scenario, "/root", 1);
+    expect(notice(scenario, at)?.data).toMatchObject({
       recipient: "/root",
       kind: "turn_ended",
       atBoundary: false,
       wakes: true,
       reason: "child_turn_ended",
     });
-    const sent = events.find(
-      (event) =>
-        event.type === "agent.prompt.sent" && event.agent === "/root/child",
-    );
-    expect(sent?.data).toMatchObject({
+    expectWoken(scenario, at, "Working on: child is quickImplemented.\n");
+    expect(scenario.session.mailbox("/root").peek()).toHaveLength(0);
+    expect(childPrompt(scenario, at)?.data).toMatchObject({
       text: "child is quick",
       reason: "spawn_task",
     });
-    // The runtime records the wake flag of the mail but does not start a turn
-    // from it: no `mail.woken` and no new turn of the idle root.
-    expect(events.some((event) => event.type === "mail.woken")).toBe(false);
-    expect(
-      events.filter(
-        (event) =>
-          event.type === "agent.turn_started" && event.agent === "/root",
-      ),
-    ).toHaveLength(0);
   });
 });
 
@@ -464,7 +544,40 @@ describe("scenario 5: followup_task and send_message", () => {
       text: "later",
       via: "followup_task",
     });
-    await waitForTurns(scenario, "/root/child", 2);
+    // The queued task is waking mail: it starts the next turn once the busy
+    // turn ends (FR-K-10.1), and that turn carries the task's content
+    // (FR-K-10.2).
+    await waitForTurns(scenario, "/root/child", 3);
+    const tail = since(scenario, at);
+    const raw = scenario.session.log.readAll();
+    const taskMail = raw.find(
+      (event) =>
+        event.type === "mail.posted" &&
+        event.data.kind === "task" &&
+        event.agent === "/root/child",
+    );
+    const woken = raw.find(
+      (event) => event.type === "mail.woken" && event.agent === "/root/child",
+    );
+    expect(woken?.data).toMatchObject({
+      recipient: "/root/child",
+      kind: "task",
+      reason: "followup_task",
+      cause: taskMail?.seq,
+    });
+    const wakePrompt = tail
+      .filter(
+        (event) =>
+          event.type === "agent.prompt.sent" && event.agent === "/root/child",
+      )
+      .at(-1);
+    expect(wakePrompt?.data.reason).toBe("mail_woken");
+    expect(wakePrompt?.data.text).toContain(DEFAULT_WAKE_UP);
+    expect(wakePrompt?.data.text).toContain("Wake reason: followup_task");
+    expect(wakePrompt?.data.text).toContain("later");
+    // The user message that started the busy turn was already delivered as
+    // that turn's text and does not ride on the wake a second time.
+    expect(wakePrompt?.data.text).not.toContain("busy");
   });
 
   it("refuses the root and a target outside the tree", async () => {

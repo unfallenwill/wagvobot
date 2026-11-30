@@ -182,8 +182,15 @@ export const EVENT_SCHEMAS = {
     .object({ text: z.string() })
     .describe("The opening prompt given to an agent when its process starts."),
   "agent.prompt.sent": z
-    .object({ text: z.string(), reason: z.string(), cause })
-    .describe("An input the runtime sent to an agent, with its whole text."),
+    .object({
+      text: z.string(),
+      reason: z.string(),
+      mail: z.array(z.number().int().positive()).optional(),
+      cause,
+    })
+    .describe(
+      "An input the runtime sent to an agent, with its whole text and the mail it carried.",
+    ),
   "agent.prompt.returned": z
     .object({ reason: z.string(), status: z.string().optional(), cause })
     .describe("Why an input the runtime sent to an agent ended."),

@@ -226,12 +226,13 @@ Fields:
 
 ## `agent.prompt.sent`
 
-An input the runtime sent to an agent, with its whole text.
+An input the runtime sent to an agent, with its whole text and the mail it carried.
 
 Fields:
 
 - `text`
 - `reason`
+- `mail (optional)`
 - `cause (optional)`
 
 ## `agent.prompt.returned`

@@ -304,7 +304,7 @@ export class RuntimeFacade {
       from: "user",
     });
     const busy = node.status === "running";
-    session.postMail(
+    const posted = session.postMail(
       target,
       "message",
       { text, from: "user" },
@@ -314,7 +314,12 @@ export class RuntimeFacade {
     );
     if (!busy) {
       const handle = session.handles.get(target);
-      void handle?.send(text, "user_message").catch(() => undefined);
+      void handle
+        ?.send(text, "user_message", {
+          cause: userEvent.seq,
+          omitMail: [posted.item.id],
+        })
+        .catch(() => undefined);
     }
     if (target !== "/root") {
       session.postMail(

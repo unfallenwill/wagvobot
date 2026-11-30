@@ -207,10 +207,16 @@ describe("the flow of a worktree (FR-W-2, FR-W-3, FR-W-5, FR-W-6, FR-S-7)", () =
     writeFileSync(path.join(worker.worktreePath, "worker.txt"), "x\n");
     await session.handles.get(worker.path)?.send("again");
     expect(handoffFiles(session, worker.path)).toEqual(["worker.txt"]);
-    const parentMail = session
-      .mailbox("/root")
-      .peek()
-      .filter((mail) => mail.kind === "turn_ended");
+    // The idle root is woken by the notice and the wake delivers it
+    // (FR-K-10.1), so the record of the handoff is the posted mail itself.
+    const parentMail = session.log
+      .readAll()
+      .filter(
+        (event) =>
+          event.type === "mail.posted" &&
+          event.data.kind === "turn_ended" &&
+          event.agent === "/root",
+      );
     expect(JSON.stringify(parentMail)).toContain("worker.txt");
     const runtimePosts = session.board.listThreads("runtime", undefined, 100);
     expect(

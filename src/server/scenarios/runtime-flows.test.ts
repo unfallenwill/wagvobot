@@ -526,13 +526,21 @@ describe("scenario 14: a daemon stop and start", () => {
       message: "more work",
     });
     await waitForTurns(scenario, "/root/child", 1);
+    // The idle root is woken by the turn-ended notice and the wake delivers
+    // it (FR-K-10.1); the unread mail pinned across the restart is a
+    // non-waking message, which no wake takes (FR-K-10.5).
+    const note = await scenario.call("/root", "send_message", {
+      target: "/root/child",
+      message: "a note",
+    });
+    expect(note.isError).toBe(false);
     await vi.waitFor(() => {
       expect(
         scenario.session
-          .mailbox("/root")
+          .mailbox("/root/child")
           .peek()
           .map((item) => item.kind),
-      ).toEqual(["message", "turn_ended"]);
+      ).toEqual(["message"]);
     });
     const before = scenario.session.usageReport();
     expect(before.tokens).toBeGreaterThan(0);
@@ -548,8 +556,8 @@ describe("scenario 14: a daemon stop and start", () => {
     const after = recovered.usageReport();
     expect(after.tokens).toBe(before.tokens);
     expect(after.cost).toBeCloseTo(before.cost);
-    const mail = recovered.mailbox("/root").peek();
-    expect(mail.map((item) => item.kind)).toContain("turn_ended");
+    const mail = recovered.mailbox("/root/child").peek();
+    expect(mail.map((item) => item.kind)).toContain("message");
     const types = since(scenario, at).map((event) => event.type);
     expect(types).toContain("daemon.stopped");
     expect(types).toContain("daemon.started");

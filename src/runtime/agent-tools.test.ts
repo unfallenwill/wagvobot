@@ -334,7 +334,20 @@ describe("the lifecycle tools on a running agent", () => {
       context,
     );
     expect(actions).toEqual([]);
-    expect(session.mailbox("/root/worker").unreadCount).toBe(2);
+    // The idle follow-up was the text of its turn and is delivered; only the
+    // task queued for the busy agent is still unread (FR-K-10.1).
+    expect(session.mailbox("/root/worker").unreadCount).toBe(1);
+    expect(
+      session.log
+        .readAll()
+        .some(
+          (event) =>
+            event.type === "mail.delivered" &&
+            event.agent === "/root/worker" &&
+            Array.isArray(event.data.mail) &&
+            event.data.mail.length === 1,
+        ),
+    ).toBe(true);
   });
 
   it("interrupts and closes the handle of a descendant", async () => {

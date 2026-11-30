@@ -47,10 +47,12 @@ import {
 } from "./types.js";
 import type {
   AgentHandle,
+  AgentSendOptions,
   AgentStartIntent,
   AgentStarter,
   Session,
 } from "./session.js";
+import { appendPendingMail, notificationMessage } from "./mail-delivery.js";
 import {
   judgePermission,
   judgeUnattendedPermission,
@@ -360,6 +362,70 @@ function toolCallOf(
   return session
     ? permissionToolCall(session, agentPath, toolCallId)
     : undefined;
+}
+
+/**
+ * How the prompt of a turn came back.
+ */
+interface PromptOutcome {
+  /** Why the agent stopped the prompt, when it said. */
+  readonly stopReason?: string;
+  /** Whether the turn outlived its limit. */
+  readonly timedOut: boolean;
+  /** Whether the prompt itself failed. */
+  readonly failed: boolean;
+}
+
+/**
+ * What a turn sends before the connection is asked.
+ */
+interface PreparedTurn {
+  /** The text the agent receives. */
+  readonly input: string;
+  /** The data of the `agent.turn_started` event. */
+  readonly started: EventData<"agent.turn_started">;
+  /** The data of the `agent.prompt.sent` event. */
+  readonly sent: EventData<"agent.prompt.sent">;
+}
+
+/**
+ * Gathers the input of a turn and the events that record it (FR-K-10.2).
+ *
+ * The mail that is not the text of the input rides on it; the mail the input
+ * itself carries is marked so that it never wakes the agent again.
+ *
+ * @param session - The session the agent belongs to.
+ * @param path - The canonical path of the agent.
+ * @param text - What the agent is to do.
+ * @param reason - Why the input is sent.
+ * @param options - The cause of the input and how it carries mail.
+ * @returns The input and the data of the two events.
+ */
+function prepareTurn(
+  session: Session,
+  path: string,
+  text: string,
+  reason: string,
+  options?: AgentSendOptions,
+): PreparedTurn {
+  const carried = options?.omitMail ?? [];
+  const pending =
+    options?.attachMail === false ? [] : session.takeTurnMail(path, carried);
+  const input = appendPendingMail(text, pending);
+  const cause = options?.cause;
+  return {
+    input,
+    started: {
+      reason,
+      ...(cause === undefined ? {} : { cause }),
+    },
+    sent: {
+      text: input,
+      reason,
+      ...(carried.length === 0 ? {} : { mail: [...carried] }),
+      ...(cause === undefined ? {} : { cause }),
+    },
+  };
 }
 
 /**
@@ -757,9 +823,9 @@ export class AgentRuntime {
    *
    * @param session - The session the agent belongs to.
    * @param path - The canonical path of the agent.
-   * @returns The event that was written, or null when nothing was recorded.
+   * @returns The message the turn ended with, or null when there was none.
    */
-  #flushReply(session: Session, path: string): unknown {
+  #flushReply(session: Session, path: string): string | null {
     const key = `${session.id}\u0000${path}`;
     const buffer = this.#replies.get(key);
     this.#replies.delete(key);
@@ -767,10 +833,11 @@ export class AgentRuntime {
     const text = buffer.fragments.join("");
     if (text.length === 0) return null;
     const messageIds = [...buffer.messageIds];
-    return session.log.append("agent.message", path, {
+    session.log.append("agent.message", path, {
       text,
       ...(messageIds.length === 1 ? { messageId: messageIds[0] } : {}),
     });
+    return text;
   }
 
   /**
@@ -924,8 +991,8 @@ export class AgentRuntime {
   ): AgentHandle {
     return {
       path,
-      send: (text, reason) =>
-        this.#turn(connection, sessionId, text, session, path, reason),
+      send: (text, reason, options) =>
+        this.#turn(connection, sessionId, text, session, path, reason, options),
       interrupt: async () => {
         await connection.cancel(sessionId);
       },
@@ -985,6 +1052,7 @@ export class AgentRuntime {
    * @param session - The session the agent belongs to.
    * @param path - The canonical path of the agent.
    * @param reason - Why the input is sent, for the event log.
+   * @param options - The cause of the input and how it carries mail.
    * @returns Nothing; the turn is over when it returns.
    */
   async #turn(
@@ -994,23 +1062,97 @@ export class AgentRuntime {
     session: Session | undefined,
     path: string,
     reason?: string,
+    options?: AgentSendOptions,
   ): Promise<void> {
     if (!session) return;
     const turnReason = reason ?? "direct";
+    // The mail that has not been handed over yet rides on this input
+    // (FR-K-10.5); what the input itself carries is marked so that it never
+    // wakes the agent again (FR-K-10.1).
+    const prepared = prepareTurn(session, path, text, turnReason, options);
     // The reply of the new turn starts empty; whatever the last turn left is
     // dropped rather than attributed to this one (FR-L-2).
     this.#resetReply(session, path);
     this.#setStatus(session, path, "running");
-    const started = session.log.append("agent.turn_started", path, {
-      reason: turnReason,
-    });
+    const started = session.log.append(
+      "agent.turn_started",
+      path,
+      prepared.started,
+    );
     session.apply(started);
-    const sent = session.log.append("agent.prompt.sent", path, {
-      text,
-      reason: turnReason,
-    });
+    const sent = session.log.append("agent.prompt.sent", path, prepared.sent);
+    // The fold marks the mail the input carried, so the live state and a
+    // restart agree that it must not wake the agent again (FR-K-10.1).
+    session.apply(sent);
     session.touch(path);
-    const limit = session.tracker.limits.turnTimeoutMs;
+    const outcome = await this.#promptTurn(
+      connection,
+      sessionId,
+      session,
+      path,
+      prepared.input,
+    );
+    if (outcome.failed) await this.#observeExit(connection);
+    const crashed = recordPromptEnd(
+      session,
+      path,
+      connection,
+      outcome.timedOut,
+      outcome.failed,
+      outcome.stopReason,
+      sent.seq,
+    );
+    const status = turnStatus(outcome.timedOut, crashed, outcome.failed);
+    const normal = status === "completed" && outcome.stopReason !== "cancelled";
+    this.#setStatus(session, path, status);
+    // Only a turn that resolved normally has an authoritative reply. A turn
+    // that was interrupted, timed out, failed or crashed records none (FR-L-2).
+    let lastMessage: string | null = null;
+    if (normal) {
+      lastMessage = this.#flushReply(session, path);
+    } else {
+      this.#replies.delete(`${session.id}\u0000${path}`);
+    }
+    session.touch(path);
+    const ended = session.log.append("agent.turn_ended", path, {
+      status,
+      reason: outcome.timedOut
+        ? "the turn outlived its limit"
+        : (outcome.stopReason ?? null),
+    });
+    session.apply(ended);
+    await this.#finishTurn(
+      session,
+      path,
+      status,
+      normal,
+      ended,
+      lastMessage ?? undefined,
+    );
+    session.checkBudget();
+    // The usage and the active time are part of the snapshot, so a turn
+    // boundary is where they become durable (FR-R-3, FR-R-4, FR-L-8).
+    session.writeSnapshot();
+    session.settlePendingWakes();
+  }
+
+  /**
+   * Asks the agent for one turn and cancels it when it outlives its limit.
+   *
+   * @param connection - The connection to the agent.
+   * @param sessionId - The ACP session of the agent.
+   * @param session - The session the agent belongs to.
+   * @param path - The canonical path of the agent.
+   * @param input - What the agent is given.
+   * @returns Why the prompt ended and what went wrong, if anything.
+   */
+  async #promptTurn(
+    connection: AcpConnection,
+    sessionId: string,
+    session: Session,
+    path: string,
+    input: string,
+  ): Promise<PromptOutcome> {
     let timedOut = false;
     let timer: TimerHandle | undefined;
     timer = this.#state.clock.schedule(() => {
@@ -1018,48 +1160,18 @@ export class AgentRuntime {
       void connection.cancel(sessionId).catch((error: unknown) => {
         session.recordEffectFailure("cancel", path, error, path);
       });
-    }, limit);
+    }, session.tracker.limits.turnTimeoutMs);
     let stopReason: string | undefined;
     let failed = false;
     try {
-      const response = await connection.prompt(sessionId, text);
+      const response = await connection.prompt(sessionId, input);
       stopReason = response.stopReason;
     } catch {
       failed = true;
     } finally {
       if (timer !== undefined) this.#state.clock.cancel(timer);
     }
-    if (failed) await this.#observeExit(connection);
-    const crashed = recordPromptEnd(
-      session,
-      path,
-      connection,
-      timedOut,
-      failed,
-      stopReason,
-      sent.seq,
-    );
-    const status = turnStatus(timedOut, crashed, failed);
-    const normal = status === "completed" && stopReason !== "cancelled";
-    this.#setStatus(session, path, status);
-    // Only a turn that resolved normally has an authoritative reply. A turn
-    // that was interrupted, timed out, failed or crashed records none (FR-L-2).
-    if (normal) {
-      this.#flushReply(session, path);
-    } else {
-      this.#replies.delete(`${session.id}\u0000${path}`);
-    }
-    session.touch(path);
-    const ended = session.log.append("agent.turn_ended", path, {
-      status,
-      reason: timedOut ? "the turn outlived its limit" : (stopReason ?? null),
-    });
-    session.apply(ended);
-    await this.#finishTurn(session, path, status, normal, ended);
-    session.checkBudget();
-    // The usage and the active time are part of the snapshot, so a turn
-    // boundary is where they become durable (FR-R-3, FR-R-4, FR-L-8).
-    session.writeSnapshot();
+    return { stopReason, timedOut, failed };
   }
 
   /**
@@ -1073,6 +1185,7 @@ export class AgentRuntime {
    * @param status - The state the turn ended in.
    * @param normal - Whether the turn resolved normally rather than cancelling.
    * @param ended - The `agent.turn_ended` event that was written.
+   * @param lastMessage - The last message, when the turn ended normally.
    */
   async #finishTurn(
     session: Session,
@@ -1080,6 +1193,7 @@ export class AgentRuntime {
     status: AgentStatus,
     normal: boolean,
     ended: EndedTurn,
+    lastMessage?: string,
   ): Promise<void> {
     if (status === "crashed") {
       session.postRuntimeSummary(
@@ -1089,7 +1203,7 @@ export class AgentRuntime {
       );
     }
     const handoff = normal ? await this.#handoff(session, path) : undefined;
-    this.#notifyParent(session, path, status, handoff, ended.seq);
+    this.#notifyParent(session, path, status, handoff, ended.seq, lastMessage);
   }
 
   /**
@@ -1179,6 +1293,7 @@ export class AgentRuntime {
    * @param status - The state the turn ended in.
    * @param handoff - What a worktree agent changed, when it has a worktree.
    * @param cause - The sequence number of the `agent.turn_ended` event (A-39).
+   * @param lastMessage - The last message, when the turn ended normally.
    */
   #notifyParent(
     session: Session,
@@ -1186,13 +1301,22 @@ export class AgentRuntime {
     status: string,
     handoff?: WorktreeHandoff,
     cause?: number,
+    lastMessage?: string,
   ): void {
+    const notification =
+      lastMessage === undefined ? undefined : notificationMessage(lastMessage);
     postTurnEnded(
       session,
       {
         agent: path,
         status,
         ...(handoff === undefined ? {} : { worktree: handoff }),
+        ...(notification === undefined
+          ? {}
+          : {
+              lastMessage: notification.lastMessage,
+              truncated: notification.truncated,
+            }),
         ...(cause === undefined ? {} : { cause }),
       },
       this.#policy,
