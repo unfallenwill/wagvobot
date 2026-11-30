@@ -57,14 +57,16 @@ npm run stop          # 停止并释放端口
 npm run serve         # 前台运行（Ctrl+C 退出）
 npm run serve -- --stdio   # 通过 stdio 提供宿主端点
 npm run verify        # 独立 MCP 客户端：initialize → tools/list → tools/call → resources/read
-npm run agents        # 列出五种 agent 以及启动器是否在 PATH 上
-npm run sessions      # 列出磁盘上的会话和状态
+node dist/cli.js agents    # 列出五种 agent 以及启动器是否在 PATH 上（先 npm run build）
+node dist/cli.js sessions  # 列出磁盘上的会话和状态（先 npm run build）
 npm run probe -- codex
 npm run matrix        # 从探测报告重新生成 docs/capability-matrix.md
 npm run gate          # 全部质量门禁
 ```
 
 守护进程以独立进程组、脱离终端的方式启动，pid 文件记录进程组组长；`npm run stop` 向整个进程组发信号。终止时会先中断正在跑的 turn、让 agent 退出，再关端口；没退出的进程会被杀掉。
+
+`wagvobot` 是 `package.json` 里的 bin，指向 `dist/cli.js`；没有全局安装或 `npm link` 时，用 `node dist/cli.js <子命令>`（先 `npm run build`）。评估子命令也可以用 `npm run eval -- <子命令>`，它走 `eval` 脚本。
 
 ## 4. 配置
 
@@ -112,7 +114,7 @@ npm run gate          # 全部质量门禁
 ├── probes/<kind>.json
 ├── sessions/<id>/
 │   ├── events.jsonl        # 追加写的事件日志（游标分页）
-│   ├── metadata.json       # 会话快照
+│   ├── meta.json           # 会话快照
 │   └── agents.json         # agent 进程记录
 └── worktrees/<session>/<task>/
 ```
@@ -211,7 +213,7 @@ WAGVOBOT_PROBE_EVIDENCE_DIR=/path/to/evidence \
 npm run gate
 ```
 
-依次运行：格式检查、oxlint、文档注释（eslint）、复杂度（biome + oxlint）、依赖分层（dependency-cruiser）、类型检查、带 90% 覆盖率门槛的单元测试、构建。`npm install` 会装 pre-commit 钩子，破坏门禁的提交在本地就会被拒绝。规则和阈值见 [quality-gates.md](quality-gates.md)。
+依次运行：格式检查、oxlint、文档注释（eslint）、复杂度（biome + oxlint）、依赖分层（dependency-cruiser）、系统 API 检查（运行时经端口取时间、定时器和随机数）、状态写入检查（事件驱动的状态只在 kernel 里改）、类型检查、带 90% 覆盖率门槛的单元测试、构建。`npm install` 会装 pre-commit 钩子，破坏门禁的提交在本地就会被拒绝。规则和阈值见 [quality-gates.md](quality-gates.md)。
 
 ## 14. 真实 Codex 演练（AC-3）
 
@@ -252,6 +254,14 @@ wagvobot eval timeline <运行编号> [--out <输出根>]
 ```
 
 它读取运行目录里的 `trajectory.jsonl`，在同一个目录写出 `timeline.html`。页面按 agent 分泳道，每条泳道列出子 agent 的派生、agent 之间的消息、`wait_agent` 调用和权限决定；页面带标题、图例和 `aria-label`，可以直接在浏览器里离线打开并放大到手机宽度。CSS 全部内联，页面不引用任何 http 或 https 资源，也不加载外部脚本、样式或字体，所以运行目录拷到哪儿都能看。`trajectory.jsonl` 缺失或无法解析时同样给出点名该运行的错误。
+
+**重放。**
+
+```bash
+wagvobot eval replay <夹具文件>
+```
+
+`eval replay` 读一份录制的轨迹（和运行目录里的 `trajectory.jsonl` 同一格式），用重放驱动脱开 agent 重跑，比较归一化之后的事件序列：打印两条轨迹是否逐条相同；不同时给出第一个不同的序号，并以非零码退出。它同时打印设计 4.6 的三条边界：不能预测真实 agent 对改动的反应；两次真实运行之间只能用统计比较；重放用的是记录下来的结果，副作用没有重新执行，不能当成「重跑之后结果一样」。仓库里的 `src/eval/fixtures/failing-test/trajectory.jsonl` 是一份夹具样例。
 
 **`report.json` 的版本与字段。** `version` 是数字常量，当前为 `1`；`eval report` 读到别的版本会拒绝。字段如下：
 
@@ -302,6 +312,31 @@ wagvobot eval judge <运行编号> --check [--out <输出根>]
 
 **V-15 之前分数未校准。** 分数只记录，不用于任何结论，也不要写进文档当作对运行时行为的发现。
 
+**第一份基线（S-12c 填充）。**
+
+设计 S-12 要第一份默认 profile 的基线：全部 5 个任务，每个重复 3 次，并行 1。运行输出根放在运行记录目录里，不放进仓库。不写 `--profile` 时用运行时自带的默认 profile；`--driver codex` 是真实的 Codex。`--task` 是必填项，所以 5 个任务各跑一次：
+
+```bash
+# BASELINE_OUT 是运行记录目录下的基线目录，在仓库之外
+for task in failing-test small-change parallel-spawn interface-change two-unrelated-edits; do
+  npm run eval -- run \
+    --task "$task" --repeat 3 --parallel 1 --driver codex \
+    --out "$BASELINE_OUT"
+done
+```
+
+每次 `run` 在 `$BASELINE_OUT` 下留下一个运行目录，里面有 `manifest.json`、`trajectory.jsonl`、`verify.json`、`report.json`、`assertions.json` 和 `metrics.json`。用 `wagvobot eval report <运行编号> --out "$BASELINE_OUT"` 读摘要；原始证据留在 `$BASELINE_OUT`，不进仓库。
+
+下面的结果表只由 S-12c 的基线评估填写，本步骤不预填任何数字：
+
+| 任务                  | 通过/总数 | 主要指标 |
+| --------------------- | --------- | -------- |
+| `failing-test`        | 待 S-12c  | 待 S-12c |
+| `small-change`        | 待 S-12c  | 待 S-12c |
+| `parallel-spawn`      | 待 S-12c  | 待 S-12c |
+| `interface-change`    | 待 S-12c  | 待 S-12c |
+| `two-unrelated-edits` | 待 S-12c  | 待 S-12c |
+
 ## 16. 已知限制
 
 - 只有 Codex 被探测和演练；其余四种只有适配器，没有启动过。
@@ -309,7 +344,7 @@ wagvobot eval judge <运行编号> --check [--out <输出根>]
 - 协作工具走 stdio 桥；Codex 的 HTTP MCP 工具调用在探测里被取消，运行时不用 HTTP。
 - 界面只在 Claude Code 里验收，V-9 是人工步骤。
 - 权限引擎靠 agent 发出的 tool-call 更新来判断命令；读不出命令的请求会转给用户，而不是猜。
-- 本任务没有提交、推送或改动 git 历史。
+- 重构的提交都在 `refactor-kernel` 分支上；没有推送，也没有改写 `main`、`v1`、`quality-gates` 的历史。
 
 ## 17. 给来改运行时的 agent
 
@@ -346,17 +381,17 @@ wagvobot eval judge <运行编号> --check [--out <输出根>]
 Codex has been probed and exercised end to end; the other four kinds have
 adapters only and have not been started.
 
-| Task                                         | Command                                      |
-| -------------------------------------------- | -------------------------------------------- |
-| Install                                      | `npm install`                                |
-| Build (typecheck + compile + single-file UI) | `npm run build`                              |
-| Start the daemon                             | `npm run daemon`                             |
-| Status / stop                                | `npm run status` / `npm run stop`            |
-| Foreground / stdio                           | `npm run serve` / `npm run serve -- --stdio` |
-| Verify the MCP endpoint                      | `npm run verify`                             |
-| Agent kinds / sessions                       | `npm run agents` / `npm run sessions`        |
-| Probe / matrix                               | `npm run probe -- codex` / `npm run matrix`  |
-| Quality gates                                | `npm run gate`                               |
+| Task                                         | Command                                                 |
+| -------------------------------------------- | ------------------------------------------------------- |
+| Install                                      | `npm install`                                           |
+| Build (typecheck + compile + single-file UI) | `npm run build`                                         |
+| Start the daemon                             | `npm run daemon`                                        |
+| Status / stop                                | `npm run status` / `npm run stop`                       |
+| Foreground / stdio                           | `npm run serve` / `npm run serve -- --stdio`            |
+| Verify the MCP endpoint                      | `npm run verify`                                        |
+| Agent kinds / sessions                       | `node dist/cli.js agents` / `node dist/cli.js sessions` |
+| Probe / matrix                               | `npm run probe -- codex` / `npm run matrix`             |
+| Quality gates                                | `npm run gate`                                          |
 
 Host endpoint: `http://127.0.0.1:3001/mcp` (loopback only, stateless). Agent
 endpoint: `/agent`, bearer token bound to the caller. Configuration directory:
