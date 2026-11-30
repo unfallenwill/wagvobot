@@ -263,7 +263,13 @@ wagvobot eval replay <夹具文件>
 
 `eval replay` 读一份录制的轨迹（和运行目录里的 `trajectory.jsonl` 同一格式），用重放驱动脱开 agent 重跑，比较归一化之后的事件序列：打印两条轨迹是否逐条相同；不同时给出第一个不同的序号，并以非零码退出。它同时打印设计 4.6 的三条边界：不能预测真实 agent 对改动的反应；两次真实运行之间只能用统计比较；重放用的是记录下来的结果，副作用没有重新执行，不能当成「重跑之后结果一样」。仓库里的 `src/eval/fixtures/failing-test/trajectory.jsonl` 是一份夹具样例，录自一次真实的 Codex 运行。
 
-把一份运行目录里的 `trajectory.jsonl` 存成夹具之前，先清掉机器的痕迹：工作目录换成 `<workspace>`，用户名换成 `user`，家目录换成 `~`，不留令牌。只看路径不够：命令的输出里也会带着用户名，比如一次目录列表的属主一栏。`src/eval/sanitize.ts` 的 `scrubTrajectory` 做这件替换，`machineReplacements()` 给出本机的用户名和家目录；`sanitize.test.ts` 钉住仓库里的夹具不含本机的用户名和家目录。
+把一份运行目录里的 `trajectory.jsonl` 存成夹具之前，先清掉机器的痕迹：工作目录换成 `<workspace>`，用户名换成 `user`，家目录换成 `~`，不留令牌。只看路径不够：命令的输出里也会带着用户名，比如一次目录列表的属主一栏。`src/eval/sanitize.ts` 的 `scrubTrajectory` 做这件替换，`machineReplacements()` 给出本机的用户名和家目录；`sanitize.test.ts` 钉住仓库里的夹具不含本机的用户名和家目录。用它做成夹具：
+
+```bash
+npm run eval:fixture -- <运行目录>/trajectory.jsonl <夹具文件>
+```
+
+脚本从第一条事件的 `data.workspace` 取运行的工作目录，和工作目录、用户名、家目录一起替换；输出文件已存在时拒绝覆盖，只写这个输出文件。
 
 **`report.json` 的版本与字段。** `version` 是数字常量，当前为 `1`；`eval report` 读到别的版本会拒绝。字段如下：
 
@@ -374,6 +380,7 @@ S-12c 的基线评估结果如下（每个任务 3 次，全部为默认 profile
 
 - 单任务：`wagvobot eval run --task <名字> --repeat 3 --profile <文件> [--out <目录>]`。`--repeat` 默认 3，`--parallel` 目前只接受 1。
 - 任务在 `src/eval/tasks/<名字>/`：`task.json` 是验证命令、限额、时间盒、无人值守声明和期望，`task.md` 给 root，`fixture/` 是自带的干净仓库。夹具不联网安装，验证命令只用机器上已有的工具；新增任务后先在临时副本里演示“原样失败、正确修复后通过”，再跑真实评估。
+- 每次运行的服务只在回环端口提供 `/agent`，宿主端点 `/mcp` 和界面资源不在那个端口上。验证命令和评估用的 git 调用只拿到白名单环境，git 调用另外关掉 fsmonitor 与 pager，仓库本地配置了 clean filter 时拒绝读取状态。
 - 测试和本地实验用 `--driver scripted` 或 `--driver fake-agent`，它们不启动真实 Codex；真实 Codex 只在明确授权的评估运行里用。
 - 改完代码先跑 `npm run gate`，再让提交经过仓库钩子。不要为了让自己过关而加忽略项、`.skip` 或覆盖率忽略注释。
 

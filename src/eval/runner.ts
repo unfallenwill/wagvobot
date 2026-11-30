@@ -18,6 +18,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { endpointUrl, type WagvobotConfig } from "../config.js";
+import { whitelistedAgentEnvironment } from "../runtime/acp/agent-env.js";
 import type { AgentConnectionFactory } from "../runtime/agents.js";
 import type { EventRecord } from "../runtime/events.js";
 import { systemClock, systemRandom } from "../runtime/port-defaults/index.js";
@@ -489,6 +490,7 @@ async function executeTurn(
           command: task.verify.command,
           args: task.verify.args,
           cwd: workspace,
+          env: whitelistedAgentEnvironment(process.env),
           timeoutMs: task.timeBoxMs,
           clock,
         });

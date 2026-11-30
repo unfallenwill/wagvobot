@@ -10,7 +10,6 @@
  */
 import { spawn } from "node:child_process";
 import type { Clock, TimerHandle } from "../runtime/ports/clock.js";
-import { cleanGitEnvironment } from "./fixture.js";
 
 /** How many characters of the output are kept, per stream. */
 export const OUTPUT_LIMIT_CHARS = 64 * 1024;
@@ -53,6 +52,13 @@ export interface VerifyOptions {
   readonly args: readonly string[];
   /** The directory the command runs in. */
   readonly cwd: string;
+  /**
+   * The environment the command runs with.
+   *
+   * The caller builds it, so that the verification never reaches the
+   * environment of the process that runs the evaluation (design section 6).
+   */
+  readonly env: NodeJS.ProcessEnv;
   /** How long the command may take, in milliseconds. */
   readonly timeoutMs: number;
   /** The clock the timestamps and the time box come from. */
@@ -85,7 +91,7 @@ export function runVerification(options: VerifyOptions): Promise<VerifyResult> {
   return new Promise((resolve) => {
     const child = spawn(options.command, [...options.args], {
       cwd: options.cwd,
-      env: cleanGitEnvironment(),
+      env: options.env,
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
       windowsHide: true,

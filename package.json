@@ -31,7 +31,8 @@
     "gate": "npm run format:check && npm run lint && npm run docs:lint && npm run complexity && npm run deps && npm run check:system-apis && npm run check:state-writes && npm run typecheck && npm run test:coverage && npm run build",
     "prepare": "husky",
     "docs:lint": "eslint .",
-    "events:md": "tsx scripts/events-doc.ts"
+    "events:md": "tsx scripts/events-doc.ts",
+    "eval:fixture": "tsx scripts/eval-fixture.ts"
   },
   "license": "MIT",
   "type": "module",

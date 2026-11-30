@@ -493,15 +493,22 @@ export class AgentRuntime {
       session,
       log,
     );
-    const sessionId = await this.#prepare(
-      connection,
-      intent,
-      adapter,
-      session,
-      worktree,
-      token,
-      log,
-    );
+    let sessionId: string;
+    try {
+      sessionId = await this.#prepare(
+        connection,
+        intent,
+        adapter,
+        session,
+        worktree,
+        token,
+        log,
+      );
+    } catch (error) {
+      await connection.close().catch(() => undefined);
+      this.#state.tokens.revokeAgent(intent.path);
+      throw error;
+    }
     this.#record(session, intent, adapter, connection, sessionId);
     return this.#handleOf(connection, sessionId, session, intent.path);
   }

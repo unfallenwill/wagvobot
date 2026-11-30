@@ -1,10 +1,18 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { projectRoot } from "../config.js";
 import {
-  cleanGitEnvironment,
   currentCommit,
   FIXTURE_DATE,
   fixtureGitEnvironment,
@@ -30,6 +38,7 @@ describe("the clean copy of a fixture", () => {
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
+    delete process.env.WAGVOBOT_EVAL_SENTINEL;
   });
 
   it("copies the fixture and commits it clean", () => {
@@ -69,17 +78,45 @@ describe("the clean copy of a fixture", () => {
     prepareFixture(FIXTURE, workspace);
     expect(() => prepareFixture(FIXTURE, workspace)).toThrow(/already exists/);
   });
+
+  it("does not run a repository-local fsmonitor when it reads the status", () => {
+    const copy = prepareFixture(FIXTURE, path.join(root, "monitored"));
+    const marker = path.join(root, "fsmonitor-ran");
+    const hook = path.join(root, "fsmonitor.sh");
+    writeFileSync(hook, `#!/bin/sh\ntouch "${marker}"\n`);
+    chmodSync(hook, 0o755);
+    appendFileSync(
+      path.join(copy.workspace, ".git", "config"),
+      `[core]\n\tfsmonitor = ${hook}\n`,
+    );
+    expect(gitStatus(copy.workspace)).toBe("");
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("refuses a status when the workspace selects a clean filter", () => {
+    const copy = prepareFixture(FIXTURE, path.join(root, "filtered"));
+    writeFileSync(
+      path.join(copy.workspace, ".gitattributes"),
+      "*.mjs filter=evil\n",
+    );
+    expect(() => gitStatus(copy.workspace)).toThrow(/clean filter/);
+  });
 });
 
 describe("the git environment of a fixture", () => {
-  it("drops every variable git sets for the repository it runs in", () => {
-    const cleaned = cleanGitEnvironment({
-      PATH: "/bin",
-      GIT_INDEX_FILE: "/repo/.git/index",
-      GIT_DIR: "/repo/.git",
-      GIT_AUTHOR_NAME: "someone",
-    });
-    expect(cleaned).toEqual({ PATH: "/bin" });
+  it("does not carry the user's environment into git", () => {
+    const previous = process.env.GIT_INDEX_FILE;
+    process.env.WAGVOBOT_EVAL_SENTINEL = "secret-value";
+    process.env.GIT_INDEX_FILE = "/repo/.git/index";
+    try {
+      const env = fixtureGitEnvironment();
+      expect(env.WAGVOBOT_EVAL_SENTINEL).toBeUndefined();
+      expect(env.GIT_INDEX_FILE).toBeUndefined();
+    } finally {
+      delete process.env.WAGVOBOT_EVAL_SENTINEL;
+      if (previous === undefined) delete process.env.GIT_INDEX_FILE;
+      else process.env.GIT_INDEX_FILE = previous;
+    }
   });
 
   it("pins the author, the committer and the date", () => {

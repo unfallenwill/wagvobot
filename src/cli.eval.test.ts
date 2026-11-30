@@ -125,6 +125,10 @@ describe("the eval command", () => {
     if (!captured) throw new Error("runEval was not called");
     const service = await captured.startService(CONFIG, {} as never);
     expect(service.port).toBe(CONFIG.port);
+    expect(startHttpServer).toHaveBeenCalledWith(
+      CONFIG,
+      expect.objectContaining({ signals: false, hostTools: false }),
+    );
     await service.close();
     vi.mocked(startHttpServer).mockResolvedValue(fakeServer(false) as never);
     const waiting = await captured.startService(CONFIG, {} as never);

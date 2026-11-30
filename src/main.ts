@@ -79,6 +79,14 @@ export interface HttpServerOptions {
    * shutdown that also removes the temporary directories.
    */
   readonly signals?: boolean;
+  /**
+   * Whether the server mounts the host endpoint and its tools.
+   *
+   * The daemon does. An evaluation run turns it off, so that the port it
+   * exposes to the evaluated agent serves `/agent` only and the host tools and
+   * the UI resource stay unreachable there (design section 6).
+   */
+  readonly hostTools?: boolean;
 }
 
 /**
@@ -102,33 +110,35 @@ export async function startHttpServer(
 
   const state = options.state ?? stateOf(config);
 
-  app.all(config.path, async (req: Request, res: Response) => {
-    // One MCP server instance per request (stateless mode); every instance
-    // reads and writes the same resident state.
-    const server: McpServer = createHostServer(state);
-    const transport = new NodeStreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-    });
+  if (options.hostTools !== false) {
+    app.all(config.path, async (req: Request, res: Response) => {
+      // One MCP server instance per request (stateless mode); every instance
+      // reads and writes the same resident state.
+      const server: McpServer = createHostServer(state);
+      const transport = new NodeStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+      });
 
-    res.on("close", () => {
-      transport.close().catch(() => {});
-      server.close().catch(() => {});
-    });
+      res.on("close", () => {
+        transport.close().catch(() => {});
+        server.close().catch(() => {});
+      });
 
-    try {
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-    } catch (error) {
-      console.error("[wagvobot] MCP request failed:", error);
-      if (!res.headersSent) {
-        res.status(500).json({
-          jsonrpc: "2.0",
-          error: { code: -32603, message: "Internal server error" },
-          id: null,
-        });
+      try {
+        await server.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      } catch (error) {
+        console.error("[wagvobot] MCP request failed:", error);
+        if (!res.headersSent) {
+          res.status(500).json({
+            jsonrpc: "2.0",
+            error: { code: -32603, message: "Internal server error" },
+            id: null,
+          });
+        }
       }
-    }
-  });
+    });
+  }
 
   // The endpoint the agents reach, next to the one of the host and on the
   // loopback address only (FR-G-1, NFR-2).

@@ -480,7 +480,11 @@ async function startEvalService(
   runConfig: WagvobotConfig,
   state: RuntimeState,
 ): Promise<{ port: number; close: () => Promise<void> }> {
-  const server = await startHttpServer(runConfig, { state, signals: false });
+  const server = await startHttpServer(runConfig, {
+    state,
+    signals: false,
+    hostTools: false,
+  });
   await waitForListening(server);
   return {
     port: runConfig.port,

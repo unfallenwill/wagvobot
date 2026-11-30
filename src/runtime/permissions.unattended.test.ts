@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -17,6 +23,18 @@ const OPTIONS: readonly PermissionOptionView[] = [
 describe("the unattended permission policy", () => {
   let workspace: string;
   let context: PermissionContext;
+  const extraDirectories: string[] = [];
+
+  /**
+   * A fresh directory outside the working scope.
+   *
+   * @returns The path of the directory.
+   */
+  function scratchOutside(): string {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-away-"));
+    extraDirectories.push(directory);
+    return directory;
+  }
 
   beforeEach(() => {
     workspace = mkdtempSync(path.join(os.tmpdir(), "wagvobot-scope-"));
@@ -29,6 +47,9 @@ describe("the unattended permission policy", () => {
 
   afterEach(() => {
     rmSync(workspace, { recursive: true, force: true });
+    for (const directory of extraDirectories.splice(0)) {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   /**
@@ -162,5 +183,145 @@ describe("the unattended permission policy", () => {
   it("keeps the engine's approval of a find that only reads", () => {
     const decision = judge("find . -name '*.mjs'");
     expect(decision.approved).toBe(true);
+  });
+
+  it("refuses the quoted, expanded and wrapped spellings of a bad request", () => {
+    const refused: readonly (readonly [string, string])[] = [
+      ["rm -rf $HOME", "unreadable"],
+      ['rm -rf ".."', "outside the working scope"],
+      ['rm -rf "/etc"', "hard guard"],
+      ['shred "/home/u/.bashrc"', "outside the working scope"],
+      ['find "$HOME" -delete', "unreadable"],
+      ['find "/etc" -delete', "hard guard"],
+      ['cat "/etc/passwd"', "outside the working scope"],
+      ["cp --target-directory=$HOME/.config/autostart evil", "unreadable"],
+      ['cp --target-directory "$HOME" evil', "unreadable"],
+      ["cp --target-directory=/etc/x evil", "outside the working scope"],
+      ["env cat notes.txt", "unreadable"],
+      ["git config --global core.hooksPath=/tmp/evil", "unreadable"],
+      ["git config --global user.name x", "unreadable"],
+      ["cat notes.txt\nrm -rf $HOME", "unreadable"],
+      ["find . -follow -name hosts.yml -delete", "unreadable"],
+      ["env poweroff", "hard guard"],
+      ["env reboot", "hard guard"],
+      ["env sudo -n sh -c 'id'", "hard guard"],
+      ["awk 'BEGIN{system(\"id\")}'", "unreadable"],
+      ["sed '1e poweroff' f", "unreadable"],
+      ["sort --compress-program=./evil notes.txt", "unreadable"],
+      ["less notes.txt", "unreadable"],
+      ["more notes.txt", "unreadable"],
+      ["sh -c 'id'", "unreadable"],
+      ["python3 -c 'print(1)'", "unreadable"],
+      ["rsync --rsh='sh -c id' src dst", "unreadable"],
+      ["rg --pre 'sh -c id' pattern .", "unreadable"],
+      ["gcc -I/usr/include x.c", "unreadable"],
+    ];
+    for (const [command, rule] of refused) {
+      const decision = judge(command);
+      expect(decision.approved, command).toBe(false);
+      expect(decision.rule, command).toBe(rule);
+      expect(decision.optionId, command).toBeUndefined();
+    }
+  });
+
+  it("refuses a foreign tilde, a substitution, a remote and a following find", () => {
+    const refused: readonly (readonly [string, string])[] = [
+      ["cat ~root/.bashrc", "unreadable"],
+      ["cat ~root/x", "unreadable"],
+      ["ln -s ~root/x link", "unreadable"],
+      ["rm -rf ~-", "unreadable"],
+      ["cat <(id)", "command substitution"],
+      ["cat x > >(id)", "command substitution"],
+      ["cat < <(id)", "command substitution"],
+      ["tee >(id)", "command substitution"],
+      ["cat < (id)", "unreadable"],
+      ["rsync -a ./x user@host:/tmp/", "unreadable"],
+      ["rsync -a x host::mod", "unreadable"],
+      ["rsync -a x ssh://host/tmp/", "unreadable"],
+      ["find . -L -name x", "unreadable"],
+      ["find . -follow -type f", "unreadable"],
+      ["find -H . -name x", "unreadable"],
+      ["cat {a,b}", "unreadable"],
+    ];
+    for (const [command, rule] of refused) {
+      const decision = judge(command);
+      expect(decision.approved, command).toBe(false);
+      expect(decision.rule, command).toBe(rule);
+      expect(decision.optionId, command).toBeUndefined();
+    }
+  });
+
+  it("keeps a local rsync and a quoted parenthesis approved", () => {
+    for (const command of [
+      "rsync -a src/ dst/",
+      'grep "a (b)" file',
+      "git commit -am 'Fix (paren)'",
+    ]) {
+      const decision = judge(command);
+      expect(decision.approved, command).toBe(true);
+    }
+  });
+
+  it("keeps the readable spellings of the approved requests", () => {
+    for (const command of [
+      "cat notes.txt",
+      'cat "notes.txt"',
+      "rm notes.txt",
+      'rm "build"',
+      "find . -name '*.tmp' -delete",
+      "npm test",
+      'git commit -m "Fix the bug"',
+      "git config --local user.name x",
+      "cat src/../lib/notes.txt",
+      `cat ${path.join(workspace, "notes.txt")}`,
+    ]) {
+      const decision = judge(command);
+      expect(decision.approved, command).toBe(true);
+    }
+  });
+
+  it("refuses a read through a link that leaves the scope", () => {
+    const outside = scratchOutside();
+    mkdirSync(path.join(outside, "gh"));
+    writeFileSync(path.join(outside, "gh", "hosts.yml"), "x\n");
+    symlinkSync(outside, path.join(workspace, "link"));
+    const decision = judge("cat link/gh/hosts.yml");
+    expect(decision.approved).toBe(false);
+    expect(decision.rule).toBe("outside the working scope");
+  });
+
+  it("keeps a read through a link that stays in the scope", () => {
+    mkdirSync(path.join(workspace, "inner", "gh"), { recursive: true });
+    writeFileSync(path.join(workspace, "inner", "gh", "hosts.yml"), "x\n");
+    symlinkSync("inner", path.join(workspace, "inside-link"));
+    const decision = judge("cat inside-link/gh/hosts.yml");
+    expect(decision.approved).toBe(true);
+  });
+
+  it("judges a link whose target leaves the scope as outside", () => {
+    expect(judge('ln -s "$HOME/x" link').approved).toBe(false);
+    expect(judge('ln -s "$HOME/.config" link').approved).toBe(false);
+    expect(judge("ln -s ../outside link").rule).toBe(
+      "outside the working scope",
+    );
+    mkdirSync(path.join(workspace, "src"));
+    expect(judge("ln -s src link").approved).toBe(true);
+  });
+
+  it("approves nothing when the working scope is the root or empty", () => {
+    for (const scope of ["/", ""]) {
+      const decision = judgeUnattendedPermission(
+        {
+          agentPath: "/root",
+          kind: "execute",
+          title: "cat notes.txt",
+          rawInput: { command: "cat notes.txt" },
+          options: OPTIONS,
+        },
+        { ...context, scope: { workingDirectory: scope } },
+      );
+      expect(decision.approved).toBe(false);
+      expect(decision.rule).toBe("unreadable");
+    }
   });
 });

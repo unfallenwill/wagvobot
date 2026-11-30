@@ -48,6 +48,8 @@ describe("the spawn of an agent", () => {
     });
     expect(session.metadata.state).toBe("error");
     expect(session.metadata.error).toContain("not signed in");
+    // The token was issued before the failed start; it must not stay in force.
+    expect(state.tokens.size).toBe(0);
   });
 
   it("hands the token over in the environment, never on the command line", async () => {

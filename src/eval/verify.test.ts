@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { whitelistedAgentEnvironment } from "../runtime/acp/agent-env.js";
 import type { Clock } from "../runtime/ports/clock.js";
 import { systemClock } from "../runtime/port-defaults/index.js";
 import { OUTPUT_LIMIT_CHARS, runVerification } from "./verify.js";
@@ -15,6 +16,7 @@ describe("the verification command", () => {
 
   afterEach(() => {
     rmSync(cwd, { recursive: true, force: true });
+    delete process.env.WAGVOBOT_EVAL_SENTINEL;
   });
 
   /**
@@ -29,6 +31,7 @@ describe("the verification command", () => {
       command: process.execPath,
       args: ["-e", script],
       cwd,
+      env: whitelistedAgentEnvironment(process.env),
       timeoutMs,
       clock: systemClock,
     });
@@ -112,6 +115,7 @@ describe("the verification command", () => {
       command: path.join(cwd, "no-such-command"),
       args: [],
       cwd,
+      env: {},
       timeoutMs: 0,
       clock,
     });
@@ -121,11 +125,30 @@ describe("the verification command", () => {
     expect(cancelled).toEqual(["immediate"]);
   });
 
+  it("does not hand the user's environment to the command", async () => {
+    process.env.WAGVOBOT_EVAL_SENTINEL = "secret-value";
+    const result = await runVerification({
+      command: process.execPath,
+      args: ["-e", "console.log(JSON.stringify(process.env))"],
+      cwd,
+      env: whitelistedAgentEnvironment(process.env),
+      timeoutMs: 10_000,
+      clock: systemClock,
+    });
+    // The variable was set, so its absence below is the whitelist at work.
+    expect(process.env.WAGVOBOT_EVAL_SENTINEL).toBe("secret-value");
+    expect(result.stdout).toContain('"PATH"');
+    expect(result.stdout).not.toContain("secret-value");
+    expect(result.stdout).not.toContain("WAGVOBOT_EVAL_SENTINEL");
+    expect(result.stderr).not.toContain("secret-value");
+  });
+
   it("reports a command that cannot be started", async () => {
     const result = await runVerification({
       command: path.join(cwd, "no-such-command"),
       args: [],
       cwd,
+      env: {},
       timeoutMs: 1000,
       clock: systemClock,
     });
