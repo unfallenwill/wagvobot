@@ -57,12 +57,14 @@ import {
   type MailKind,
 } from "./mailbox.js";
 import {
+  coordinationPolicyFor,
   DEFAULT_PROFILE,
   renderResumeDigest,
   resumeDigestTemplate,
   wrapSpawnTask,
   type Profile,
 } from "./profile.js";
+import type { CoordinationPolicy } from "./kernel/policy.js";
 import {
   AgentTree,
   ALIVE_STATUSES,
@@ -342,6 +344,8 @@ export class Session {
   readonly #clock: Clock;
   /** The experiment profile the session runs under (S-8). */
   readonly #profile: Profile;
+  /** The coordination policy the profile selects (FR-K-7, FR-K-8). */
+  readonly #policy: CoordinationPolicy;
   /** The clock as a plain function, for the idle unload. */
   readonly #now: () => number;
   /** How many agent processes the whole daemon runs (A-1). */
@@ -385,6 +389,7 @@ export class Session {
     this.log = log;
     this.#clock = clock;
     this.#profile = profile;
+    this.#policy = coordinationPolicyFor(profile);
     this.#state = state ?? emptyKernelState(limits);
     this.tree = new AgentTree(clock, this.#state.tree);
     this.board = new Board({ state: this.#state.board });
@@ -773,7 +778,7 @@ export class Session {
     const items = this.mailbox(path)
       .peek()
       .filter((item) => item.prompted !== true);
-    const trigger = items.find((item) => MAIL_RULES[item.kind].wakesWhenIdle);
+    const trigger = items.find((item) => this.#policy.wakesIdle(item.kind));
     if (!trigger) return false;
     if (this.tracker.runningCount >= this.tracker.limits.concurrency) {
       return false;

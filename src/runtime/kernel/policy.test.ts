@@ -12,11 +12,13 @@ import {
   COORDINATION_TOOL_NAMES,
   DEPTH_LIMITED_TOOL_NAMES,
   RootTreePolicy,
+  V1Policy,
   depthOfAgent,
   isDescendantPath,
   type CoordinationState,
   type PolicyAgent,
 } from "./policy.js";
+import type { MailKind } from "./mailbox.js";
 
 /**
  * Builds the view the policy reads.
@@ -364,5 +366,118 @@ describe("toolsFor", () => {
     expect(policy.toolsFor(view, "/root")).toHaveLength(
       COORDINATION_TOOL_NAMES.length,
     );
+  });
+});
+
+describe("the delivery decisions", () => {
+  const kinds: readonly MailKind[] = [
+    "task",
+    "message",
+    "turn_ended",
+    "direct_copy",
+    "board",
+    "reminder",
+  ];
+
+  it("wakes an idle agent for a task and a turn-ended notice only", () => {
+    const policy = new RootTreePolicy();
+    expect(policy.wakesIdle("task")).toBe(true);
+    expect(policy.wakesIdle("turn_ended")).toBe(true);
+    for (const kind of kinds.filter(
+      (entry) => entry !== "task" && entry !== "turn_ended",
+    )) {
+      expect(policy.wakesIdle(kind)).toBe(false);
+    }
+    expect(policy.deliversMailContent()).toBe(true);
+  });
+});
+
+describe("the v1 policy", () => {
+  const v1 = new V1Policy();
+  const rootTree = new RootTreePolicy();
+
+  it("keeps the five decisions of the root-tree policy", () => {
+    const view = state(TREE, 1);
+    const event = {
+      agent: "/root/child",
+      status: "completed",
+      cause: 4,
+    };
+    expect(v1.mayAddress(view, "/root", "/root/child")).toEqual(
+      rootTree.mayAddress(view, "/root", "/root/child"),
+    );
+    expect(v1.mayAddress(view, "/root", "/root")).toEqual(
+      rootTree.mayAddress(view, "/root", "/root"),
+    );
+    expect(v1.maySpawn(view, "/root/child")).toEqual(
+      rootTree.maySpawn(view, "/root/child"),
+    );
+    expect(v1.mayControl(view, "/root", "/root/child")).toEqual(
+      rootTree.mayControl(view, "/root", "/root/child"),
+    );
+    expect(v1.mayControl(view, "/root/child", "/root")).toEqual(
+      rootTree.mayControl(view, "/root/child", "/root"),
+    );
+    expect(v1.toolsFor(view, "/root")).toEqual(
+      rootTree.toolsFor(view, "/root"),
+    );
+    expect(v1.toolsFor(view, "/root/child")).toEqual(
+      rootTree.toolsFor(view, "/root/child"),
+    );
+    const [notice] = v1.onTurnEnded(view, event);
+    expect(notice).toMatchObject({
+      recipient: "/root",
+      kind: "turn_ended",
+      busy: false,
+      wakes: true,
+      reason: "child_turn_ended",
+      cause: 4,
+    });
+  });
+
+  it("leaves the last message and the truncation flag out of the notice", () => {
+    const [notice] = v1.onTurnEnded(state(TREE), {
+      agent: "/root/child",
+      status: "completed",
+      lastMessage: "all done",
+      truncated: true,
+      cause: 9,
+    });
+    expect(notice?.payload).toEqual({
+      agent: "/root/child",
+      status: "completed",
+    });
+  });
+
+  it("keeps the worktree handoff in the notice", () => {
+    const worktree = {
+      branch: "wagvobot/task",
+      path: "/work/wt",
+      files: ["a.ts"],
+    };
+    const [notice] = v1.onTurnEnded(state(TREE), {
+      agent: "/root/child",
+      status: "completed",
+      worktree,
+    });
+    expect(notice?.payload).toEqual({
+      agent: "/root/child",
+      status: "completed",
+      worktree,
+    });
+  });
+
+  it("wakes no idle agent and delivers no content", () => {
+    for (const kind of [
+      "task",
+      "message",
+      "turn_ended",
+      "direct_copy",
+      "board",
+      "reminder",
+    ] as const) {
+      expect(v1.wakesIdle(kind)).toBe(false);
+    }
+    expect(v1.deliversMailContent()).toBe(false);
   });
 });

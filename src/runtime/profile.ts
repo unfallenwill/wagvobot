@@ -25,6 +25,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import {
+  RootTreePolicy,
+  V1Policy,
+  type CoordinationPolicy,
+} from "./kernel/policy.js";
 
 /** The directory of the profiles inside the configuration directory. */
 export const PROFILES_DIRECTORY_NAME = "profiles";
@@ -37,6 +42,20 @@ export const PROFILE_FILE_EXTENSION = ".json";
 
 /** The coordination policy the default profile uses. */
 export const DEFAULT_COORDINATION = "root-tree";
+
+/** The coordination policy of v1, kept selectable (S-9). */
+export const V1_COORDINATION = "v1";
+
+/**
+ * The name of the test-only coordination selector (S-9c).
+ *
+ * The parity proof of S-9c runs the scenario files of S-8 unchanged, so it
+ * cannot pass a profile to them. This variable overrides the coordination
+ * name of the resolved profile in that run. It is honoured only while
+ * `NODE_ENV` is `test`, and a regular run never sets it, so the production
+ * defaults cannot change through it.
+ */
+export const TEST_COORDINATION_VARIABLE = "WAGVOBOT_TEST_COORDINATION";
 
 /**
  * The paragraphs a profile may put in front of an agent (FR-K-7).
@@ -115,6 +134,59 @@ export const DEFAULT_PROFILE: Profile = {
   rules: {},
   coordination: DEFAULT_COORDINATION,
 };
+
+/**
+ * The coordination policy a profile selects (FR-K-7, FR-K-8).
+ *
+ * The name is the one that profile carries in its `coordination` field. An
+ * unknown name is a configuration error rather than a silent fallback: a
+ * misspelled profile would otherwise run the default rules without saying so.
+ *
+ * @param name - The coordination name of a profile.
+ * @returns A policy for that name.
+ * @throws Error when the name is not a known policy.
+ */
+export function coordinationPolicyForName(name: string): CoordinationPolicy {
+  switch (name) {
+    case DEFAULT_COORDINATION:
+      return new RootTreePolicy();
+    case V1_COORDINATION:
+      return new V1Policy();
+    default:
+      throw new Error(
+        `The coordination policy "${name}" is not known; it must be "${DEFAULT_COORDINATION}" or "${V1_COORDINATION}".`,
+      );
+  }
+}
+
+/**
+ * The coordination policy a profile selects.
+ *
+ * @param profile - The effective profile.
+ * @returns The policy named by its `coordination` field.
+ * @throws Error when the name is not a known policy.
+ */
+export function coordinationPolicyFor(profile: Profile): CoordinationPolicy {
+  return coordinationPolicyForName(profile.coordination);
+}
+
+/**
+ * Applies the test-only coordination selector, when it is in force (S-9c).
+ *
+ * The variable is read only under `NODE_ENV=test`; a regular run resolves the
+ * profile it was configured with, whatever is in the environment. The
+ * override changes the effective profile, so the hash recorded in
+ * `session.created` names the policy that actually ran.
+ *
+ * @param profile - The profile that was resolved.
+ * @returns The profile, with the override applied in a test run.
+ */
+function withTestCoordination(profile: Profile): Profile {
+  if (process.env.NODE_ENV !== "test") return profile;
+  const name = process.env[TEST_COORDINATION_VARIABLE]?.trim();
+  if (!name) return profile;
+  return { ...profile, coordination: name };
+}
 
 /** The placeholder a task wrapper puts the task into. */
 export const TASK_PLACEHOLDER = "{task}";
@@ -412,9 +484,12 @@ export interface ProfileSelection {
  * @returns The effective profile.
  */
 export function resolveProfile(selection: ProfileSelection): Profile {
-  if (selection.profile) return selection.profile;
-  if (selection.profilePath) return loadProfileFile(selection.profilePath);
-  return loadProfile(selection.configDir, selection.profileName);
+  const profile = selection.profile
+    ? selection.profile
+    : selection.profilePath
+      ? loadProfileFile(selection.profilePath)
+      : loadProfile(selection.configDir, selection.profileName);
+  return withTestCoordination(profile);
 }
 
 /**

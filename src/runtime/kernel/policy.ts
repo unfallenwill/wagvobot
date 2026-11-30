@@ -11,14 +11,18 @@
  * draws no random numbers. The state it reads is a small read-only view the
  * runtime adapts from the folded tree and the limits. A policy never writes.
  *
- * The `RootTreePolicy` reproduces v1 exactly. The notification it returns for
+ * The `RootTreePolicy` reproduces the v1 rules. The notification it returns for
  * a finished turn is the mail the runtime posted before this interface
  * existed: the parent receives a `turn_ended` piece with the agent path, the
  * end state and the worktree handoff, reported as busy when the parent is
  * executing, with the reason `child_turn_ended` and the cause of the turn end.
+ * Since S-9 it also delivers the last message and wakes an idle parent
+ * (FR-K-10). The `V1Policy` keeps the delivery behaviour v1 had, so that the
+ * scenarios recorded before FR-K-10 can still be reproduced (S-9c).
  *
  * @file The coordination policy of the runtime.
  */
+import type { MailKind } from "./mailbox.js";
 import { ROOT_PATH } from "./tree.js";
 
 /**
@@ -232,6 +236,30 @@ export interface CoordinationPolicy {
    * @returns The names of the tools, in the order of the table of FR-G-3.
    */
   toolsFor(state: CoordinationState, agentPath: string): string[];
+
+  /**
+   * Whether a kind of mail starts a turn of an idle recipient (FR-K-10.1).
+   *
+   * The `mail.posted` event still records the waking flag of the kind, so a
+   * policy that does not wake anyone can say so here without changing the
+   * event the runtime writes (S-9c).
+   *
+   * @param kind - The kind of mail that arrived.
+   * @returns Whether an idle recipient is woken.
+   */
+  wakesIdle(kind: MailKind): boolean;
+
+  /**
+   * Whether the content of mail reaches the agent that receives it
+   * (FR-K-10.2, FR-K-10.4).
+   *
+   * When it is false, the runtime does not hand pending mail over as the text
+   * of a turn, a turn-ended notice carries no last message, and `wait_agent`
+   * answers with the senders alone (S-9c).
+   *
+   * @returns Whether the content of mail is delivered.
+   */
+  deliversMailContent(): boolean;
 }
 
 /**
@@ -398,5 +426,92 @@ export class RootTreePolicy implements CoordinationPolicy {
     return COORDINATION_TOOL_NAMES.filter(
       (name) => !DEPTH_LIMITED_TOOL_NAMES.has(name),
     );
+  }
+
+  /**
+   * Whether a kind of mail starts a turn of an idle recipient (FR-K-10.1).
+   *
+   * A task and a child's turn-ended notice wake an idle agent; the other four
+   * kinds wait for the next turn. This is the delivery table of FR-C-2, kept
+   * here as the policy's own copy; a runtime test pins the two together so
+   * they cannot drift apart silently.
+   *
+   * @param kind - The kind of mail that arrived.
+   * @returns Whether an idle recipient is woken.
+   */
+  wakesIdle(kind: MailKind): boolean {
+    return kind === "task" || kind === "turn_ended";
+  }
+
+  /**
+   * Whether the content of mail reaches the agent that receives it.
+   *
+   * The runtime's own rules deliver it (FR-K-10).
+   *
+   * @returns True.
+   */
+  deliversMailContent(): boolean {
+    return true;
+  }
+}
+
+/**
+ * The coordination rules of v1, kept selectable (S-9, FR-K-8).
+ *
+ * v1 recorded the waking flag of a piece of mail but never started a turn
+ * from it, and the content of mail never reached the agent: a turn-ended
+ * notice carried no last message and `wait_agent` returned the senders alone.
+ * The addressing, spawn, control and tool-set rules are the ones of
+ * {@link RootTreePolicy}; only the two delivery decisions differ, so v1 can be
+ * selected from a profile and the scenarios of S-1 can be replayed under it.
+ */
+export class V1Policy extends RootTreePolicy {
+  /**
+   * Tells the parent that its turn ended, without the last message.
+   *
+   * The notice keeps the fields v1 posted: the agent path, the end state and
+   * the worktree handoff. The last message and its truncation flag belong to
+   * the mail delivery of FR-K-10 and are left out.
+   *
+   * @param state - What the policy reads.
+   * @param event - The turn that ended.
+   * @returns The notice, with the v1 payload.
+   */
+  override onTurnEnded(
+    state: CoordinationState,
+    event: TurnEndedEvent,
+  ): TurnEndedNotification[] {
+    return super.onTurnEnded(state, event).map((notice) => ({
+      ...notice,
+      payload: {
+        agent: notice.payload.agent,
+        status: notice.payload.status,
+        ...(notice.payload.worktree === undefined
+          ? {}
+          : { worktree: notice.payload.worktree }),
+      },
+    }));
+  }
+
+  /**
+   * No mail starts a turn of an idle agent.
+   *
+   * The `mail.posted` event keeps the waking flag of the kind, as v1 recorded
+   * it; only the turn that the flag promised is never started.
+   *
+   * @param _kind - The kind of mail that arrived.
+   * @returns False.
+   */
+  override wakesIdle(_kind: MailKind): boolean {
+    return false;
+  }
+
+  /**
+   * The content of mail does not reach the agent that receives it.
+   *
+   * @returns False.
+   */
+  override deliversMailContent(): boolean {
+    return false;
   }
 }

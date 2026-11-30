@@ -31,7 +31,13 @@ import type { Clock } from "./ports/clock.js";
 import type { RandomSource } from "./ports/random.js";
 import { TokenStore } from "./tokens.js";
 import type { PermissionPolicy } from "./permissions.js";
-import { profileHash, resolveProfile, type Profile } from "./profile.js";
+import {
+  coordinationPolicyFor,
+  profileHash,
+  resolveProfile,
+  type Profile,
+} from "./profile.js";
+import type { CoordinationPolicy } from "./kernel/policy.js";
 import { WorktreeManager } from "./worktree.js";
 
 /**
@@ -138,6 +144,8 @@ export interface RuntimeState {
   readonly profile: Profile;
   /** The hash of that profile, recorded in every `session.created`. */
   readonly profileHash: string;
+  /** The coordination policy the profile selects (FR-K-7, FR-K-8). */
+  readonly coordination: CoordinationPolicy;
   /** The sessions of the runtime. */
   readonly sessions: SessionManager;
   /** The registry of the agent kinds. */
@@ -242,6 +250,7 @@ export function createRuntimeState(
     profileName: options.profileName,
   });
   const hashOfProfile = profileHash(profile);
+  const coordination = coordinationPolicyFor(profile);
   const registry = createRegistry();
   addCustomAgents(registry, config);
   const probeCache = createProbeCache(configDir);
@@ -274,6 +283,7 @@ export function createRuntimeState(
     config,
     profile,
     profileHash: hashOfProfile,
+    coordination,
     registry,
     probeCache,
     tokens: new TokenStore(random),

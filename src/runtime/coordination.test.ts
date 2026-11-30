@@ -26,13 +26,16 @@ import {
   COORDINATION_TOOL_NAMES,
   DEPTH_LIMITED_TOOL_NAMES,
   RootTreePolicy,
+  V1Policy,
   type CoordinationPolicy,
   type CoordinationState,
   type PolicyDecision,
   type TurnEndedEvent,
   type TurnEndedNotification,
 } from "./kernel/policy.js";
+import { MAIL_RULES } from "./mailbox.js";
 import { SessionManager } from "./session.js";
+import type { MailKind } from "./kernel/mailbox.js";
 import { DEFAULT_LIMITS } from "./types.js";
 
 const directories: string[] = [];
@@ -134,6 +137,27 @@ class RecordingPolicy implements CoordinationPolicy {
   toolsFor(state: CoordinationState, agentPath: string): string[] {
     this.calls.push("toolsFor");
     return this.#inner.toolsFor(state, agentPath);
+  }
+
+  /**
+   * Asks the v1 policy and records the call.
+   *
+   * @param kind - The kind of mail that arrived.
+   * @returns The v1 decision.
+   */
+  wakesIdle(kind: MailKind): boolean {
+    this.calls.push("wakesIdle");
+    return this.#inner.wakesIdle(kind);
+  }
+
+  /**
+   * Asks the v1 policy and records the call.
+   *
+   * @returns The v1 decision.
+   */
+  deliversMailContent(): boolean {
+    this.calls.push("deliversMailContent");
+    return this.#inner.deliversMailContent();
   }
 }
 
@@ -372,5 +396,70 @@ describe("the tool set of the runtime", () => {
     expect([...DEPTH_LIMITED_AGENT_TOOLS]).toEqual([
       ...DEPTH_LIMITED_TOOL_NAMES,
     ]);
+  });
+});
+
+describe("the wake rule of the root-tree policy", () => {
+  it("matches the delivery table of the runtime", () => {
+    const policy = new RootTreePolicy();
+    for (const kind of Object.keys(MAIL_RULES) as MailKind[]) {
+      expect(policy.wakesIdle(kind)).toBe(MAIL_RULES[kind].wakesWhenIdle);
+    }
+    expect(new V1Policy().wakesIdle("task")).toBe(false);
+    expect(new V1Policy().wakesIdle("turn_ended")).toBe(false);
+  });
+});
+
+describe("the v1 policy in the runtime", () => {
+  it("returns only the senders from wait_agent, without the content", async () => {
+    const { context } = await sessionWithChild();
+    context.session.postMail(
+      "/root",
+      "message",
+      { text: "the secret content", from: "/root/child" },
+      false,
+      "inter_agent_message",
+    );
+    const answer = await findAgentTool("wait_agent")?.call(
+      { timeout_ms: 10000 },
+      { ...context, policy: new V1Policy() },
+    );
+    expect(answer?.text).toBe("Something arrived from /root/child.");
+    expect(answer?.text).not.toContain("the secret content");
+    expect(answer?.structured).toEqual({ senders: ["/root/child"] });
+  });
+
+  it("names the runtime when the mail carries no sender", async () => {
+    const { context } = await sessionWithChild();
+    context.session.postMail(
+      "/root",
+      "turn_ended",
+      { agent: "/root/child", status: "completed" },
+      false,
+      "child_turn_ended",
+    );
+    const answer = await findAgentTool("wait_agent")?.call(
+      { timeout_ms: 10000 },
+      { ...context, policy: new V1Policy() },
+    );
+    expect(answer?.text).toBe("Something arrived from the runtime.");
+    expect(answer?.structured).toEqual({ senders: ["the runtime"] });
+  });
+
+  it("returns the content of every piece under the default policy", async () => {
+    const { context } = await sessionWithChild();
+    context.session.postMail(
+      "/root",
+      "message",
+      { text: "the visible content", from: "/root/child" },
+      false,
+      "inter_agent_message",
+    );
+    const answer = await findAgentTool("wait_agent")?.call(
+      { timeout_ms: 10000 },
+      context,
+    );
+    expect(answer?.text).toContain("Something arrived from /root/child.");
+    expect(answer?.text).toContain("the visible content");
   });
 });

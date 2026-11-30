@@ -113,7 +113,10 @@ function toolsForRequest(
   if (!identity) return describedTools(state, AGENT_TOOLS);
   const session = state.sessions.get(identity.sessionId);
   if (!session) return describedTools(state, AGENT_TOOLS);
-  return describedTools(state, agentToolsForAgent(session, identity.agentPath));
+  return describedTools(
+    state,
+    agentToolsForAgent(session, identity.agentPath, state.coordination),
+  );
 }
 
 /**
@@ -138,7 +141,11 @@ function instructionsForRequest(
   if (!session) return undefined;
   const node = session.tree.get(identity.agentPath);
   const limits = session.tracker.limits;
-  const tools = agentToolsForAgent(session, identity.agentPath)
+  const tools = agentToolsForAgent(
+    session,
+    identity.agentPath,
+    state.coordination,
+  )
     .filter((tool) => toolEnabled(state.profile, tool.name))
     .map((tool) => tool.name);
   const root = identity.agentPath === "/root";
@@ -218,6 +225,7 @@ export function createAgentMcpServer(
             identity,
             session,
             matchPermission: adapter?.mapPermission ?? (() => "unrecognised"),
+            policy: options.state.coordination,
           });
         } catch (error) {
           result = failedToolResult(error);

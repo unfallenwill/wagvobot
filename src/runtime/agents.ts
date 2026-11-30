@@ -26,7 +26,7 @@ import {
 import { messageTextOf } from "./acp/events.js";
 import { whitelistedAgentEnvironment } from "./acp/agent-env.js";
 import { AGENT_TOOLS, agentToolsForAgent } from "./agent-tools.js";
-import { DEFAULT_COORDINATION_POLICY, postTurnEnded } from "./coordination.js";
+import { postTurnEnded } from "./coordination.js";
 import type { CoordinationPolicy } from "./kernel/policy.js";
 import type { EventData, EventKey } from "./kernel/events/registry.js";
 import {
@@ -398,6 +398,8 @@ interface PreparedTurn {
  * @param path - The canonical path of the agent.
  * @param text - What the agent is to do.
  * @param reason - Why the input is sent.
+ * @param policy - The coordination policy, which says whether mail content is
+ *   delivered with the input (FR-K-10.2).
  * @param options - The cause of the input and how it carries mail.
  * @returns The input and the data of the two events.
  */
@@ -406,11 +408,12 @@ function prepareTurn(
   path: string,
   text: string,
   reason: string,
+  policy: CoordinationPolicy,
   options?: AgentSendOptions,
 ): PreparedTurn {
   const carried = options?.omitMail ?? [];
-  const pending =
-    options?.attachMail === false ? [] : session.takeTurnMail(path, carried);
+  const attach = options?.attachMail !== false && policy.deliversMailContent();
+  const pending = attach ? session.takeTurnMail(path, carried) : [];
   const input = appendPendingMail(text, pending);
   const cause = options?.cause;
   return {
@@ -455,7 +458,7 @@ export class AgentRuntime {
     this.#worktrees = options.worktrees;
     this.#turnTimeoutMs = options.turnTimeoutMs ?? 30 * 60 * 1000;
     this.#driverFactory = options.driverFactory ?? AcpConnection.launch;
-    this.#policy = options.policy ?? DEFAULT_COORDINATION_POLICY;
+    this.#policy = options.policy ?? this.#state.coordination;
   }
 
   /**
@@ -1069,7 +1072,14 @@ export class AgentRuntime {
     // The mail that has not been handed over yet rides on this input
     // (FR-K-10.5); what the input itself carries is marked so that it never
     // wakes the agent again (FR-K-10.1).
-    const prepared = prepareTurn(session, path, text, turnReason, options);
+    const prepared = prepareTurn(
+      session,
+      path,
+      text,
+      turnReason,
+      this.#policy,
+      options,
+    );
     // The reply of the new turn starts empty; whatever the last turn left is
     // dropped rather than attributed to this one (FR-L-2).
     this.#resetReply(session, path);

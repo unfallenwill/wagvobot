@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  coordinationPolicyFor,
+  coordinationPolicyForName,
   DEFAULT_COORDINATION,
   DEFAULT_PROFILE,
   DEFAULT_PROFILE_NAME,
@@ -23,10 +25,12 @@ import {
   TASK_PLACEHOLDER,
   toolDescription,
   toolEnabled,
+  V1_COORDINATION,
   wakeUpText,
   wrapSpawnTask,
   type Profile,
 } from "./profile.js";
+import { RootTreePolicy, V1Policy } from "./kernel/policy.js";
 
 const directories: string[] = [];
 
@@ -382,5 +386,80 @@ describe("the texts the runtime resolves from a profile", () => {
     );
     expect(toolEnabled(profile, "board_post")).toBe(false);
     expect(toolEnabled(profile, "spawn_agent")).toBe(true);
+  });
+});
+
+describe("the coordination policy of a profile", () => {
+  /** The name of the variable the parity run uses. */
+  const variable = "WAGVOBOT_TEST_COORDINATION";
+
+  /**
+   * Runs a callback with the two environment values changed, then restores
+   * them, so no other test of the file sees the change.
+   *
+   * @param nodeEnv - The value of `NODE_ENV` to use.
+   * @param coordination - The value of the selector, or undefined to unset it.
+   * @param run - What to run.
+   */
+  function withEnvironment(
+    nodeEnv: string,
+    coordination: string | undefined,
+    run: () => void,
+  ): void {
+    const previousEnv = process.env.NODE_ENV;
+    const previousValue = process.env[variable];
+    try {
+      process.env.NODE_ENV = nodeEnv;
+      if (coordination === undefined) delete process.env[variable];
+      else process.env[variable] = coordination;
+      run();
+    } finally {
+      process.env.NODE_ENV = previousEnv;
+      if (previousValue === undefined) delete process.env[variable];
+      else process.env[variable] = previousValue;
+    }
+  }
+
+  it("selects the root-tree rules by default", () => {
+    expect(DEFAULT_PROFILE.coordination).toBe(DEFAULT_COORDINATION);
+    expect(coordinationPolicyForName(DEFAULT_COORDINATION)).toBeInstanceOf(
+      RootTreePolicy,
+    );
+    expect(coordinationPolicyFor(DEFAULT_PROFILE)).toBeInstanceOf(
+      RootTreePolicy,
+    );
+  });
+
+  it("selects the v1 rules by name", () => {
+    expect(V1_COORDINATION).toBe("v1");
+    expect(coordinationPolicyForName(V1_COORDINATION)).toBeInstanceOf(V1Policy);
+  });
+
+  it("refuses an unknown name instead of falling back", () => {
+    expect(() => coordinationPolicyForName("v2")).toThrow(
+      'The coordination policy "v2" is not known',
+    );
+  });
+
+  it("keeps the default when the test selector is not in a test run", () => {
+    withEnvironment("production", "v1", () => {
+      expect(resolveProfile({ configDir: scratch() }).coordination).toBe(
+        DEFAULT_COORDINATION,
+      );
+    });
+  });
+
+  it("takes the test selector in a test run", () => {
+    withEnvironment("test", "v1", () => {
+      expect(resolveProfile({ configDir: scratch() }).coordination).toBe("v1");
+    });
+  });
+
+  it("keeps the default when the selector is empty", () => {
+    withEnvironment("test", undefined, () => {
+      expect(resolveProfile({ configDir: scratch() }).coordination).toBe(
+        DEFAULT_COORDINATION,
+      );
+    });
   });
 });

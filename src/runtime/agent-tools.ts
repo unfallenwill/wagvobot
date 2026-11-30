@@ -723,9 +723,13 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
       if (!busy) {
         const handle = context.session.handles.get(target);
         if (handle) {
-          // The task is the input itself, so it counts as delivered now and
-          // must not also be treated as waiting waking mail.
-          context.session.deliver(target, [posted.item], posted.event.seq);
+          // Under the v1 rules the task text is sent but the mail is not
+          // treated as delivered and its content is not repeated (S-9c).
+          if (policyOf(context).deliversMailContent()) {
+            // The task is the input itself, so it counts as delivered now and
+            // must not also be treated as waiting waking mail.
+            context.session.deliver(target, [posted.item], posted.event.seq);
+          }
           void handle.send(text, "followup_task").catch(() => undefined);
         }
       }
@@ -774,14 +778,17 @@ export const AGENT_TOOLS: readonly AgentToolDefinition[] = [
           ),
         ),
       ];
-      return success(
-        senders.length === 0
-          ? "Nothing arrived before the time was up."
-          : `Something arrived from ${senders.join(", ")}.\n\n${items
-              .map(formatMailLine)
-              .join("\n")}`,
-        { senders },
-      );
+      if (senders.length === 0) {
+        return success("Nothing arrived before the time was up.", { senders });
+      }
+      // The v1 rules tell the caller who has news, not what the news is
+      // (S-9c); the default rules return the content of every piece.
+      const text = policyOf(context).deliversMailContent()
+        ? `Something arrived from ${senders.join(", ")}.\n\n${items
+            .map(formatMailLine)
+            .join("\n")}`
+        : `Something arrived from ${senders.join(", ")}.`;
+      return success(text, { senders });
     },
   },
   {
