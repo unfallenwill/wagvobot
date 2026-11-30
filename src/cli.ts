@@ -30,8 +30,11 @@ import {
   replayRecording,
 } from "./eval/replay.js";
 import { EVAL_HOST, runEval } from "./eval/runner.js";
+import { compareReports, formatComparison } from "./eval/compare.js";
 import { readReport, REPORT_FILE, type EvalReport } from "./eval/report.js";
+import { writeTimeline } from "./eval/timeline.js";
 import type { RuntimeState } from "./runtime/state.js";
+import type { EventRecord } from "./runtime/events.js";
 import { createRegistry, type AgentRegistry } from "./runtime/acp/registry.js";
 import { createProbeCache, readProbeCache } from "./runtime/probe/cache.js";
 import { mergeProbeReports, readReports } from "./runtime/probe/merge.js";
@@ -67,6 +70,8 @@ Usage:
   wagvobot eval run [options]   Run an evaluation task, unattended, and leave evidence.
   wagvobot eval replay <file>   Replay a recorded trajectory without an agent.
   wagvobot eval report <runId>  Print the report an evaluation run left behind.
+  wagvobot eval compare <runA> <runB>  Show what changed between two runs.
+  wagvobot eval timeline <runId>       Write timeline.html into the run directory.
 
 Evaluation options (eval run):
   --task <name>        The task to run, from src/eval/tasks      (required)
@@ -81,6 +86,14 @@ Evaluation options (eval report):
   <runId>              The run to read, a directory under the output root
   --out <dir>          The output root the run is under           (default <config>/eval)
   --json               Print the report as JSON rather than as a summary
+
+Evaluation options (eval compare):
+  <runA> <runB>        The two runs to compare, directories under the output root
+  --out <dir>          The output root the runs are under         (default <config>/eval)
+
+Evaluation options (eval timeline):
+  <runId>              The run whose trajectory is rendered, under the output root
+  --out <dir>          The output root the run is under           (default <config>/eval)
 
 Options:
   --host <host>        Interface to bind to            (default 127.0.0.1, env WAGVOBOT_HOST)
@@ -528,30 +541,85 @@ export async function runReplayCommand(args: readonly string[]): Promise<void> {
 }
 
 /**
- * Reads the run id of the `eval report` command.
+ * Validates a run id.
  *
  * The id is the name of a direct child directory of the output root, so it
  * may not hold a separator or leave the root.
+ *
+ * @param value - The value to validate.
+ * @param complaint - What to say when the value is missing.
+ * @returns The validated run id.
+ * @throws Error when the id is missing or names something outside the root.
+ */
+function assertRunId(value: string | undefined, complaint: string): string {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(`${complaint}\n\n${HELP}`);
+  }
+  if (
+    value === "." ||
+    value === ".." ||
+    value.includes("/") ||
+    value.includes("\\") ||
+    path.isAbsolute(value)
+  ) {
+    throw new Error(`Invalid run id "${value}".`);
+  }
+  return value;
+}
+
+/**
+ * Reads the run id of the `eval report` command.
  *
  * @param args - The positional arguments of the command line.
  * @returns The validated run id.
  * @throws Error when the id is missing or names something outside the root.
  */
 function reportRunId(args: readonly string[]): string {
-  const runId = args[2];
-  if (typeof runId !== "string" || runId.length === 0) {
-    throw new Error(`The eval report command needs a run id.\n\n${HELP}`);
-  }
-  if (
-    runId === "." ||
-    runId === ".." ||
-    runId.includes("/") ||
-    runId.includes("\\") ||
-    path.isAbsolute(runId)
-  ) {
-    throw new Error(`Invalid run id "${runId}".`);
-  }
-  return runId;
+  return assertRunId(args[2], "The eval report command needs a run id.");
+}
+
+/**
+ * Reads the two run ids of the `eval compare` command.
+ *
+ * @param args - The positional arguments of the command line.
+ * @returns The two validated run ids.
+ * @throws Error when either id is missing or names something outside the root.
+ */
+function compareRunIds(args: readonly string[]): [string, string] {
+  const complaint = "The eval compare command needs two run ids.";
+  return [assertRunId(args[2], complaint), assertRunId(args[3], complaint)];
+}
+
+/**
+ * The output root that holds the run directories.
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @returns The resolved output root.
+ */
+function evalOutRoot(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+): string {
+  return typeof flags.out === "string"
+    ? path.resolve(flags.out)
+    : path.join(config.configDir, "eval");
+}
+
+/**
+ * The directory of one run.
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @param runId - The validated run id.
+ * @returns The path of the run directory.
+ */
+function evalRunDirectory(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+  runId: string,
+): string {
+  return path.join(evalOutRoot(config, flags), runId);
 }
 
 /**
@@ -567,11 +635,29 @@ function reportFile(
   flags: Record<string, string | boolean>,
   runId: string,
 ): string {
-  const outRoot =
-    typeof flags.out === "string"
-      ? path.resolve(flags.out)
-      : path.join(config.configDir, "eval");
-  return path.join(outRoot, runId, REPORT_FILE);
+  return path.join(evalRunDirectory(config, flags, runId), REPORT_FILE);
+}
+
+/**
+ * Reads the report of one run, with an error that names the run.
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @param runId - The validated run id.
+ * @returns The report that was read.
+ * @throws Error when the report is missing or is not readable.
+ */
+function readRunReport(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+  runId: string,
+): EvalReport {
+  try {
+    return readReport(reportFile(config, flags, runId));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`The report of run "${runId}" cannot be used: ${reason}`);
+  }
 }
 
 /**
@@ -635,6 +721,72 @@ export function runEvalReportCommand(
     return;
   }
   printEvalReport(report);
+}
+
+/**
+ * Runs the `eval compare` command (design FR-E-5, FR-E-7).
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @param args - The positional arguments of the command line.
+ * @throws Error when a run id is invalid or a report cannot be read.
+ */
+export function runEvalCompareCommand(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+  args: readonly string[],
+): void {
+  const [first, second] = compareRunIds(args);
+  const comparison = compareReports(
+    readRunReport(config, flags, first),
+    readRunReport(config, flags, second),
+  );
+  console.log(formatComparison(comparison));
+}
+
+/**
+ * Reads the trajectory of one run, with an error that names the run.
+ *
+ * @param directory - Where the run's evidence lives.
+ * @param runId - The validated run id.
+ * @returns The events of the run.
+ * @throws Error when the trajectory is missing or is not readable.
+ */
+function readRunTrajectory(
+  directory: string,
+  runId: string,
+): readonly EventRecord[] {
+  try {
+    return readReplayFixture(path.join(directory, "trajectory.jsonl"));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `The trajectory of run "${runId}" cannot be read: ${reason}`,
+    );
+  }
+}
+
+/**
+ * Runs the `eval timeline` command (design FR-E-5, A-30).
+ *
+ * @param config - The configuration the command works with.
+ * @param flags - The flags of the command line.
+ * @param args - The positional arguments of the command line.
+ * @throws Error when the run id is invalid or the trajectory cannot be read.
+ */
+export function runEvalTimelineCommand(
+  config: WagvobotConfig,
+  flags: Record<string, string | boolean>,
+  args: readonly string[],
+): void {
+  const runId = assertRunId(
+    args[2],
+    "The eval timeline command needs a run id.",
+  );
+  const directory = evalRunDirectory(config, flags, runId);
+  const events = readRunTrajectory(directory, runId);
+  const file = writeTimeline(directory, runId, events);
+  console.log(`[wagvobot] eval timeline ${runId}: wrote ${file}`);
 }
 
 /**
@@ -718,6 +870,14 @@ export async function runEvalCommand(
   }
   if (args[1] === "report") {
     runEvalReportCommand(config, flags, args);
+    return;
+  }
+  if (args[1] === "compare") {
+    runEvalCompareCommand(config, flags, args);
+    return;
+  }
+  if (args[1] === "timeline") {
+    runEvalTimelineCommand(config, flags, args);
     return;
   }
   const options = evalCommandOptions(config, flags, args);

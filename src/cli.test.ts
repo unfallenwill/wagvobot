@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -543,6 +549,40 @@ describe("the matrix command of the CLI", () => {
       await expect(run()).rejects.toThrow(/Unknown agent kind/);
     } finally {
       process.argv = originalArgv;
+    }
+  });
+
+  it("dispatches an eval command", async () => {
+    const originalArgv = process.argv;
+    const directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-cli-eval-"));
+    try {
+      const runDirectory = path.join(directory, "run-1");
+      mkdirSync(runDirectory, { recursive: true });
+      writeFileSync(
+        path.join(runDirectory, "trajectory.jsonl"),
+        `${JSON.stringify({
+          seq: 1,
+          ts: "2026-01-01T00:00:00.000Z",
+          type: "agent.spawned",
+          agent: "/root",
+          data: {},
+        })}\n`,
+      );
+      process.argv = [
+        originalArgv[0],
+        "cli.ts",
+        "eval",
+        "timeline",
+        "run-1",
+        "--out",
+        directory,
+      ];
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      await run();
+      expect(log.mock.calls.flat().join("\n")).toContain("eval timeline run-1");
+    } finally {
+      process.argv = originalArgv;
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 });

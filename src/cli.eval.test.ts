@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,12 +12,16 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startHttpServer } from "./main.js";
 import { driverNamed } from "./eval/drivers.js";
+import { buildReport } from "./eval/report.js";
 import { REPLAY_LIMITS } from "./eval/replay.js";
 import { runEval, type EvalRunOptions } from "./eval/runner.js";
+import type { EventRecord } from "./runtime/events.js";
 import { projectRoot, resolveConfig } from "./config.js";
 import {
   runEvalCommand,
+  runEvalCompareCommand,
   runEvalReportCommand,
+  runEvalTimelineCommand,
   runReplayCommand,
 } from "./cli.js";
 
@@ -342,5 +347,268 @@ describe("the eval report command", () => {
         "missing",
       ]),
     ).toThrow(/cannot be read/);
+  });
+
+  it("summarises a report without a manifest or a verification", () => {
+    const runDirectory = path.join(directory, "run-1");
+    mkdirSync(runDirectory, { recursive: true });
+    writeFileSync(
+      path.join(runDirectory, "report.json"),
+      JSON.stringify({
+        version: 1,
+        runId: "run-1",
+        manifest: null,
+        verify: null,
+        assertions: { passed: 0, failed: 0, results: [] },
+        metrics: {
+          agentToolCalls: {
+            builtinSubagentStarts: 0,
+            runtimeCollaborationCalls: 0,
+          },
+          cost: { tokens: 0, cost: 0, wallClockMs: 0, activeTimeMs: 0 },
+        },
+      }),
+    );
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runEvalReportCommand(CONFIG, { out: directory }, [
+      "eval",
+      "report",
+      "run-1",
+    ]);
+    const printed = log.mock.calls.flat().join("\n");
+    expect(printed).toContain("verify: skipped");
+    expect(printed).not.toContain("task:");
+  });
+
+  it("summarises a report whose verification passed", () => {
+    const runDirectory = path.join(directory, "run-1");
+    mkdirSync(runDirectory, { recursive: true });
+    writeFileSync(
+      path.join(runDirectory, "report.json"),
+      JSON.stringify({
+        version: 1,
+        runId: "run-1",
+        manifest: null,
+        verify: { passed: true, timedOut: false, exitCode: 0 },
+        assertions: { passed: 0, failed: 0, results: [] },
+        metrics: {
+          agentToolCalls: {
+            builtinSubagentStarts: 0,
+            runtimeCollaborationCalls: 0,
+          },
+          cost: { tokens: 0, cost: 0, wallClockMs: 0, activeTimeMs: 0 },
+        },
+      }),
+    );
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runEvalReportCommand(CONFIG, { out: directory }, [
+      "eval",
+      "report",
+      "run-1",
+    ]);
+    expect(log.mock.calls.flat().join("\n")).toContain("verify: passed");
+  });
+});
+
+describe("the eval compare command", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-compare-cli-"));
+  });
+
+  afterEach(() => {
+    rmSync(directory, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Builds the events of a small run.
+   *
+   * @param withTeam - Whether the run spawns a child and uses a tool.
+   * @returns The records the run is built from.
+   */
+  function events(withTeam = false): EventRecord[] {
+    const base: EventRecord[] = [
+      {
+        seq: 1,
+        ts: "2026-01-01T00:00:00.000Z",
+        type: "agent.spawned",
+        agent: "/root",
+        data: { kind: "scripted" },
+      },
+      {
+        seq: 2,
+        ts: "2026-01-01T00:00:01.000Z",
+        type: "agent.turn_ended",
+        agent: "/root",
+        data: { status: "completed" },
+      },
+    ];
+    return withTeam
+      ? [
+          ...base,
+          {
+            seq: 3,
+            ts: "2026-01-01T00:00:02.000Z",
+            type: "agent.spawned",
+            agent: "/root/child-1",
+            data: { name: "worker" },
+          },
+          {
+            seq: 4,
+            ts: "2026-01-01T00:00:03.000Z",
+            type: "tool.called",
+            agent: "/root",
+            data: { tool: "wait_agent", arguments: {} },
+          },
+        ]
+      : base;
+  }
+
+  /**
+   * Writes a report built from events into the output root.
+   *
+   * @param runId - The run the report belongs to.
+   * @param withTeam - Whether the run spawns a child.
+   * @param passed - Whether the verification passed.
+   */
+  function writeRun(runId: string, withTeam = false, passed = true): void {
+    const runDirectory = path.join(directory, runId);
+    mkdirSync(runDirectory, { recursive: true });
+    writeFileSync(
+      path.join(runDirectory, "report.json"),
+      JSON.stringify(
+        buildReport(runId, {
+          events: events(withTeam),
+          manifest: null,
+          verify: { passed, timedOut: false, exitCode: passed ? 0 : 1 },
+        }),
+      ),
+    );
+  }
+
+  it("reports no differences for two runs of the same trajectory", () => {
+    writeRun("run-1");
+    writeRun("run-2");
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runEvalCompareCommand(CONFIG, { out: directory }, [
+      "eval",
+      "compare",
+      "run-1",
+      "run-2",
+    ]);
+    const printed = log.mock.calls.flat().join("\n");
+    expect(printed).toContain("eval compare run-1 run-2");
+    expect(printed).toContain("no differences");
+  });
+
+  it("names the assertions and metrics that differ", () => {
+    writeRun("run-1");
+    writeRun("run-2", true, false);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runEvalCompareCommand(CONFIG, { out: directory }, [
+      "eval",
+      "compare",
+      "run-1",
+      "run-2",
+    ]);
+    const printed = log.mock.calls.flat().join("\n");
+    expect(printed).toContain("result.verify-passed: pass -> fail");
+    expect(printed).toContain("decomposition.spawns: 0 -> 1");
+    expect(printed).toContain("coordination.waitAgentCalls: 0 -> 1");
+    expect(printed).toContain("tools.calls.wait_agent: (none) -> 1");
+  });
+
+  it("refuses a missing or invalid report with a clear error", () => {
+    writeRun("run-1");
+    expect(() =>
+      runEvalCompareCommand(CONFIG, { out: directory }, [
+        "eval",
+        "compare",
+        "run-1",
+        "missing",
+      ]),
+    ).toThrow(/report of run "missing" cannot be used/);
+    const runDirectory = path.join(directory, "broken");
+    mkdirSync(runDirectory, { recursive: true });
+    writeFileSync(path.join(runDirectory, "report.json"), "{");
+    expect(() =>
+      runEvalCompareCommand(CONFIG, { out: directory }, [
+        "eval",
+        "compare",
+        "broken",
+        "run-1",
+      ]),
+    ).toThrow(/report of run "broken" cannot be used/);
+  });
+
+  it("needs two run ids and refuses one that leaves the output root", () => {
+    expect(() =>
+      runEvalCompareCommand(CONFIG, {}, ["eval", "compare", "run-1"]),
+    ).toThrow(/needs two run ids/);
+    expect(() =>
+      runEvalCompareCommand(CONFIG, {}, ["eval", "compare", "a/b", "run-1"]),
+    ).toThrow(/Invalid run id/);
+  });
+});
+
+describe("the eval timeline command", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = mkdtempSync(path.join(os.tmpdir(), "wagvobot-timeline-cli-"));
+  });
+
+  afterEach(() => {
+    rmSync(directory, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it("writes timeline.html into a real recorded run layout", () => {
+    const runId = "2026-11-29T14-22-57-433Z-r01-abc";
+    const runDirectory = path.join(directory, runId);
+    mkdirSync(runDirectory, { recursive: true });
+    copyFileSync(
+      fileURLToPath(
+        new URL(
+          "./eval/fixtures/failing-test/trajectory.jsonl",
+          import.meta.url,
+        ),
+      ),
+      path.join(runDirectory, "trajectory.jsonl"),
+    );
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    runEvalTimelineCommand(CONFIG, { out: directory }, [
+      "eval",
+      "timeline",
+      runId,
+    ]);
+    const file = path.join(runDirectory, "timeline.html");
+    const html = readFileSync(file, "utf-8");
+    expect(html).toContain('data-lane="/root"');
+    expect(html).not.toMatch(/https?:\/\//i);
+    expect(log.mock.calls.flat().join("\n")).toContain(
+      `eval timeline ${runId}: wrote ${file}`,
+    );
+  });
+
+  it("needs a run id and refuses one that leaves the output root", () => {
+    expect(() =>
+      runEvalTimelineCommand(CONFIG, {}, ["eval", "timeline"]),
+    ).toThrow(/needs a run id/);
+    expect(() =>
+      runEvalTimelineCommand(CONFIG, {}, ["eval", "timeline", "../x"]),
+    ).toThrow(/Invalid run id/);
+  });
+
+  it("reports a run whose trajectory cannot be read", () => {
+    expect(() =>
+      runEvalTimelineCommand(CONFIG, { out: directory }, [
+        "eval",
+        "timeline",
+        "missing",
+      ]),
+    ).toThrow(/trajectory of run "missing" cannot be read/);
   });
 });
