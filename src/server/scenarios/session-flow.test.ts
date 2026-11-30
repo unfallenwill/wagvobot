@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { rootTurnCompleted, rootTurnEnded } from "../../eval/assertions.js";
 import {
   Scenario,
   type ScenarioEvent,
@@ -189,5 +190,10 @@ describe("scenario 2: a user message and the reply", () => {
       status: "completed",
       reason: "end_turn",
     });
+    // The assertions the evaluation report uses pin the shared property
+    // behind these checks (A-37).
+    const events = scenario.session.log.readAll();
+    expect(rootTurnEnded(events)).toMatchObject({ passed: true });
+    expect(rootTurnCompleted(events)).toMatchObject({ passed: true });
   });
 });

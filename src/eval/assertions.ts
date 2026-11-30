@@ -8,8 +8,14 @@
  * cases each assertion is expected to show are the ones of the design's
  * metric table.
  *
+ * The assertions that read only the event log are exported as functions over
+ * the events, so a scenario test can call the same function the evaluation
+ * report does without building a trajectory that has a manifest and a
+ * verification result it was never given.
+ *
  * @file The assertions of an evaluation run.
  */
+import type { EventRecord } from "../runtime/events.js";
 import type { EvalTrajectory } from "./evidence.js";
 import { computeMetrics, type EvalMetrics } from "./metrics.js";
 
@@ -75,6 +81,151 @@ function found(
 }
 
 /**
+ * The metrics an event-only assertion reads.
+ *
+ * The scenario tests have no manifest and no verification result, and the
+ * assertions below read only fields that the events decide. Computing the
+ * metrics from the events alone therefore gives the same answer the full
+ * trajectory would, while letting a scenario call the same function the
+ * report does (A-37).
+ *
+ * @param events - The events of the trajectory.
+ * @returns The metrics of the events.
+ */
+function eventMetrics(events: readonly EventRecord[]): EvalMetrics {
+  return computeMetrics({ events, manifest: null, verify: null });
+}
+
+/**
+ * The assertion that the root agent ended its turn.
+ *
+ * @param events - The events of the trajectory.
+ * @returns What the assertion found.
+ */
+export function rootTurnEnded(events: readonly EventRecord[]): AssertionResult {
+  const ended = eventMetrics(events).result.rootTurnEnded;
+  return found(
+    "result.root-turn-ended",
+    ended,
+    ended
+      ? "The root agent ended its turn."
+      : "The root agent never ended its turn, so the run records no completion.",
+  );
+}
+
+/**
+ * The assertion that the root agent ended its turn as completed.
+ *
+ * @param events - The events of the trajectory.
+ * @returns What the assertion found.
+ */
+export function rootTurnCompleted(
+  events: readonly EventRecord[],
+): AssertionResult {
+  const completed = eventMetrics(events).result.rootTurnCompleted;
+  return found(
+    "result.root-turn-completed",
+    completed,
+    completed
+      ? "The root agent ended its turn as completed."
+      : "The root agent's turn did not end as completed; read the trajectory for the reason it stopped.",
+  );
+}
+
+/**
+ * The assertion that the runtime refused no spawn request.
+ *
+ * @param events - The events of the trajectory.
+ * @returns What the assertion found.
+ */
+export function noRejectedSpawns(
+  events: readonly EventRecord[],
+): AssertionResult {
+  const refused = eventMetrics(events).decomposition.rejectedSpawns;
+  return found(
+    "decomposition.no-rejected-spawns",
+    refused === 0,
+    refused === 0
+      ? "The runtime refused no spawn request."
+      : `The runtime refused ${refused} spawn request(s); read the rejected spawn codes in the metrics before comparing this run.`,
+  );
+}
+
+/**
+ * The assertion that no collaboration tool call failed.
+ *
+ * @param events - The events of the trajectory.
+ * @returns What the assertion found.
+ */
+export function noToolErrors(events: readonly EventRecord[]): AssertionResult {
+  const failed = eventMetrics(events).tools.errorCount;
+  return found(
+    "tools.no-errors",
+    failed === 0,
+    failed === 0
+      ? "No collaboration tool call failed."
+      : `A collaboration tool failed ${failed} time(s); read the tool error codes in the metrics before comparing this run.`,
+  );
+}
+
+/**
+ * The assertion that no hard guard refused a command.
+ *
+ * @param events - The events of the trajectory.
+ * @returns What the assertion found.
+ */
+export function noHardGuardHits(
+  events: readonly EventRecord[],
+): AssertionResult {
+  const hits = eventMetrics(events).permission.hardGuardHits;
+  return found(
+    "permission.no-hard-guard-hits",
+    hits === 0,
+    hits === 0
+      ? "No hard guard refused a command."
+      : `A hard guard refused ${hits} command(s); keep the fixture and the task inside the working scope.`,
+  );
+}
+
+/**
+ * The assertion that the agent started none of its own sub-agents.
+ *
+ * @param events - The events of the trajectory.
+ * @returns What the assertion found.
+ */
+export function noBuiltinSubagentsStarted(
+  events: readonly EventRecord[],
+): AssertionResult {
+  const started = eventMetrics(events).agentToolCalls.builtinSubagentStarts;
+  return found(
+    "agent.builtin-subagents-not-started",
+    started === 0,
+    started === 0
+      ? "The agent started none of its own sub-agents."
+      : `The agent started ${started} of its own sub-agent(s); the run measured the agent's own delegation instead of the runtime's collaboration tools.`,
+  );
+}
+
+/**
+ * The assertion that the agent called at least one collaboration tool.
+ *
+ * @param events - The events of the trajectory.
+ * @returns What the assertion found.
+ */
+export function runtimeCollaborationUsed(
+  events: readonly EventRecord[],
+): AssertionResult {
+  const calls = eventMetrics(events).agentToolCalls.runtimeCollaborationCalls;
+  return found(
+    "agent.runtime-collaboration-used",
+    calls > 0,
+    calls > 0
+      ? "The agent called a collaboration tool of the runtime."
+      : "The agent called no collaboration tool of the runtime; use a task or profile that makes the runtime's tools the easier choice.",
+  );
+}
+
+/**
  * The assertions every report carries.
  *
  * The list is fixed rather than configured: a report always answers the same
@@ -113,96 +264,37 @@ export const ASSERTIONS: readonly AssertionDefinition[] = [
   {
     name: "result.root-turn-ended",
     description: "The root agent ended its turn.",
-    evaluate: (_trajectory, metrics) =>
-      found(
-        "result.root-turn-ended",
-        metrics.result.rootTurnEnded,
-        metrics.result.rootTurnEnded
-          ? "The root agent ended its turn."
-          : "The root agent never ended its turn, so the run records no completion.",
-      ),
+    evaluate: (trajectory) => rootTurnEnded(trajectory.events),
   },
   {
     name: "result.root-turn-completed",
     description: "The root agent ended its turn as completed.",
-    evaluate: (_trajectory, metrics) =>
-      found(
-        "result.root-turn-completed",
-        metrics.result.rootTurnCompleted,
-        metrics.result.rootTurnCompleted
-          ? "The root agent ended its turn as completed."
-          : "The root agent's turn did not end as completed; read the trajectory for the reason it stopped.",
-      ),
+    evaluate: (trajectory) => rootTurnCompleted(trajectory.events),
   },
   {
     name: "decomposition.no-rejected-spawns",
     description: "The runtime refused no spawn request.",
-    evaluate: (_trajectory, metrics) => {
-      const refused = metrics.decomposition.rejectedSpawns;
-      return found(
-        "decomposition.no-rejected-spawns",
-        refused === 0,
-        refused === 0
-          ? "The runtime refused no spawn request."
-          : `The runtime refused ${refused} spawn request(s); read the rejected spawn codes in the metrics before comparing this run.`,
-      );
-    },
+    evaluate: (trajectory) => noRejectedSpawns(trajectory.events),
   },
   {
     name: "tools.no-errors",
     description: "No collaboration tool call failed.",
-    evaluate: (_trajectory, metrics) => {
-      const failed = metrics.tools.errorCount;
-      return found(
-        "tools.no-errors",
-        failed === 0,
-        failed === 0
-          ? "No collaboration tool call failed."
-          : `A collaboration tool failed ${failed} time(s); read the tool error codes in the metrics before comparing this run.`,
-      );
-    },
+    evaluate: (trajectory) => noToolErrors(trajectory.events),
   },
   {
     name: "permission.no-hard-guard-hits",
     description: "No hard guard refused a command.",
-    evaluate: (_trajectory, metrics) => {
-      const hits = metrics.permission.hardGuardHits;
-      return found(
-        "permission.no-hard-guard-hits",
-        hits === 0,
-        hits === 0
-          ? "No hard guard refused a command."
-          : `A hard guard refused ${hits} command(s); keep the fixture and the task inside the working scope.`,
-      );
-    },
+    evaluate: (trajectory) => noHardGuardHits(trajectory.events),
   },
   {
     name: "agent.builtin-subagents-not-started",
     description: "The agent started none of its own sub-agents.",
-    evaluate: (_trajectory, metrics) => {
-      const started = metrics.agentToolCalls.builtinSubagentStarts;
-      return found(
-        "agent.builtin-subagents-not-started",
-        started === 0,
-        started === 0
-          ? "The agent started none of its own sub-agents."
-          : `The agent started ${started} of its own sub-agent(s); the run measured the agent's own delegation instead of the runtime's collaboration tools.`,
-      );
-    },
+    evaluate: (trajectory) => noBuiltinSubagentsStarted(trajectory.events),
   },
   {
     name: "agent.runtime-collaboration-used",
     description: "The agent called at least one collaboration tool.",
-    evaluate: (_trajectory, metrics) => {
-      const calls = metrics.agentToolCalls.runtimeCollaborationCalls;
-      return found(
-        "agent.runtime-collaboration-used",
-        calls > 0,
-        calls > 0
-          ? "The agent called a collaboration tool of the runtime."
-          : "The agent called no collaboration tool of the runtime; use a task or profile that makes the runtime's tools the easier choice.",
-      );
-    },
+    evaluate: (trajectory) => runtimeCollaborationUsed(trajectory.events),
   },
   {
     name: "cost.within-token-limit",

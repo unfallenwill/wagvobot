@@ -2,6 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  noRejectedSpawns,
+  runtimeCollaborationUsed,
+} from "../../eval/assertions.js";
 import { runGit } from "../../runtime/git-environment.js";
 import {
   Scenario,
@@ -509,6 +513,11 @@ describe("scenario 13: the worktrees", () => {
     const types = since(scenario, at).map((event) => event.type);
     expect(types).toContain("agent.worktree");
     expect(types).toContain("agent.worktree_handoff");
+    // The assertions the evaluation report uses pin the shared properties
+    // behind the successful spawn (A-37).
+    const events = scenario.session.log.readAll();
+    expect(noRejectedSpawns(events)).toMatchObject({ passed: true });
+    expect(runtimeCollaborationUsed(events)).toMatchObject({ passed: true });
   });
 });
 

@@ -2,6 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  noBuiltinSubagentsStarted,
+  noHardGuardHits,
+  noRejectedSpawns,
+  noToolErrors,
+  runtimeCollaborationUsed,
+} from "../../eval/assertions.js";
 import type { MailItem } from "../../runtime/mailbox.js";
 import { DEFAULT_WAKE_UP } from "../../runtime/profile.js";
 import {
@@ -192,6 +199,13 @@ describe("scenario 3: spawning a child", () => {
       { path: "/root", status: "completed", depth: 0, worktree: false },
       { path: "/root/child", status: "completed", depth: 1, worktree: false },
     ]);
+    // The assertions the evaluation report uses pin the shared properties
+    // behind these checks (A-37).
+    const events = scenario.session.log.readAll();
+    expect(noRejectedSpawns(events)).toMatchObject({ passed: true });
+    expect(noToolErrors(events)).toMatchObject({ passed: true });
+    expect(noBuiltinSubagentsStarted(events)).toMatchObject({ passed: true });
+    expect(runtimeCollaborationUsed(events)).toMatchObject({ passed: true });
   });
 
   it("refuses at the depth limit", async () => {
@@ -752,6 +766,11 @@ describe("scenario 7: permissions", () => {
           event.data.body.includes("approved automatically"),
       );
     expect(summaries.length).toBeGreaterThanOrEqual(2);
+    // The assertion the evaluation report uses pins the shared property
+    // behind the decisions of this scenario (A-37).
+    expect(noHardGuardHits(scenario.session.log.readAll())).toMatchObject({
+      passed: true,
+    });
   });
 
   it("forwards an unknown command to the user and passes the answer on", async () => {
